@@ -1,0 +1,23 @@
+.gradle/
+.kotlin/
+**/build/
+local.properties
+tools/
+.idea/
+docs/local-ui-reference/
+
+# Local machine and device artifacts
+*.apk
+*.aab
+*.iml
+*.log
+*.zip
+*.tar.gz
+docs/device-logs/
+
+**/.cxx/
+
+
+core-audio/src/main/cpp/vendor/
+prototype/src/main/cpp/vendor/
+

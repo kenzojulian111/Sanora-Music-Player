@@ -1,0 +1,156 @@
+package com.sonora.ui
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.LruCache
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import com.sonora.core.audio.*
+import com.sonora.data.Track
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private val artworkCache=object: LruCache<String,Bitmap>(12*1024*1024) {override fun sizeOf(key: String,value: Bitmap)=value.allocationByteCount}
+@Composable fun rememberCoverBitmap(track: Track?): Bitmap? {
+ val resolver=LocalContext.current.contentResolver
+ val key="${track?.uri}:${track?.pictureOffset}:${track?.artworkUri}"
+ val bitmap by produceState<Bitmap?>(null,key) {
+  value=withContext(Dispatchers.IO) {artworkCache.get(key) ?: runCatching {
+   val bytes=when {
+    track?.pictureOffset!=null -> resolver.openInputStream(Uri.parse(track.uri))?.use {FlacMetadataReader.artwork(it,track.pictureOffset,track.pictureLength)}
+    track?.artworkUri!=null -> resolver.openInputStream(Uri.parse(track.artworkUri))?.use {it.readBytes()}
+    else -> null
+   }
+   bytes?.let {
+    val options=BitmapFactory.Options().apply {inJustDecodeBounds=true};BitmapFactory.decodeByteArray(it,0,it.size,options)
+    options.inJustDecodeBounds=false;options.inSampleSize=1
+    while(maxOf(options.outWidth,options.outHeight)/options.inSampleSize>1200) options.inSampleSize*=2
+    BitmapFactory.decodeByteArray(it,0,it.size,options)?.also {b -> artworkCache.put(key,b)}
+   }
+  }.getOrNull()}
+ }
+ return bitmap
+}
+@Composable fun CoverArt(track: Track?,modifier: Modifier=Modifier) {
+ val bitmap=rememberCoverBitmap(track)
+ Box(modifier.clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceVariant),contentAlignment=Alignment.Center) {
+  bitmap?.let {Image(it.asImageBitmap(),"Album artwork",Modifier.fillMaxSize(),contentScale=ContentScale.Crop)} ?: run {
+   val color=MaterialTheme.colorScheme.primary
+   Canvas(Modifier.fillMaxSize().padding(20.dp)) {
+    val r=size.minDimension*.34f
+    drawCircle(color.copy(alpha=.14f),r)
+    drawCircle(color.copy(alpha=.7f),r,style=Stroke(1.5.dp.toPx()))
+    drawCircle(color.copy(alpha=.45f),r*.63f,style=Stroke(1.dp.toPx()))
+    drawCircle(color,r*.12f)
+   }
+  }
+ }
+}
+
+enum class Symbol { Heart,More,Queue,Lyrics,Route,Library,Search,History,Person,SpeakerLow,SpeakerHigh, Play,Pause,Previous,Next,Close,Plus,Down,Back,Refresh,Info,Shuffle,Repeat,Folder,Sun }
+@Composable fun Glyph(symbol: Symbol,modifier: Modifier=Modifier) {
+ val color=LocalContentColor.current
+ Canvas(modifier.size(24.dp)) {
+  val w=size.width;val h=size.height;val stroke=2.dp.toPx()
+  fun line(x1: Float,y1: Float,x2: Float,y2: Float)=drawLine(color,Offset(w*x1,h*y1),Offset(w*x2,h*y2),stroke)
+  fun triangle(left: Float,right: Float) {drawPath(Path().apply {moveTo(w*left,h*.2f);lineTo(w*right,h*.5f);lineTo(w*left,h*.8f);close()},color)}
+  when(symbol) {
+   Symbol.Heart -> {drawPath(Path().apply {moveTo(w*.5f,h*.82f);cubicTo(w*-.1f,h*.4f,w*.22f,h*.02f,w*.5f,h*.3f);cubicTo(w*.78f,h*.02f,w*1.1f,h*.4f,w*.5f,h*.82f);close()},color,style=Stroke(stroke))}
+   Symbol.More -> {for(x in listOf(.25f,.5f,.75f)) drawCircle(color,stroke,Offset(w*x,h*.5f))}
+   Symbol.Queue -> {for(y in listOf(.25f,.5f,.75f)) {line(.2f,y,.65f,y);drawCircle(color,stroke*.6f,Offset(w*.82f,h*y))}}
+   Symbol.Lyrics -> {line(.2f,.2f,.8f,.2f);line(.2f,.2f,.2f,.75f);line(.8f,.2f,.8f,.75f);line(.2f,.75f,.4f,.75f);line(.4f,.75f,.4f,.9f);line(.4f,.9f,.58f,.75f);line(.58f,.75f,.8f,.75f);line(.32f,.4f,.68f,.4f);line(.32f,.56f,.6f,.56f)}
+   Symbol.Route -> {line(.15f,.2f,.85f,.2f);line(.15f,.2f,.15f,.65f);line(.85f,.2f,.85f,.65f);line(.15f,.65f,.35f,.65f);line(.65f,.65f,.85f,.65f);drawPath(Path().apply {moveTo(w*.5f,h*.5f);lineTo(w*.28f,h*.86f);lineTo(w*.72f,h*.86f);close()},color)}
+   Symbol.Library -> {line(.2f,.2f,.2f,.8f);line(.4f,.2f,.4f,.8f);line(.6f,.2f,.8f,.8f)}
+   Symbol.Search -> {drawCircle(color,w*.26f,Offset(w*.43f,h*.43f),style=Stroke(stroke));line(.63f,.63f,.86f,.86f)}
+   Symbol.History -> {drawCircle(color,w*.34f,style=Stroke(stroke));line(.5f,.28f,.5f,.52f);line(.5f,.52f,.68f,.6f)}
+   Symbol.Person -> {drawCircle(color,w*.13f,Offset(w*.5f,h*.32f),style=Stroke(stroke));drawArc(color,190f,160f,false,Offset(w*.2f,h*.53f),androidx.compose.ui.geometry.Size(w*.6f,h*.6f),style=Stroke(stroke))}
+   Symbol.SpeakerLow,Symbol.SpeakerHigh -> {drawPath(Path().apply {moveTo(w*.15f,h*.4f);lineTo(w*.3f,h*.4f);lineTo(w*.5f,h*.23f);lineTo(w*.5f,h*.77f);lineTo(w*.3f,h*.6f);lineTo(w*.15f,h*.6f);close()},color);if(symbol==Symbol.SpeakerHigh) {drawArc(color,-55f,110f,false,Offset(w*.35f,h*.16f),androidx.compose.ui.geometry.Size(w*.55f,h*.68f),style=Stroke(stroke))}}
+
+   Symbol.Play -> triangle(.3f,.8f)
+   Symbol.Pause -> {line(.35f,.22f,.35f,.78f);line(.65f,.22f,.65f,.78f)}
+   Symbol.Next -> {triangle(.22f,.72f);line(.78f,.2f,.78f,.8f)}
+   Symbol.Previous -> {triangle(.78f,.28f);line(.22f,.2f,.22f,.8f)}
+   Symbol.Close -> {line(.25f,.25f,.75f,.75f);line(.75f,.25f,.25f,.75f)}
+   Symbol.Plus -> {line(.5f,.2f,.5f,.8f);line(.2f,.5f,.8f,.5f)}
+   Symbol.Down -> {line(.2f,.35f,.5f,.65f);line(.5f,.65f,.8f,.35f)}
+   Symbol.Back -> {line(.6f,.2f,.3f,.5f);line(.3f,.5f,.6f,.8f)}
+   Symbol.Refresh -> {drawArc(color,40f,280f,false,Offset(w*.2f,h*.2f),androidx.compose.ui.geometry.Size(w*.6f,h*.6f),style=Stroke(stroke));line(.8f,.22f,.8f,.5f);line(.8f,.5f,.56f,.5f)}
+   Symbol.Info -> {drawCircle(color,w*.35f,style=Stroke(stroke));line(.5f,.43f,.5f,.69f);drawCircle(color,stroke*.6f,Offset(w*.5f,h*.3f))}
+   Symbol.Shuffle -> {line(.18f,.25f,.8f,.75f);line(.18f,.75f,.8f,.25f);line(.6f,.25f,.8f,.25f);line(.8f,.25f,.8f,.45f);line(.6f,.75f,.8f,.75f);line(.8f,.75f,.8f,.55f)}
+   Symbol.Repeat -> {line(.2f,.3f,.8f,.3f);line(.8f,.3f,.8f,.55f);line(.8f,.7f,.2f,.7f);line(.2f,.7f,.2f,.45f);line(.8f,.3f,.65f,.15f);line(.2f,.7f,.35f,.85f)}
+   Symbol.Folder -> {drawPath(Path().apply {moveTo(w*.15f,h*.3f);lineTo(w*.42f,h*.3f);lineTo(w*.52f,h*.4f);lineTo(w*.85f,h*.4f);lineTo(w*.85f,h*.8f);lineTo(w*.15f,h*.8f);close()},color,style=Stroke(stroke))}
+   Symbol.Sun -> {drawCircle(color,w*.2f,style=Stroke(stroke));repeat(8) {val a=it*Math.PI/4;line(.5f+.32f*kotlin.math.cos(a).toFloat(),.5f+.32f*kotlin.math.sin(a).toFloat(),.5f+.43f*kotlin.math.cos(a).toFloat(),.5f+.43f*kotlin.math.sin(a).toFloat())}}
+  }
+ }
+}
+@Composable fun SymbolButton(symbol: Symbol,label: String,onClick: ()->Unit,enabled: Boolean=true) {
+ IconButton(onClick,enabled=enabled,modifier=Modifier.semantics {contentDescription=label}) {Glyph(symbol)}
+}
+@Composable fun FormatBadge(text: String) {
+ Surface(color=MaterialTheme.colorScheme.surfaceVariant,shape=RoundedCornerShape(8.dp)) {
+  Text(text,Modifier.padding(horizontal=10.dp,vertical=6.dp),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.primary)
+ }
+}
+fun Track.formatLabel(): String = buildList {
+ add(if(mimeType?.contains("flac")==true) "FLAC" else mimeType?.substringAfter('/')?.uppercase() ?: "AUDIO")
+ bitDepth?.let {add("$it-bit")};if(sampleRate>0) add("${rateLabel(sampleRate)} kHz")
+}.joinToString(" · ")
+@Composable fun GlassSurface(modifier: Modifier=Modifier,onClick: (() -> Unit)?=null,content: @Composable ()->Unit) {
+ Surface(modifier=if(onClick!=null) modifier.clickable(onClick=onClick) else modifier,shape=RoundedCornerShape(28.dp),color=MaterialTheme.colorScheme.surfaceContainer,border=BorderStroke(1.dp,MaterialTheme.colorScheme.onSurface.copy(alpha=.10f)),content=content)
+}
+fun rateLabel(rate: Int): String=if(rate%1000==0) "${rate/1000}" else java.math.BigDecimal(rate).divide(java.math.BigDecimal(1000)).stripTrailingZeros().toPlainString()
+fun time(ms: Long): String = java.lang.String.format(java.util.Locale.ROOT,"%d:%02d",ms.coerceAtLeast(0)/60000,ms.coerceAtLeast(0)/1000%60)
+private fun encoding(value: String?): String=when(value) {"21"->"PCM 24 packed";"22"->"PCM I32";null->"Unknown";else->value}
+
+@Composable fun SignalPathCard(signal: AudioSignalPathDiagnostics,backend: OutputBackend,onBackend: (OutputBackend)->Unit) {
+ Surface(color=MaterialTheme.colorScheme.surfaceContainer,shape=RoundedCornerShape(20.dp)) {
+  Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+   Text("Signal path",style=MaterialTheme.typography.titleLarge)
+   val source=signal.source
+   PathStage("01  SOURCE",if(source!=null) "${source.mimeType?.substringAfter('/')?.uppercase() ?: "Audio"} · ${source.bitsPerSample?.let {"$it-bit"} ?: "Unknown depth"} / ${source.sampleRate.takeIf {it>0} ?: "Unknown"} Hz / ${source.channels}ch" else "No source open")
+   HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
+   val client=signal.clientStream
+   PathStage("02  ENGINE / CLIENT STREAM","${client.backend.ifBlank {"Not opened"}}\nRequested: ${client.requestedRate ?: "Unknown"} Hz · ${encoding(client.requestedEncoding)}\nActual client: ${client.actualRate ?: "Unknown"} Hz · ${encoding(client.actualEncoding)}\nSharing: ${client.sharingMode ?: "Not reported"}")
+   HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
+   val route=signal.platformRoute
+   PathStage("03  PLATFORM / HAL","Available: ${route.devices.joinToString {it.name}.ifBlank {"Unknown"}}\nPrimary rate hint: ${route.primaryRateHint ?: "Unknown"} Hz\nReported hardware: ${route.reportedHardwareRate?.takeIf {it>0} ?: "Unknown"} Hz · ${encoding(route.reportedHardwareFormat)}\nPhysical endpoint: not measured")
+   Text("XRuns: ${signal.xrunCount ?: "Not reported"} · Starvations: ${signal.starvationCount}\nDecode errors: ${signal.decodeErrorCount}",style=MaterialTheme.typography.labelSmall)
+   signal.fallbackReason?.takeIf {it!="none" && it.isNotBlank()}?.let {Text(it,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.secondary)}
+   Text("Native output",style=MaterialTheme.typography.labelMedium)
+   Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+    FilterChip(backend==OutputBackend.AAudio,{onBackend(OutputBackend.AAudio)},label={Text("AAudio (Oboe)")})
+    FilterChip(backend==OutputBackend.DirectPcm,{onBackend(OutputBackend.DirectPcm)},label={Text("Direct PCM")})
+   }
+   Text("Stream configuration does not verify the physical output or bit-perfect playback.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+  }
+ }
+}
+@Composable private fun PathStage(label: String,value: String) {
+ Column(verticalArrangement=Arrangement.spacedBy(5.dp)) {
+  Text(label,style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
+  Text(value,style=MaterialTheme.typography.bodyMedium,fontFamily=FontFamily.Monospace)
+ }
+}

@@ -1,0 +1,69 @@
+package com.sonora.data.history
+
+import androidx.room.*
+import com.sonora.data.Track
+import kotlinx.coroutines.flow.Flow
+import java.time.*
+import java.time.temporal.TemporalAdjusters
+
+@Entity(tableName="playback_events",indices=[Index("playedAtEpochMs"),Index("trackId")])
+data class PlaybackHistoryEntity(@PrimaryKey val eventId: String,val trackId: String,val playedAtEpochMs: Long,
+ val listenedDurationMs: Long,val hourOfDay: Int,val dateKey: String)
+@Dao interface PlaybackHistoryDao {
+ @Query("SELECT * FROM playback_events WHERE playedAtEpochMs >= :since ORDER BY playedAtEpochMs DESC")
+ fun observe(since: Long): Flow<List<PlaybackHistoryEntity>>
+ @Upsert suspend fun put(event: PlaybackHistoryEntity)
+}
+enum class ReplayRange(val label: String,val subtitle: String) {
+ Weekly("Weekly","This week"),Monthly("Monthly","This month"),Yearly("Yearly","This year"),Lifetime("Lifetime","All time");
+ fun since(now: ZonedDateTime=ZonedDateTime.now()): Long = when(this) {
+  Lifetime -> 0
+  Weekly -> now.toLocalDate().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).atStartOfDay(now.zone).toInstant().toEpochMilli()
+  Monthly -> now.toLocalDate().withDayOfMonth(1).atStartOfDay(now.zone).toInstant().toEpochMilli()
+  Yearly -> now.toLocalDate().withDayOfYear(1).atStartOfDay(now.zone).toInstant().toEpochMilli()
+ }
+}
+data class ReplayRank(val name: String,val subtitle: String,val listenedMs: Long,val plays: Int,val track: Track?)
+data class ReplaySummary(val listenedMs: Long=0,val plays: Int=0,val songs: List<ReplayRank> = emptyList(),
+ val artists: List<ReplayRank> = emptyList(),val albums: List<ReplayRank> = emptyList(),val genres: List<ReplayRank> = emptyList(),
+ val distinctSongs: Int=0,val distinctArtists: Int=0,val distinctAlbums: Int=0,val peakHour: Int?=null,
+ val peakDay: String?=null,val peakDayMs: Long=0)
+object ReplayAnalytics {
+ fun calculate(events: List<PlaybackHistoryEntity>,tracks: List<Track>): ReplaySummary {
+  val byId=tracks.associateBy {it.id}
+  val known=events.mapNotNull {e -> byId[e.trackId]?.let {e to it}}
+  fun ranks(key: (Track)->String,subtitle: (Track)->String): List<ReplayRank> = known.groupBy {key(it.second)}.map { (name,items) ->
+   ReplayRank(name,subtitle(items.first().second),items.sumOf {it.first.listenedDurationMs},items.size,items.first().second)
+  }.sortedWith(compareByDescending<ReplayRank> {it.plays}.thenByDescending {it.listenedMs}.thenBy {it.name}).take(5)
+  val songRanks=known.groupBy {it.second.id}.values.map {items -> val t=items.first().second;ReplayRank(t.title,t.artist,items.sumOf {it.first.listenedDurationMs},items.size,t)}
+   .sortedWith(compareByDescending<ReplayRank> {it.plays}.thenByDescending {it.listenedMs}.thenBy {it.name}).take(5)
+  val hours=events.groupBy {it.hourOfDay}.mapValues {it.value.sumOf {e -> e.listenedDurationMs}}
+  val days=events.groupBy {it.dateKey}.mapValues {it.value.sumOf {e -> e.listenedDurationMs}}
+  val peakDay=days.maxByOrNull {it.value}
+  return ReplaySummary(events.sumOf {it.listenedDurationMs},events.size,songRanks,
+   ranks({it.artist},{"Artist"}),ranks({it.album},{it.artist}),ranks({it.genre.ifBlank {"Unknown genre"}},{"Genre"}),
+   known.map {it.second.id}.distinct().size,known.map {it.second.artist}.distinct().size,known.map {it.second.album}.distinct().size,
+   hours.maxByOrNull {it.value}?.key,peakDay?.key,peakDay?.value ?: 0)
+ }
+}
+/** One event per meaningful listening session. No event for skipped tracks under 15 seconds. */
+class MeaningfulPlayAccumulator(private val thresholdMs: Long=15000) {
+ var trackId: String?=null;private set
+ var eventId: String="";private set
+ var startedAt: Long=0;private set
+ var durationMs: Long=0;private set
+ var persistedMs: Long=0;private set
+ fun begin(id: String,time: Long) {trackId=id;startedAt=time;durationMs=0;persistedMs=0;eventId=java.util.UUID.randomUUID().toString()}
+ fun add(id: String,ms: Long,time: Long): Pair<PlaybackHistoryEntity,Long>? {
+  if(trackId!=id) begin(id,time)
+  durationMs+=ms.coerceAtLeast(0)
+  if(durationMs<thresholdMs) return null
+  val at=Instant.ofEpochMilli(startedAt).atZone(ZoneId.systemDefault())
+  val delta=durationMs-persistedMs;persistedMs=durationMs
+  return PlaybackHistoryEntity(eventId,id,startedAt,durationMs,at.hour,at.toLocalDate().toString()) to delta
+ }
+}
+fun durationLabel(ms: Long): String {
+ val minutes=ms.coerceAtLeast(0)/60000
+ return if(minutes>=60) "${minutes/60}h ${minutes%60}m" else "${minutes}m"
+}
