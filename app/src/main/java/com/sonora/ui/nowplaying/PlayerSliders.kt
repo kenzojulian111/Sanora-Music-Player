@@ -1,0 +1,146 @@
+package com.sonora.ui.nowplaying
+
+import android.media.AudioManager
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.sonora.ui.Glyph
+import com.sonora.ui.Symbol
+import com.sonora.ui.time
+import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+@Composable
+internal fun PlayerProgress(
+    id: String?, duration: Long, position: () -> Long, seek: (Long) -> Unit,
+    badge: (@Composable () -> Unit)? = null,
+) = key(id, duration) {
+    val end = duration.coerceAtLeast(1)
+    var preview by remember { mutableStateOf<Long?>(null) }
+    var pending by remember { mutableStateOf<Long?>(null) }
+    val now = position().coerceIn(0, end)
+    val shown = preview ?: pending ?: now
+    // Hold the release point until the first matching engine update or a failed seek times out.
+    pending?.let { target ->
+        val landed = abs(target - now) < 500
+        LaunchedEffect(target, landed) {
+            if (!landed) delay(1500)
+            pending = null
+        }
+    }
+    Column {
+        ElasticSlider("Playback position", shown.toFloat() / end, duration > 0,
+            onChange = { preview = (it.toDouble() * end).toLong() },
+            onFinish = { preview?.let { pending = it; seek(it) }; preview = null })
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            val style = MaterialTheme.typography.labelMedium
+            val color = Color.White.copy(alpha = .8f)
+            Text(remember(shown / 1000) { time(shown) }, Modifier, style = style, color = color)
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { badge?.invoke() }
+            Text(remember((end - shown) / 1000) { "-" + time(end - shown) }, Modifier, style = style, color = color)
+        }
+    }
+}
+
+@Composable
+internal fun HardwareVolume() {
+    val manager = checkNotNull(LocalContext.current.getSystemService(AudioManager::class.java))
+    val stream = AudioManager.STREAM_MUSIC
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val fixed = remember(manager) { manager.isVolumeFixed }
+    var max by remember { mutableIntStateOf(manager.getStreamMaxVolume(stream).coerceAtLeast(1)) }
+    var current by remember { mutableIntStateOf(manager.getStreamVolume(stream)) }
+    var preview by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(manager, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                max = manager.getStreamMaxVolume(stream).coerceAtLeast(1)
+                current = manager.getStreamVolume(stream)
+                delay(500)
+            }
+        }
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Glyph(Symbol.SpeakerLow, Modifier.size(18.dp))
+        ElasticSlider("Media volume", preview ?: (current.toFloat() / max).coerceIn(0f, 1f), !fixed,
+            modifier = Modifier.weight(1f), onChange = { preview = it }, onFinish = {
+                preview?.let {
+                    manager.setStreamVolume(stream, (it * max).roundToInt(), 0)
+                    current = manager.getStreamVolume(stream)
+                }
+                preview = null
+            })
+        Glyph(Symbol.SpeakerHigh, Modifier.size(18.dp))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ElasticSlider(
+    label: String, value: Float, enabled: Boolean, modifier: Modifier = Modifier,
+    onChange: (Float) -> Unit, onFinish: () -> Unit,
+) {
+    val touch = remember { MutableInteractionSource() }
+    val dragged by touch.collectIsDraggedAsState()
+    val pressed by touch.collectIsPressedAsState()
+    val expand by animateFloatAsState(if (dragged || pressed) 1f else 0f, spring(.72f, 480f), label = "slider thickness")
+    var pull by remember { mutableFloatStateOf(0f) }
+    val stretch by animateFloatAsState(pull, if (dragged) snap() else spring(.45f, 420f), label = "slider stretch")
+    val fill by animateFloatAsState(value, spring(1f, 2500f, .0001f), label = "slider fill")
+    Slider(value, onChange, enabled = enabled, interactionSource = touch, onValueChangeFinished = onFinish,
+        modifier = modifier.semantics { contentDescription = label }.pointerInput(enabled) {
+            if (!enabled) return@pointerInput
+            val reach = 20.dp.toPx()
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                while (true) {
+                    val pointer = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                    if (!pointer.pressed) break
+                    val x = pointer.position.x
+                    val over = x - x.coerceIn(0f, size.width.toFloat())
+                    pull = if (dragged) over * .55f / (1f + abs(over) * .55f / reach) else 0f
+                }
+                pull = 0f
+            }
+        },
+        thumb = {},
+        track = {
+            Canvas(Modifier.fillMaxWidth().height(12.dp).graphicsLayer {
+                transformOrigin = TransformOrigin(if (stretch > 0f) 0f else 1f, .5f)
+                scaleX = 1f + abs(stretch) / size.width.coerceAtLeast(1f)
+                scaleY = 1f - .18f * abs(stretch) / 20.dp.toPx()
+            }) {
+                val thickness = 4.dp.toPx() * (1f + 1.25f * expand)
+                val start = thickness / 2
+                val end = size.width - start
+                val rtl = layoutDirection == LayoutDirection.Rtl
+                val from = Offset(if (rtl) end else start, center.y)
+                val to = Offset(if (rtl) start else end, center.y)
+                drawLine(Color.White.copy(alpha = .28f), from, to, thickness, StrokeCap.Round)
+                if (fill > 0f) drawLine(Color.White, from, from + (to - from) * fill, thickness, StrokeCap.Round)
+            }
+        })
+}

@@ -1,0 +1,33 @@
+<svg width="512" height="512" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="72" y1="40" x2="444" y2="472" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7A2038"/><stop offset="0.55" stop-color="#3D1528"/><stop offset="1" stop-color="#1D1729"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="256" y1="94" x2="256" y2="330" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFB079"/><stop offset="1" stop-color="#E54D54"/>
+    </linearGradient>
+    <filter id="shadow" x="91" y="75" width="330" height="350" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="18" stdDeviation="18" flood-color="#170913" flood-opacity=".38"/>
+    </filter>
+    <clipPath id="sunClip"><circle cx="256" cy="224" r="128"/></clipPath>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <path d="M76 101C148 47 235 30 330 54C378 66 418 88 447 115" stroke="#F8E7D5" stroke-opacity=".08" stroke-width="2"/>
+  <path d="M57 379C148 462 284 486 401 420C431 403 453 382 468 360" stroke="#F8E7D5" stroke-opacity=".08" stroke-width="2"/>
+  <g filter="url(#shadow)">
+    <circle cx="256" cy="224" r="128" fill="url(#sun)"/>
+    <g clip-path="url(#sunClip)">
+      <path d="M101 232C137 232 144 192 180 192C216 192 222 271 258 271C294 271 300 166 336 166C372 166 378 232 414 232" stroke="#FAECD9" stroke-width="24" stroke-linecap="round"/>
+      <path d="M102 284C147 284 157 249 202 249C247 249 261 307 306 307C351 307 361 266 406 266" stroke="#681E37" stroke-width="13" stroke-linecap="round"/>
+      <path d="M113 328H399" stroke="#40162B" stroke-width="14"/>
+      <path d="M126 355H386" stroke="#40162B" stroke-width="9"/>
+    </g>
+    <circle cx="256" cy="224" r="128" stroke="#FCEBDA" stroke-width="8"/>
+    <circle cx="256" cy="224" r="17" fill="#FBEAD7"/>
+    <circle cx="256" cy="224" r="6" fill="#73213A"/>
+  </g>
+  <path d="M114 397C153 375 199 364 256 364C313 364 359 375 398 397" stroke="#F5D8C4" stroke-width="10" stroke-linecap="round"/>
+  <path d="M151 421C181 407 216 400 256 400C296 400 331 407 361 421" stroke="#E75A5D" stroke-width="8" stroke-linecap="round"/>
+  <circle cx="105" cy="135" r="5" fill="#F6DCC8"/>
+  <circle cx="412" cy="350" r="4" fill="#E75A5D"/>
+</svg>

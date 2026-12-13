@@ -1,0 +1,236 @@
+package com.sonora.ui.settings
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.sonora.BuildConfig
+import com.sonora.core.audio.AudioSignalPathDiagnostics
+import com.sonora.core.audio.OutputBackend
+import com.sonora.player.LibraryState
+import com.sonora.player.SonoraSettings
+import com.sonora.ui.*
+import com.sonora.ui.library.albumKey
+import com.sonora.ui.nowplaying.SignalPathSheet
+import com.sonora.ui.nowplaying.outputName
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    library: LibraryState,
+    signal: AudioSignalPathDiagnostics,
+    backend: OutputBackend,
+    settings: SonoraSettings,
+    backupStatus: String,
+    onBack: () -> Unit,
+    onSettings: (SonoraSettings) -> Unit,
+    onBackend: (OutputBackend) -> Unit,
+    onRefresh: () -> Unit,
+    onFullRescan: () -> Unit,
+    onAddFolder: () -> Unit,
+    onRemoveFolder: (String) -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
+    profileName: String, profileAvatar: String?, onProfile: () -> Unit, onWrapped: () -> Unit,
+    bitrate: Long?,
+) {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var artworkBytes by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(context) { artworkBytes = withContext(Dispatchers.IO) { ArtworkLoader.cacheSizeBytes(context) } }
+    var signalSheet by remember { mutableStateOf(false) }
+    var removeTarget by remember { mutableStateOf<String?>(null) }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 22.dp, top = 12.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            GlassSurface { SymbolButton(Symbol.Back, "Back", onBack) }
+            Text("Settings", Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge)
+            FormatBadge("v" + BuildConfig.VERSION_NAME)
+        }
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = LocalDockClearance.current),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            item {
+                SettingsGroup("PROFILE & WRAPPED", "Your listening identity stays on this device.") {
+                    Row(Modifier.fillMaxWidth().clickable(onClick = onProfile).padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        ProfileAvatar(profileAvatar, Modifier.size(44.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(profileName.ifBlank { "Local Listener" }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Edit local profile", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Glyph(Symbol.Edit, Modifier.size(19.dp))
+                    }
+                    TextButton(onWrapped, Modifier.fillMaxWidth()) { Text("View my Wrapped"); Glyph(Symbol.Chevron, Modifier.size(16.dp)) }
+                }
+            }
+            item {
+                SettingsGroup("AUDIO QUALITY & ENGINE", "Choose how SONORA opens local FLAC files.") {
+                    Text("Preferred native backend", style = MaterialTheme.typography.titleSmall)
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        listOf(OutputBackend.Auto to "Auto", OutputBackend.AAudio to "AAudio (Oboe)", OutputBackend.DirectPcm to "Direct PCM").forEachIndexed { index, (value, label) ->
+                                SegmentedButton(backend == value, { onBackend(value) }, SegmentedButtonDefaults.itemShape(index, 3)) {
+                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    SettingToggle("Engine routing mode", if (settings.forceMedia3Fallback) "Force Media3 fallback for diagnostic comparison" else "Auto: native FLAC with Media3 fallback", settings.forceMedia3Fallback) {
+                        onSettings(settings.copy(forceMedia3Fallback = it))
+                    }
+                    Column(Modifier.fillMaxWidth().clickable { signalSheet = true }.padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Device audio capabilities", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "${signal.platformRoute.reportedHardwareRate?.takeIf { it > 0 }?.let { "${it} Hz" } ?: "HAL rate not reported"} · ${signal.clientStream.sharingMode ?: "sharing mode not reported"} · ${signal.outputName()}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text("Tap for verified signal path diagnostics", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+            item {
+                SettingsGroup("PLAYBACK & LIBRARY", "Local controls for playback and library scans.") {
+                    SettingToggle("Gapless track pre-open", "Prepare the next compatible native stream before the current track ends", settings.gaplessPreopen) {
+                        onSettings(settings.copy(gaplessPreopen = it))
+                    }
+                    SettingToggle("Pause when headphones disconnect", "Pause on Android’s audio becoming noisy route event", settings.pauseOnHeadsetDisconnect) {
+                        onSettings(settings.copy(pauseOnHeadsetDisconnect = it))
+                    }
+                    SettingToggle("Show ReplayGain tag info", "Show embedded track and album gain values in Now Playing", settings.showReplayGainInfo) {
+                        onSettings(settings.copy(showReplayGainInfo = it))
+                    }
+                    HorizontalDivider(color = Color.White.copy(alpha = .08f))
+                    Text("Local Music · SAF Folders", style = MaterialTheme.typography.titleSmall)
+                    Text("${library.folders.size} saved folders · ${library.tracks.size} tracks in this library", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedButton(onAddFolder, Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                        Glyph(Symbol.Plus, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Add Folder")
+                    }
+                    library.folders.forEach { folder ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Glyph(Symbol.Folder, Modifier.size(20.dp))
+                            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                                Text(folder.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${library.tracks.count { it.folder == folder.uri }} local tracks", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            TextButton({ removeTarget = folder.uri }) { Text("Remove") }
+                        }
+                    }
+                    if (library.loading) {
+                        Text(library.scanMessage.ifBlank { "Scanning local music…" }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(onRefresh, Modifier.weight(1f), enabled = !library.loading, shape = RoundedCornerShape(16.dp)) { Text("Rescan") }
+                        OutlinedButton(onFullRescan, Modifier.weight(1f), enabled = !library.loading, shape = RoundedCornerShape(16.dp)) { Text("Full rescan") }
+                    }
+                }
+            }
+            item {
+                SettingsGroup("APPEARANCE", "Tune the full-screen player details.") {
+                    SettingToggle("Dynamic artwork tint", "Tint Now Playing with colors sampled from the local cover art", settings.dynamicArtworkTint) {
+                        onSettings(settings.copy(dynamicArtworkTint = it))
+                    }
+                    SettingToggle("Technical format badge", "Show source format, bit depth, sample rate, and channel count", settings.showTechnicalSpecs) {
+                        onSettings(settings.copy(showTechnicalSpecs = it))
+                    }
+                }
+            }
+            item {
+                SettingsGroup("STORAGE & BACKUP", "Backups contain local playlists and listening history. Audio files stay where they are.") {
+                    SettingSummary("Artwork cache", "${formatBytes(artworkBytes)} on-device cover cache")
+                    SettingSummary("Room library", "${library.tracks.size} tracks · ${library.tracks.distinctBy(::albumKey).size} albums · ${library.playlists.size} playlists")
+                    OutlinedButton({
+                        scope.launch(Dispatchers.IO) {
+                            ArtworkLoader.clearCache(context)
+                            val size = ArtworkLoader.cacheSizeBytes(context)
+                            withContext(Dispatchers.Main) { artworkBytes = size }
+                        }
+                    }, Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) { Text("Clear Artwork Cache") }
+                    HorizontalDivider(color = Color.White.copy(alpha = .08f))
+                    Text("Backup and Restore", style = MaterialTheme.typography.titleSmall)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(onExportBackup, Modifier.weight(1f), shape = RoundedCornerShape(16.dp)) { Text("Export JSON") }
+                        OutlinedButton(onImportBackup, Modifier.weight(1f), shape = RoundedCornerShape(16.dp)) { Text("Import JSON") }
+                    }
+                    if (backupStatus.isNotBlank()) Text(backupStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            item {
+                Text(
+                    "SONORA v${BuildConfig.VERSION_NAME} · Native libFLAC 1.5.0 + Oboe 1.11.2 · Local-First Lossless Engine",
+                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+            }
+        }
+    }
+
+    if (signalSheet) SignalPathSheet(signal, backend, onBackend, bitrate) { signalSheet = false }
+    removeTarget?.let { uri ->
+        val folder = library.folders.firstOrNull { it.uri == uri }?.name ?: "folder"
+        AlertDialog(
+            onDismissRequest = { removeTarget = null },
+            title = { Text("Remove $folder?") },
+            text = { Text("This removes the saved folder and its entries from SONORA. The audio files remain on your device.") },
+            confirmButton = { TextButton({ onRemoveFolder(uri); removeTarget = null }) { Text("Remove") } },
+            dismissButton = { TextButton({ removeTarget = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun SettingsGroup(title: String, detail: String, content: @Composable ColumnScope.() -> Unit) {
+    GlassSurface(shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp)) {
+        Column(Modifier.fillMaxWidth().padding(17.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SettingToggle(title: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable { onChange(!checked) }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked, onChange)
+    }
+}
+
+@Composable
+private fun SettingSummary(title: String, detail: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> "${bytes / 1024} KB"
+    else -> "%.1f MB".format(bytes / (1024f * 1024f))
+}

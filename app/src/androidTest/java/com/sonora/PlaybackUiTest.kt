@@ -1,0 +1,432 @@
+package com.sonora
+
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.*
+import androidx.compose.ui.graphics.toArgb
+import com.sonora.player.ReplayState
+import kotlinx.coroutines.flow.MutableStateFlow
+import com.sonora.player.LibraryState
+import com.sonora.player.SonoraSettings
+import com.sonora.ui.SonoraAppScaffold
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.room.Room
+import androidx.test.platform.app.InstrumentationRegistry
+import com.sonora.core.audio.*
+import com.sonora.data.*
+import com.sonora.playback.PlaybackState
+import com.sonora.ui.nowplaying.NowPlayingScreen
+import com.sonora.ui.nowplaying.rememberPlayerMotion
+import com.sonora.ui.profile.ProfilePopoverSheet
+import com.sonora.ui.theme.SonoraTheme
+import kotlinx.coroutines.*
+import org.junit.*
+
+class PlaybackUiTest {
+    @get:Rule val ui=createComposeRule()
+    private val song=Track("fixture", "", "Test track", "Test artist", "Test album", 60000, "audio/flac", null)
+    private fun player(seek: (Long) -> Unit = {}, close:()->Unit={}) {
+        ui.setContent { SonoraTheme {
+            NowPlayingScreen(PlaybackState(currentId=song.id,title=song.title,durationMs=60000),song,
+                AudioSignalPathDiagnostics(source=SourceStreamInfo(96000,24,2,5760000,"audio/flac")),OutputBackend.Auto,
+                false,{},{},rememberPlayerMotion(true) { if (!it) close() },{},seek,{},{},{},{},{},{},emptyList())
+        } }
+    }
+    @Test fun localSearchExpandsAlbumsAndFindsPlaylistByName() {
+        val tracks = List(4) { song.copy(id = "song$it", album = "Release $it") }
+        val bonus = tracks.first().copy(id = "bonus", bitDepth = 24, sampleRate = 96000)
+        val library = LibraryState(tracks = tracks + bonus, playlists = listOf(PlaylistEntity("set", "Release mix")))
+        var opened: Pair<String, String?>? = null
+        ui.setContent { SonoraTheme {
+            com.sonora.ui.library.SearchResults("Release", tracks, library, null, false,
+                { page, id -> opened = page to id }, { _, _ -> })
+        } }
+        ui.onNodeWithText("Release 3").assertDoesNotExist()
+        ui.onNode(hasText("Release 0") and hasText("MIX")).assertIsDisplayed()
+        ui.onAllNodesWithText("Albums")[0].performClick()
+        ui.onNodeWithText("Release 3").performClick()
+        Assert.assertEquals("album" to com.sonora.ui.library.albumKey(tracks.last()), opened)
+        ui.onNodeWithText("Playlists").performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        ui.onNodeWithText("Playlists").assertIsSelected()
+        ui.onNodeWithText("Release mix").performClick()
+        Assert.assertEquals("playlist" to "set", opened)
+    }
+
+    @Test fun miniPlayerGestures() {
+        var skipped = 0
+        var pulled = 0f
+        var released = false
+        val pull = object : com.sonora.ui.MiniPlayerPull {
+            override fun drag(delta: Float) { pulled -= delta }
+            override fun release(velocity: Float) { released = true }
+            override fun cancel() = Assert.fail("Unexpected cancellation")
+        }
+        ui.setContent { SonoraTheme {
+            com.sonora.ui.MiniPlayerBar(PlaybackState(currentId=song.id,title=song.title),null,
+                {},{},{ skipped++ }, com.sonora.ui.components.backdrop.backdrops.rememberLayerBackdrop(),pull,{ skipped-- })
+        } }
+        val bar = ui.onNodeWithText(song.title)
+        bar.performTouchInput { swipeLeft() }
+        ui.runOnIdle { Assert.assertEquals(1,skipped) }
+        bar.performTouchInput { swipeRight() }
+        ui.runOnIdle { Assert.assertEquals(0,skipped) }
+        bar.performTouchInput { swipe(center, center.copy(y=-400f),200) }
+        ui.runOnIdle { Assert.assertTrue(released && pulled > 0); Assert.assertEquals(0,skipped) }
+    }
+    @Test fun regrabAndReverseTabBeforeLanding() {
+        lateinit var pill: com.sonora.ui.GlassPillMotion
+        ui.setContent {
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            pill = androidx.compose.runtime.remember { com.sonora.ui.GlassPillMotion(scope, 0) }
+        }
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnUiThread { pill.animateTo(3) }
+            ui.mainClock.advanceTimeBy(80)
+            ui.runOnUiThread {
+                val x = pill.position
+                Assert.assertTrue(x > 0f && x < 3f)
+                pill.startDrag()
+                pill.dragTo(x)
+                Assert.assertEquals(x, pill.position, .001f)
+                pill.release(1)
+            }
+            ui.mainClock.advanceTimeBy(1100)
+            ui.runOnUiThread {
+                Assert.assertTrue(pill.isFlat)
+                Assert.assertEquals(1f, pill.position, .001f)
+                pill.reduceMotion = true
+                pill.animateTo(3)
+                pill.startDrag()
+                pill.dragTo(1.5f)
+                Assert.assertEquals(1.5f, pill.position, .001f)
+                pill.release(2)
+                Assert.assertTrue(pill.isFlat)
+                Assert.assertEquals(2f, pill.position, .001f)
+            }
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
+    @Test fun floatingDockNavigationAndPlayback() {
+        val state = mutableStateOf(PlaybackState())
+        var toggles = 0
+        var skips = 0
+        ui.setContent { SonoraTheme {
+            SonoraAppScaffold(
+                LibraryState(tracks = listOf(song, song.copy(id="hi", album="Hi album", bitDepth=24, sampleRate=96000))), state, AudioSignalPathDiagnostics(), OutputBackend.Auto, true,
+                onPermission = {}, onSettings = {}, onRefresh = {}, onAddFolder = {}, onRemoveFolder = {},
+                onPlay = {}, onPlaySelection = { _, _ -> }, onPlayGroup = { _, _ -> }, onEnqueue = { _, _ -> },
+                onToggle = { toggles++ }, onSeek = { Assert.fail("Unexpected seek") }, onNext = { skips++ },
+                onPrevious = {}, onQueueSelect = {}, onMoveQueue = { _, _ -> },
+                replay = MutableStateFlow(ReplayState()), replayYears = MutableStateFlow(emptyList()), onReplayRange = {},
+                onFavorite = {}, onCreatePlaylist = {}, onAddToPlaylist = { _, _ -> }, onPinPlaylist = {},
+                onRepeat = {}, onShuffle = {}, onBackend = {}, query = "", onQuery = {}, searchResults = emptyList(),
+                appSettings = SonoraSettings(), backupStatus = "", onAppSettings = {}, onFullRescan = {},
+                onExportBackup = {}, onImportBackup = {},
+            )
+        } }
+        fun tab(label: String) = ui.onNode(hasText(label) and SemanticsMatcher.expectValue(
+            androidx.compose.ui.semantics.SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Tab))
+        val start = ui.onNodeWithContentDescription("Start playback")
+        start.assertDoesNotExist()
+        tab("Home").assertIsSelected().performTouchInput { swipe(center, center.copy(x = center.x + width), 320) }
+        tab("Library").assertIsSelected()
+        tab("Search").performClick().assertIsSelected()
+        tab("Albums").performClick().assertIsSelected()
+        val filter = ui.onNodeWithText("Hi-Res \u00b7 1")
+        filter.performClick()
+        ui.onNodeWithText(song.album).assertDoesNotExist()
+        ui.onNodeWithText("Hi album").assertIsDisplayed()
+        tab("Library").performClick()
+        tab("Albums").performClick()
+        filter.assertIsSelected().performClick()
+        ui.onNodeWithText(song.album).assertIsDisplayed()
+        ui.runOnIdle {
+            state.value = PlaybackState(currentId = song.id, title = song.title, artist = song.artist,
+                durationMs = 60000, queue = listOf(song, song.copy(id = "second")))
+        }
+        start.performTouchInput { click() }
+        ui.onNodeWithContentDescription("Next track").performTouchInput { click() }
+        ui.runOnIdle {
+            Assert.assertEquals(1, toggles)
+            Assert.assertEquals(1, skips)
+            state.value = state.value.copy(positionMs = 17000L)
+        }
+        val bar = ui.onNodeWithText(song.title)
+        val close = ui.onNodeWithContentDescription("Close Now Playing")
+        bar.performTouchInput { swipe(center, center.copy(y = -height.toFloat()), 440) }
+        close.assertDoesNotExist()
+        bar.performTouchInput {
+            down(center)
+            repeat(5) { moveBy(androidx.compose.ui.geometry.Offset(0f, -height * .5f), 14) }
+            advanceEventTime(300)
+            up()
+        }
+        close.assertDoesNotExist()
+        bar.performTouchInput { swipe(center, center.copy(y = -height * 6f), 170) }
+        close.assertIsDisplayed()
+        ui.onNodeWithText("0:17").assertExists()
+        close.performClick()
+        close.assertDoesNotExist()
+        tab("Albums").assertIsSelected()
+        bar.performClick()
+        close.assertIsDisplayed()
+        ui.onNodeWithText("0:17").assertExists()
+
+        val art = ui.onNodeWithContentDescription("Now Playing artwork")
+        val full = art.fetchSemanticsNode().boundsInRoot
+        ui.onRoot().performTouchInput {
+            down(center.copy(y = height * .20f))
+            moveTo(center.copy(y = height * .55f), 240)
+        }
+        val held = art.fetchSemanticsNode().boundsInRoot
+        Assert.assertTrue(held.width in (full.width * .35f)..(full.width * .85f))
+        Assert.assertTrue(held.top > full.top && held.left > full.left)
+        ui.onRoot().performTouchInput {
+            moveTo(center.copy(y = height * .19f), 90)
+            up()
+        }
+        close.assertIsDisplayed()
+        Assert.assertEquals(full.width, art.fetchSemanticsNode().boundsInRoot.width, 1f)
+        ui.onNodeWithText("0:17").assertExists()
+    }
+    @Test fun scrubbingCommitsOnceAndClampsAtTheEnd() {
+        val seeks = mutableListOf<Long>()
+        player(seek = { seeks.add(it) })
+        ui.onNodeWithText("96.0 kHz", substring = true).assertIsDisplayed()
+        ui.onNodeWithContentDescription("Media volume").assertIsDisplayed()
+        val slider = ui.onNodeWithContentDescription("Playback position").performScrollTo()
+        slider.performTouchInput {
+            down(center.copy(x = width * .1f))
+            moveTo(center.copy(x = width * .6f), 180)
+            moveTo(center.copy(x = width * .8f), 100)
+        }
+        ui.runOnIdle { Assert.assertTrue(seeks.isEmpty()) }
+        slider.performTouchInput { moveTo(center.copy(x = width * 1.05f), 90); up() }
+        ui.runOnIdle { Assert.assertEquals(listOf(60000L), seeks) }
+    }
+    @Test fun artworkContrastAndNeutralFallback() {
+        val cover = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+        cover.eraseColor(android.graphics.Color.WHITE)
+        Assert.assertNull(com.sonora.ui.nowplaying.PlayerArtwork.from(cover).wash)
+        cover.eraseColor(android.graphics.Color.CYAN)
+        val art = com.sonora.ui.nowplaying.PlayerArtwork.from(cover)
+        Assert.assertNotNull(art.wash)
+        val colors = art.palette
+        Assert.assertTrue(androidx.core.graphics.ColorUtils.calculateContrast(
+            colors.onContainer.toArgb(), colors.container.toArgb()) >= 4.5)
+    }
+    @Test fun queueUsesSessionIndexAndOnlyCommitsOnRelease() {
+        val after = (1..25).map { song.copy(id="next$it", title="Upcoming $it") }
+        val state = mutableStateOf(PlaybackState(currentId=song.id, title=song.title, queueIndex=2,
+            queue=listOf(song, song.copy(id="past", title="Already played"), song) + after))
+        val moves = mutableListOf<Pair<Int, Int>>()
+        ui.setContent { SonoraTheme {
+            NowPlayingScreen(state.value, song, AudioSignalPathDiagnostics(), OutputBackend.Auto, false,
+                {}, {}, rememberPlayerMotion(true) {}, {}, {}, {}, {}, {}, {}, {}, {}, emptyList(),
+                onMoveQueue={ from, to -> moves.add(from to to) })
+        } }
+        ui.onNodeWithContentDescription("Up Next queue").performScrollTo().performClick()
+        ui.onNodeWithText("Already played").assertDoesNotExist()
+        val handle = ui.onNodeWithContentDescription("Drag to reorder Upcoming 2", useUnmergedTree=true)
+        handle.performTouchInput { swipe(center, center.copy(y=center.y+height*1.5f), 300) }
+        ui.runOnIdle { Assert.assertEquals(listOf(4 to 5),moves) }
+        ui.onNodeWithText("Select").performClick()
+        ui.onNodeWithText("Upcoming 3").performClick()
+        ui.runOnIdle { Assert.assertEquals(5 to 3,moves.last()) }
+        handle.performTouchInput { down(center); moveTo(center.copy(y=center.y+height*1.5f), 200) }
+        ui.runOnUiThread { state.value = state.value.copy(queueIndex=3,currentId=after.first().id) }
+        ui.mainClock.advanceTimeBy(100)
+        ui.onRoot().performTouchInput { up() }
+        ui.runOnIdle { Assert.assertEquals(2,moves.size) }
+        ui.onNodeWithText("Upcoming 3").performTouchInput { swipe(center,center.copy(y=-height*3f),250) }
+        ui.onNodeWithContentDescription("Media volume").assertDoesNotExist()
+        ui.onNodeWithText(song.title).performClick()
+        ui.onNodeWithContentDescription("Media volume").assertIsDisplayed()
+    }
+
+    @Test fun providerWordTimesSurviveOfflineCache() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, LibraryDatabase::class.java).build()
+        try {
+            val plus = plusLine(org.json.JSONObject("""{"time":1000,"syllabus":[{"time":1000,"duration":500,"text":"hi "},{"time":1500,"duration":500,"text":"there"}]}"""))
+            val ttml = betterLyrics("""<tt><body><p begin="1s"><span begin="1s" end="1.5s">hi</span> <span begin="1500ms" end="2s">there</span></p></body></tt>""")
+            val qrc = betterLyrics("""<Lyric_1 LyricContent="[1000,1000]hi (1000,500)there(1500,500)"/>""")
+            for ((provider, raw) in listOf(LyricsSource.Plus to plus, LyricsSource.Better to ttml,
+                LyricsSource.Portato to qrc, LyricsSource.Unison to ttml)) {
+                db.library().putCachedLyrics(CachedLyricsEntity(song.id,provider.id,raw,"",1L))
+                val line = db.library().loadLyrics(song,provider).lines.single()
+                Assert.assertEquals("hi there",line.text)
+                Assert.assertEquals(5.5f,line.sungOffset(1750),.001f)
+            }
+        } finally { db.close() }
+    }
+
+    @Test fun lyricsFocusGlidesAndRestoresControls() {
+        val fixture = song.copy(id="focus-fixture", lyrics=(0..24).joinToString("\n") { timedLine(it*2000L, "Verse $it") })
+        val position = mutableStateOf(4000L)
+        val playing = mutableStateOf(true)
+        ui.setContent { SonoraTheme {
+            NowPlayingScreen(PlaybackState(currentId=fixture.id,title=fixture.title,durationMs=60000,playing=playing.value),fixture,
+                AudioSignalPathDiagnostics(),OutputBackend.Auto,false,{},{},rememberPlayerMotion(true) {},
+                {},{position.value=it},{},{},{},{},{},{},emptyList(),positionMs={position.value})
+        } }
+        ui.onNodeWithContentDescription("Synchronized lyrics").performScrollTo().performClick()
+        ui.waitUntil(10000) { ui.onAllNodesWithText("Verse 2").fetchSemanticsNodes().isNotEmpty() }
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.mainClock.advanceTimeBy(4000)
+            ui.onNodeWithContentDescription("Media volume").assertIsDisplayed()
+            ui.onRoot().performTouchInput { click(center.copy(y = height * .1f)) }
+            ui.mainClock.advanceTimeBy(4800)
+            ui.onNodeWithContentDescription("Lyrics provider").assertIsDisplayed()
+            ui.mainClock.advanceTimeBy(1100)
+            ui.onNodeWithContentDescription("Media volume").assertDoesNotExist()
+            ui.onNodeWithContentDescription("Lyrics provider").assertDoesNotExist()
+            ui.onNodeWithContentDescription("Favorite current track").assertDoesNotExist()
+            fun top() = ui.onNodeWithText("Verse 3").fetchSemanticsNode().boundsInRoot.top
+            val before = top()
+            ui.runOnIdle { position.value = 6000 }
+            ui.mainClock.advanceTimeBy(180)
+            val during = top()
+            ui.mainClock.advanceTimeBy(700)
+            val after = top()
+            Assert.assertTrue("$before -> $during -> $after", before > during && during > after)
+            ui.onNodeWithText("Verse 4").performTouchInput { click() }
+            ui.mainClock.advanceTimeBy(900)
+            ui.runOnIdle { Assert.assertEquals(6000L, position.value) }
+            ui.onNodeWithContentDescription("Lyrics provider").assertIsDisplayed()
+            ui.runOnIdle { playing.value = false }
+            ui.mainClock.advanceTimeBy(6000)
+            ui.onNodeWithContentDescription("Media volume").assertIsDisplayed()
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
+    @Test fun syncedLyricsFollowSeekAndManualScroll() {
+        val raw = "[00:00]<00:00>\u79c1\u306f<00:01>\u30cd\u30b3<00:02>\n" +
+            (1..25).joinToString("\n") { timedLine(it*2000L, "Line $it") }
+        val fixture = song.copy(id="lyrics-fixture", lyrics=raw)
+        val seeks = mutableListOf<Long>()
+        ui.setContent { SonoraTheme {
+            NowPlayingScreen(PlaybackState(currentId=fixture.id,title=fixture.title,durationMs=60000),fixture,
+                AudioSignalPathDiagnostics(),OutputBackend.Auto,false,{},{},rememberPlayerMotion(true) {},
+                {},{seeks.add(it)},{},{},{},{},{},{},emptyList())
+        } }
+        ui.onNodeWithContentDescription("Synchronized lyrics").performScrollTo().performClick()
+        ui.waitUntil(10000) { ui.onAllNodesWithText("Line 1").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("Line 1").performClick()
+        ui.runOnIdle { Assert.assertEquals(listOf(2000L),seeks) }
+        val toggle = ui.onNodeWithContentDescription("Romanize Japanese")
+        val initiallyOn = toggle.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription] == "On"
+        if (!initiallyOn) toggle.performClick()
+        try {
+            ui.waitUntil(15000) { ui.onAllNodesWithText("watashi wa neko").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("Line 2").performTouchInput { swipe(center,center.copy(y=-height*3f),250) }
+            ui.onNodeWithContentDescription("Media volume").assertDoesNotExist()
+            ui.onNodeWithText("Follow lyrics").assertIsDisplayed().performClick()
+            ui.onNodeWithContentDescription("Media volume").assertIsDisplayed()
+            ui.onNodeWithContentDescription("Lyrics provider").performClick()
+            ui.onNodeWithText("Word sync", substring=true).assertIsDisplayed()
+            ui.onNodeWithText("Local .lrc / Embedded").performClick()
+            ui.waitUntil(5000) { ui.onAllNodesWithText("LRCLIB").fetchSemanticsNodes().isEmpty() }
+        } finally {
+            if (!initiallyOn) toggle.performClick()
+        }
+    }
+    @Test fun playlistKeepsOrderAndPinnedPlayUsesTheWholeList() {
+        val tracks = List(24) { song.copy(id = "$it", title = "Track $it", trackNumber = 24-it) }
+        val library = LibraryState(tracks = tracks, playlists = listOf(PlaylistEntity("list", "My playlist")),
+            favorites = setOf("0"), playlistTracks = tracks.mapIndexed { i,t -> PlaylistTrackEntity("list",t.id,i) })
+        val toggled = mutableListOf<String>()
+        var queued = emptyList<Track>()
+        ui.setContent { SonoraTheme {
+            com.sonora.ui.library.CollectionDetailScreen("playlist", "list", library, null, {}, { _,_ -> },
+                { group,_ -> queued = group }, { _,_ -> }, {}, { toggled += it }, {})
+        } }
+        ui.onNodeWithContentDescription("Add collection to favorites").performClick()
+        Assert.assertEquals(tracks.drop(1).map { it.id }, toggled)
+        val play = ui.onNodeWithText("Play")
+        val expanded = play.fetchSemanticsNode().boundsInRoot
+        ui.onNodeWithText("Track 0").performTouchInput { swipeUp(startY = centerY, endY = -1200f) }
+        val pinned = play.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val search = ui.onNodeWithContentDescription("Search in My playlist").fetchSemanticsNode().boundsInRoot
+        Assert.assertTrue(pinned.width < expanded.width && pinned.top < expanded.top)
+        Assert.assertTrue(pinned.right <= search.left)
+        Assert.assertEquals(search.center.y, pinned.center.y, 2f)
+        ui.onNodeWithContentDescription("Shuffle My playlist").assertDoesNotExist()
+        play.performClick()
+        Assert.assertEquals(tracks, queued)
+        ui.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        ui.onNodeWithContentDescription("Shuffle My playlist").assertIsDisplayed()
+        Assert.assertEquals(expanded.width, play.fetchSemanticsNode().boundsInRoot.width, 2f)
+    }
+
+    @Test fun albumMarkDistinguishesFullMixedAndStandardReleases() {
+        val hi = song.copy(bitDepth = 24, sampleRate = 96000)
+        val standard = song.copy(id = "low", bitDepth = 24, sampleRate = 48000)
+        val tracks = mutableStateOf(listOf(hi))
+        ui.setContent { SonoraTheme { com.sonora.ui.library.AlbumCard(tracks.value) {} } }
+        ui.onNode(hasText("Hi-Res") and hasText("AUDIO")).assertIsDisplayed()
+        ui.runOnIdle { tracks.value = listOf(standard, hi) }
+        ui.onNode(hasText("Hi-Res") and hasText("MIX")).assertIsDisplayed()
+        ui.onNodeWithText("AUDIO").assertDoesNotExist()
+        ui.runOnIdle { tracks.value = listOf(standard) }
+        ui.onNodeWithText("Hi-Res").assertDoesNotExist()
+    }
+
+    @Test fun signalStages() {
+        player()
+        ui.onNodeWithText("Hi-Res Lossless").performScrollTo().performClick()
+        ui.onNodeWithText("SOURCE FILE").assertIsDisplayed()
+        ui.onNodeWithText("PLATFORM / HARDWARE OUTPUT").performScrollTo().assertIsDisplayed()
+    }
+    @Test fun providerSheet() {
+        player()
+        ui.onNodeWithContentDescription("Synchronized lyrics").performScrollTo().performClick()
+        ui.onNodeWithContentDescription("Lyrics provider").performClick()
+        ui.onNodeWithText("LRCLIB").assertIsDisplayed()
+        ui.onNodeWithText("BetterLyrics Portato").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Unison").performScrollTo().assertIsDisplayed()
+    }
+    @Test fun dragCover() {
+        var closed=false
+        player {closed=true}
+        ui.onRoot().performTouchInput {swipe(center.copy(y=height*.18f),center.copy(y=height*.72f),300)}
+        ui.waitForIdle()
+        ui.runOnIdle {Assert.assertTrue(closed)}
+    }
+    @Test fun lyricsScrollDoesNotDismissPlayer() {
+        var closed = false
+        player { closed = true }
+        ui.onNodeWithContentDescription("Synchronized lyrics").performScrollTo().performClick()
+        ui.onRoot().performTouchInput { swipe(center.copy(y = height * .28f), center.copy(y = height * .65f), 220) }
+        ui.onNodeWithContentDescription("Lyrics provider").assertIsDisplayed()
+        ui.runOnIdle { Assert.assertFalse(closed) }
+        ui.onNodeWithContentDescription("Drag player down").performTouchInput {
+            swipe(center, center.copy(y = centerY + height * 14f), 240)
+        }
+        ui.runOnIdle { Assert.assertTrue(closed) }
+    }
+    @Test fun editProfile() {
+        ui.setContent {SonoraTheme {ProfilePopoverSheet("Local Listener",null,false,"",{},{},{},{},{},{})}}
+        ui.onNodeWithText("Local Listener").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Edit local profile").performClick()
+        ui.onNode(hasSetTextAction()).assertIsDisplayed()
+    }
+    @Test fun cachedJapaneseAndConcurrentProviders() = runBlocking {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val db=Room.inMemoryDatabaseBuilder(context,LibraryDatabase::class.java).build()
+        try {
+            val dao=db.library()
+            val raw="[00:01.00]私はネコ"
+            val local=song.copy(lyrics=raw)
+            val generated=dao.loadLyrics(local,LyricsSource.Local,romaji=true)
+            Assert.assertEquals("watashi wa neko",generated.romanized[0])
+            Assert.assertEquals(generated,dao.loadLyrics(local,LyricsSource.Local,romaji=true))
+            coroutineScope { repeat(8) {i-> LyricsSource.entries.forEach { source->launch(Dispatchers.IO) {
+                val key="track-$i"
+                dao.putCachedLyrics(CachedLyricsEntity(key,source.id,raw,"",i.toLong()))
+                Assert.assertEquals(raw,dao.cachedLyrics(key,source.id)?.rawLyrics)
+            } } } }
+        } finally { db.close() }
+    }
+}
