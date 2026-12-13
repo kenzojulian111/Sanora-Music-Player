@@ -4,7 +4,6 @@ import androidx.room.*
 import com.sonora.data.Track
 import kotlinx.coroutines.flow.Flow
 import java.time.*
-import java.time.temporal.TemporalAdjusters
 
 @Entity(tableName="playback_events",indices=[Index("playedAtEpochMs"),Index("trackId")])
 data class PlaybackHistoryEntity(@PrimaryKey val eventId: String,val trackId: String,val playedAtEpochMs: Long,
@@ -12,15 +11,25 @@ data class PlaybackHistoryEntity(@PrimaryKey val eventId: String,val trackId: St
 @Dao interface PlaybackHistoryDao {
  @Query("SELECT * FROM playback_events WHERE playedAtEpochMs >= :since ORDER BY playedAtEpochMs DESC")
  fun observe(since: Long): Flow<List<PlaybackHistoryEntity>>
+ @Query("SELECT * FROM playback_events WHERE playedAtEpochMs >= :since AND playedAtEpochMs < :until ORDER BY playedAtEpochMs DESC")
+ fun observeWindow(since: Long, until: Long): Flow<List<PlaybackHistoryEntity>>
+ @Query("SELECT * FROM playback_events ORDER BY playedAtEpochMs DESC") suspend fun allEvents(): List<PlaybackHistoryEntity>
+ @Upsert suspend fun putAll(events: List<PlaybackHistoryEntity>)
  @Upsert suspend fun put(event: PlaybackHistoryEntity)
 }
-enum class ReplayRange(val label: String,val subtitle: String) {
- Weekly("Weekly","This week"),Monthly("Monthly","This month"),Yearly("Yearly","This year"),Lifetime("Lifetime","All time");
- fun since(now: ZonedDateTime=ZonedDateTime.now()): Long = when(this) {
-  Lifetime -> 0
-  Weekly -> now.toLocalDate().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).atStartOfDay(now.zone).toInstant().toEpochMilli()
-  Monthly -> now.toLocalDate().withDayOfMonth(1).atStartOfDay(now.zone).toInstant().toEpochMilli()
-  Yearly -> now.toLocalDate().withDayOfYear(1).atStartOfDay(now.zone).toInstant().toEpochMilli()
+/** Calendar years are local-midnight windows with an exclusive upper bound. */
+data class ReplayRange(val year: Int?) {
+ val label: String get() = year?.toString() ?: "All-Time"
+ val subtitle: String get() = year?.let { "Wrapped '${it.toString().takeLast(2)}" } ?: "All-Time"
+ fun since(now: ZonedDateTime=ZonedDateTime.now()): Long = year?.let {
+  LocalDate.of(it,1,1).atStartOfDay(now.zone).toInstant().toEpochMilli()
+ } ?: 0
+ fun until(now: ZonedDateTime=ZonedDateTime.now()): Long = year?.let {
+  LocalDate.of(it+1,1,1).atStartOfDay(now.zone).toInstant().toEpochMilli()
+ } ?: Long.MAX_VALUE
+ companion object {
+  val Yearly: ReplayRange get() = ReplayRange(Year.now().value)
+  val Lifetime = ReplayRange(null)
  }
 }
 data class ReplayRank(val name: String,val subtitle: String,val listenedMs: Long,val plays: Int,val track: Track?)

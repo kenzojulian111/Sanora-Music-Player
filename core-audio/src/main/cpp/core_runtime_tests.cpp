@@ -1,4 +1,15 @@
-﻿#include "decoder_core.h"
+#include <FLAC/stream_decoder.h>
+static bool failFileInit=false;
+static FLAC__StreamDecoderInitStatus initFileForTest(FLAC__StreamDecoder* decoder,FILE* file,
+ FLAC__StreamDecoderWriteCallback write,FLAC__StreamDecoderMetadataCallback metadata,
+ FLAC__StreamDecoderErrorCallback error,void* context) {
+ const auto result=FLAC__stream_decoder_init_FILE(decoder,file,write,metadata,error,context);
+ // Simulate allocation failure after libFLAC has taken ownership of FILE.
+ return failFileInit && result==FLAC__STREAM_DECODER_INIT_STATUS_OK?FLAC__STREAM_DECODER_INIT_STATUS_MEMORY_ALLOCATION_ERROR:result;
+}
+#define FLAC__stream_decoder_init_FILE initFileForTest
+#include "decoder_core.h"
+#undef FLAC__stream_decoder_init_FILE
 #include <vector>
 #include <fcntl.h>
 #include <dirent.h>
@@ -44,6 +55,22 @@ int main(int argc,char** argv) {
  require(argc==4,"three FLAC fixtures required");
  const auto fds=fdCount(),tasks=taskCount();
  DecoderCore core;
+ {
+  int fd=open(argv[1],O_RDONLY);require(fd>=0,"init failure source fd");
+  failFileInit=true;
+  require(!core.open(fd) && core.state==DecoderCore::Error,"initialization failure releases decoder-owned file once");
+  require(fcntl(fd,F_GETFD)>=0,"initialization failure preserves caller fd");
+  close(fd);core.close();require(fdCount()==fds,"initialization failure descriptor count stable");
+  failFileInit=false;
+  fd=open(argv[1],O_RDONLY);require(fd>=0 && core.open(fd),"recover after initialization failure");close(fd);
+  int next=open(argv[1],O_RDONLY);require(next>=0,"next initialization failure source fd");
+  failFileInit=true;
+  require(core.queueNext(next)==DecoderCore::DecodeError,"next initialization failure releases decoder-owned file once");
+  require(fcntl(next,F_GETFD)>=0,"next initialization failure preserves caller fd");
+  close(next);failFileInit=false;
+  require(core.state==DecoderCore::Prepared && !core.nextSource,"failed next initialization preserves current decoder");
+  core.close();require(fdCount()==fds,"next initialization failure descriptor count stable");
+ }
  for(int track=1;track<=3;track++) {
   Reference ref;ref.load(argv[track]);
   for(int cycle=0;cycle<4;cycle++) {
@@ -90,6 +117,30 @@ int main(int argc,char** argv) {
   core.poll();require(core.generation==1 && core.actual==total && core.submittedForTrack()==total && core.state==DecoderCore::Stopped,"gapless per-track hardware-position boundary reset");
   require(!core.failed,"gapless decoder clean");core.close();require(fdCount()==fds,"gapless descriptors released");
  }
+ for(int i=0;i<50;i++) {
+  int fd=open(argv[i%2?1:3],O_RDONLY);require(core.open(fd),"switch open");close(fd);
+  int next=open(argv[i%2?1:3],O_RDONLY);require(core.queueNext(next)==0,"switch prepare next");close(next);
+  require(core.resume()==0,"switch resume");core.close();require(fdCount()==fds,"switch descriptor count");
+ }
+ {
+  Reference ref;ref.load(argv[3]);int fd=open(argv[3],O_RDONLY);require(core.open(fd),"seek stress open");close(fd);
+  require(core.rate==96000 && core.bits==24 && core.resume()==0,"seek stress format");
+  std::atomic<bool> running{true};
+  std::thread consumer([&] {int32_t buf[512];while(running) {core.readRingPcm(buf,256);std::this_thread::sleep_for(std::chrono::milliseconds(2));}});
+  auto deadline=std::chrono::steady_clock::now();
+  for(int i=0;i<100;i++) {
+   deadline+=std::chrono::milliseconds(30);
+   auto target=core.total*((i*73+17)%100)/100;
+   require(core.seek(target)==0 && core.actual==target,"rapid seek alignment");
+   if(i==99) {running=false;consumer.join();}
+   require(core.resume()==0,"rapid seek resume");std::this_thread::sleep_until(deadline);
+  }
+  readCompare(core,ref,500);core.close();require(fdCount()==fds,"seek descriptor count");
+ }
+ FILE* empty=tmpfile();require(empty && !core.open(fileno(empty)),"zero length");fclose(empty);
+ int stalled[2];require(pipe(stalled)==0,"stall pipe");auto begin=std::chrono::steady_clock::now();
+ require(!core.open(stalled[0]),"stalled provider bounded failure");close(stalled[0]);close(stalled[1]);
+ require(std::chrono::steady_clock::now()-begin<std::chrono::seconds(4),"stall timeout");
  // Real malformed and truncated input: output remains gated, error and subsequent recovery.
  FILE* bad=tmpfile();require(bad!=nullptr,"malformed temp");fputs("not a FLAC",bad);fflush(bad);rewind(bad);
  require(!core.open(fileno(bad)) && core.state==DecoderCore::Error,"malformed rejected");fclose(bad);

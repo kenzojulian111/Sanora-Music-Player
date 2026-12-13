@@ -11,6 +11,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -28,35 +29,40 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import dev.chrisbanes.haze.ExperimentalHazeApi
+import dev.chrisbanes.haze.HazeState
+import com.sonora.ui.components.liquidGlass
 import com.sonora.core.audio.*
 import com.sonora.data.Track
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private val artworkCache=object: LruCache<String,Bitmap>(12*1024*1024) {override fun sizeOf(key: String,value: Bitmap)=value.allocationByteCount}
-@Composable fun rememberCoverBitmap(track: Track?): Bitmap? {
- val resolver=LocalContext.current.contentResolver
- val key="${track?.uri}:${track?.pictureOffset}:${track?.artworkUri}"
- val bitmap by produceState<Bitmap?>(null,key) {
-  value=withContext(Dispatchers.IO) {artworkCache.get(key) ?: runCatching {
-   val bytes=when {
-    track?.pictureOffset!=null -> resolver.openInputStream(Uri.parse(track.uri))?.use {FlacMetadataReader.artwork(it,track.pictureOffset,track.pictureLength)}
-    track?.artworkUri!=null -> resolver.openInputStream(Uri.parse(track.artworkUri))?.use {it.readBytes()}
-    else -> null
-   }
-   bytes?.let {
-    val options=BitmapFactory.Options().apply {inJustDecodeBounds=true};BitmapFactory.decodeByteArray(it,0,it.size,options)
-    options.inJustDecodeBounds=false;options.inSampleSize=1
-    while(maxOf(options.outWidth,options.outHeight)/options.inSampleSize>1200) options.inSampleSize*=2
-    BitmapFactory.decodeByteArray(it,0,it.size,options)?.also {b -> artworkCache.put(key,b)}
-   }
-  }.getOrNull()}
+@Composable fun rememberCoverBitmap(track: Track?, size:Int=600): Bitmap? {
+ val context=LocalContext.current
+ val resolver=context.contentResolver
+ val key="${track?.uri}:${track?.modified}:${track?.pictureOffset}:${track?.pictureLength}:${track?.artworkUri}"
+ val bitmap by produceState<Bitmap?>(null,key,size) {
+  value=null
+  value=withContext(Dispatchers.IO) {track?.let {ArtworkLoader.load(resolver,context.applicationContext,it,key,size)}}
  }
  return bitmap
 }
-@Composable fun CoverArt(track: Track?,modifier: Modifier=Modifier) {
- val bitmap=rememberCoverBitmap(track)
- Box(modifier.clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceVariant),contentAlignment=Alignment.Center) {
+@Composable fun ProfileAvatar(uri: String?,modifier: Modifier=Modifier) {
+ val context=LocalContext.current.applicationContext
+ val resolver=context.contentResolver
+ val bitmap by produceState<Bitmap?>(null,uri) {
+  value=if(uri.isNullOrBlank()) null else withContext(Dispatchers.IO) {
+   ArtworkLoader.load(resolver,context,Track("avatar",uri,"","","",0,null,uri),"avatar:$uri")
+  }
+ }
+ Box(modifier.clip(CircleShape).background(Brush.linearGradient(listOf(Color(0xFF49404A),Color(0xFF252329)))),contentAlignment=Alignment.Center) {
+  if(bitmap!=null) Image(bitmap!!.asImageBitmap(),"Local profile avatar",Modifier.fillMaxSize(),contentScale=ContentScale.Crop) else Glyph(Symbol.Person,Modifier.size(22.dp))
+ }
+}
+@Composable fun CoverArt(track: Track?,modifier: Modifier=Modifier,cornerRadius: Dp=14.dp, pixels:Int=600) {
+ val bitmap=rememberCoverBitmap(track,pixels)
+ Box(modifier.clip(RoundedCornerShape(cornerRadius)).background(Brush.linearGradient(listOf(Color(0xFF302A36),Color(0xFF18191E)))),contentAlignment=Alignment.Center) {
   bitmap?.let {Image(it.asImageBitmap(),"Album artwork",Modifier.fillMaxSize(),contentScale=ContentScale.Crop)} ?: run {
    val color=MaterialTheme.colorScheme.primary
    Canvas(Modifier.fillMaxSize().padding(20.dp)) {
@@ -70,7 +76,7 @@ private val artworkCache=object: LruCache<String,Bitmap>(12*1024*1024) {override
  }
 }
 
-enum class Symbol { Heart,More,Queue,Lyrics,Route,Library,Search,History,Person,SpeakerLow,SpeakerHigh, Play,Pause,Previous,Next,Close,Plus,Down,Back,Refresh,Info,Shuffle,Repeat,Folder,Sun }
+enum class Symbol { Home,Wave,Heart,Star,Pin,Album,Chevron,More,Queue,Lyrics,Route,Library,Search,History,Person,SpeakerLow,SpeakerHigh, Play,Pause,Previous,Next,Close,Plus,Down,Back,Refresh,Info,Shuffle,Repeat,Folder,Sun,Sort }
 @Composable fun Glyph(symbol: Symbol,modifier: Modifier=Modifier) {
  val color=LocalContentColor.current
  Canvas(modifier.size(24.dp)) {
@@ -78,6 +84,12 @@ enum class Symbol { Heart,More,Queue,Lyrics,Route,Library,Search,History,Person,
   fun line(x1: Float,y1: Float,x2: Float,y2: Float)=drawLine(color,Offset(w*x1,h*y1),Offset(w*x2,h*y2),stroke)
   fun triangle(left: Float,right: Float) {drawPath(Path().apply {moveTo(w*left,h*.2f);lineTo(w*right,h*.5f);lineTo(w*left,h*.8f);close()},color)}
   when(symbol) {
+   Symbol.Home -> {drawPath(Path().apply {moveTo(w*.14f,h*.45f);lineTo(w*.5f,h*.16f);lineTo(w*.86f,h*.45f);lineTo(w*.78f,h*.45f);lineTo(w*.78f,h*.84f);lineTo(w*.57f,h*.84f);lineTo(w*.57f,h*.61f);lineTo(w*.43f,h*.61f);lineTo(w*.43f,h*.84f);lineTo(w*.22f,h*.84f);lineTo(w*.22f,h*.45f);close()},color,style=Stroke(stroke))}
+   Symbol.Wave -> {listOf(.28f,.6f,.9f,.55f,.3f).forEachIndexed {i,v -> line(.15f+i*.17f,.5f-v*.4f,.15f+i*.17f,.5f+v*.4f)}}
+   Symbol.Star -> {drawPath(Path().apply {repeat(10) {i -> val a=-Math.PI/2+i*Math.PI/5;val r=if(i%2==0) .41f else .19f;val x=w*(.5f+r*kotlin.math.cos(a).toFloat());val y=h*(.5f+r*kotlin.math.sin(a).toFloat());if(i==0) moveTo(x,y) else lineTo(x,y)};close()},color)}
+   Symbol.Pin -> {line(.32f,.2f,.68f,.2f);line(.38f,.2f,.38f,.52f);line(.62f,.2f,.62f,.52f);line(.26f,.6f,.74f,.6f);line(.38f,.52f,.26f,.6f);line(.62f,.52f,.74f,.6f);line(.5f,.6f,.5f,.88f)}
+   Symbol.Album -> {drawRect(color,Offset(w*.17f,h*.17f),androidx.compose.ui.geometry.Size(w*.66f,h*.66f),style=Stroke(stroke));drawCircle(color,w*.19f,style=Stroke(stroke));drawCircle(color,w*.035f)}
+   Symbol.Chevron -> {line(.35f,.2f,.65f,.5f);line(.65f,.5f,.35f,.8f)}
    Symbol.Heart -> {drawPath(Path().apply {moveTo(w*.5f,h*.82f);cubicTo(w*-.1f,h*.4f,w*.22f,h*.02f,w*.5f,h*.3f);cubicTo(w*.78f,h*.02f,w*1.1f,h*.4f,w*.5f,h*.82f);close()},color,style=Stroke(stroke))}
    Symbol.More -> {for(x in listOf(.25f,.5f,.75f)) drawCircle(color,stroke,Offset(w*x,h*.5f))}
    Symbol.Queue -> {for(y in listOf(.25f,.5f,.75f)) {line(.2f,y,.65f,y);drawCircle(color,stroke*.6f,Offset(w*.82f,h*y))}}
@@ -85,12 +97,13 @@ enum class Symbol { Heart,More,Queue,Lyrics,Route,Library,Search,History,Person,
    Symbol.Route -> {line(.15f,.2f,.85f,.2f);line(.15f,.2f,.15f,.65f);line(.85f,.2f,.85f,.65f);line(.15f,.65f,.35f,.65f);line(.65f,.65f,.85f,.65f);drawPath(Path().apply {moveTo(w*.5f,h*.5f);lineTo(w*.28f,h*.86f);lineTo(w*.72f,h*.86f);close()},color)}
    Symbol.Library -> {line(.2f,.2f,.2f,.8f);line(.4f,.2f,.4f,.8f);line(.6f,.2f,.8f,.8f)}
    Symbol.Search -> {drawCircle(color,w*.26f,Offset(w*.43f,h*.43f),style=Stroke(stroke));line(.63f,.63f,.86f,.86f)}
+   Symbol.Sort -> {line(.18f,.28f,.82f,.28f);line(.28f,.5f,.72f,.5f);line(.38f,.72f,.62f,.72f)}
    Symbol.History -> {drawCircle(color,w*.34f,style=Stroke(stroke));line(.5f,.28f,.5f,.52f);line(.5f,.52f,.68f,.6f)}
    Symbol.Person -> {drawCircle(color,w*.13f,Offset(w*.5f,h*.32f),style=Stroke(stroke));drawArc(color,190f,160f,false,Offset(w*.2f,h*.53f),androidx.compose.ui.geometry.Size(w*.6f,h*.6f),style=Stroke(stroke))}
    Symbol.SpeakerLow,Symbol.SpeakerHigh -> {drawPath(Path().apply {moveTo(w*.15f,h*.4f);lineTo(w*.3f,h*.4f);lineTo(w*.5f,h*.23f);lineTo(w*.5f,h*.77f);lineTo(w*.3f,h*.6f);lineTo(w*.15f,h*.6f);close()},color);if(symbol==Symbol.SpeakerHigh) {drawArc(color,-55f,110f,false,Offset(w*.35f,h*.16f),androidx.compose.ui.geometry.Size(w*.55f,h*.68f),style=Stroke(stroke))}}
 
    Symbol.Play -> triangle(.3f,.8f)
-   Symbol.Pause -> {line(.35f,.22f,.35f,.78f);line(.65f,.22f,.65f,.78f)}
+   Symbol.Pause -> {drawRoundRect(color,Offset(w*.24f,h*.2f),androidx.compose.ui.geometry.Size(w*.17f,h*.6f),androidx.compose.ui.geometry.CornerRadius(w*.025f));drawRoundRect(color,Offset(w*.59f,h*.2f),androidx.compose.ui.geometry.Size(w*.17f,h*.6f),androidx.compose.ui.geometry.CornerRadius(w*.025f))}
    Symbol.Next -> {triangle(.22f,.72f);line(.78f,.2f,.78f,.8f)}
    Symbol.Previous -> {triangle(.78f,.28f);line(.22f,.2f,.22f,.8f)}
    Symbol.Close -> {line(.25f,.25f,.75f,.75f);line(.75f,.25f,.25f,.75f)}
@@ -118,8 +131,12 @@ fun Track.formatLabel(): String = buildList {
  add(if(mimeType?.contains("flac")==true) "FLAC" else mimeType?.substringAfter('/')?.uppercase() ?: "AUDIO")
  bitDepth?.let {add("$it-bit")};if(sampleRate>0) add("${rateLabel(sampleRate)} kHz")
 }.joinToString(" · ")
-@Composable fun GlassSurface(modifier: Modifier=Modifier,onClick: (() -> Unit)?=null,content: @Composable ()->Unit) {
- Surface(modifier=if(onClick!=null) modifier.clickable(onClick=onClick) else modifier,shape=RoundedCornerShape(28.dp),color=MaterialTheme.colorScheme.surfaceContainer,border=BorderStroke(1.dp,MaterialTheme.colorScheme.onSurface.copy(alpha=.10f)),content=content)
+@OptIn(ExperimentalHazeApi::class)
+@Composable fun GlassSurface(modifier: Modifier=Modifier,onClick: (() -> Unit)?=null,shape: RoundedCornerShape=RoundedCornerShape(28.dp),hazeState: HazeState?=null,content: @Composable ()->Unit) {
+ val glass = modifier.liquidGlass(shape, Color(0xC8141418), hazeState)
+ val color = MaterialTheme.colorScheme.onSurface
+ if (onClick == null) Surface(glass, shape, Color.Transparent, contentColor = color, content = content)
+ else Surface(onClick, glass, shape = shape, color = Color.Transparent, contentColor = color, content = content)
 }
 fun rateLabel(rate: Int): String=if(rate%1000==0) "${rate/1000}" else java.math.BigDecimal(rate).divide(java.math.BigDecimal(1000)).stripTrailingZeros().toPlainString()
 fun time(ms: Long): String = java.lang.String.format(java.util.Locale.ROOT,"%d:%02d",ms.coerceAtLeast(0)/60000,ms.coerceAtLeast(0)/1000%60)
@@ -141,6 +158,7 @@ private fun encoding(value: String?): String=when(value) {"21"->"PCM 24 packed";
    signal.fallbackReason?.takeIf {it!="none" && it.isNotBlank()}?.let {Text(it,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.secondary)}
    Text("Native output",style=MaterialTheme.typography.labelMedium)
    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+    FilterChip(backend==OutputBackend.Auto,{onBackend(OutputBackend.Auto)},label={Text("Auto")})
     FilterChip(backend==OutputBackend.AAudio,{onBackend(OutputBackend.AAudio)},label={Text("AAudio (Oboe)")})
     FilterChip(backend==OutputBackend.DirectPcm,{onBackend(OutputBackend.DirectPcm)},label={Text("Direct PCM")})
    }

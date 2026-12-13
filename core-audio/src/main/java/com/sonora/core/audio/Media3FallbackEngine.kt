@@ -1,6 +1,9 @@
-﻿package com.sonora.core.audio
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
+package com.sonora.core.audio
 
 import android.content.Context
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Looper
 import androidx.media3.common.*
@@ -8,43 +11,146 @@ import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
-/** Media3 owns no focus/noisy receiver here; the application service owns those policies. */
+/** Decodes through Media3. Focus, noisy-route policy and notifications belong to the service. */
 class Media3FallbackEngine(context: Context) : SonoraPlaybackEngine {
- private var nextUri: Uri?=null
- private val events=MutableSharedFlow<TrackTransitionEvent>(extraBufferCapacity=4)
- override val transitions=events.asSharedFlow()
- override suspend fun setNextTrack(uri: Uri?): Result<SourceStreamInfo> = withContext(Dispatchers.Main.immediate) {runCatching {if(uri==null) {if(player.mediaItemCount>1) player.removeMediaItems(1,player.mediaItemCount)} else {nextUri=uri;player.addMediaItem(MediaItem.fromUri(uri))};SourceStreamInfo()}}
- private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
- private val player=ExoPlayer.Builder(context).setLooper(Looper.getMainLooper()).build().apply {setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),false);setHandleAudioBecomingNoisy(false)}
- private val state=MutableStateFlow(EngineState.Idle)
- private val position=MutableStateFlow(PlaybackProgress())
- private val signal=MutableStateFlow(AudioSignalPathDiagnostics())
- override val playbackState=state.asStateFlow()
- override val progress=position.asStateFlow()
- override val diagnostics=signal.asStateFlow()
- init {
-  player.addListener(object: Player.Listener {
-   override fun onMediaItemTransition(mediaItem: MediaItem?,reason: Int) {
-    if(reason==Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && nextUri!=null) {val uri=nextUri!!;nextUri=null;events.tryEmit(TrackTransitionEvent(uri,true,0));if(player.currentMediaItemIndex>0) player.removeMediaItems(0,player.currentMediaItemIndex)}
-   }
-   override fun onEvents(player: Player,events: Player.Events)=update()
-   override fun onPlayerError(error: PlaybackException) {state.value=EngineState.Error;signal.value=signal.value.copy(detail=error.message ?: error.errorCodeName)}
-  })
-  scope.launch {while(isActive) {update();delay(100)}}
- }
- private fun update() {
-  val duration=player.duration.takeIf {it!=C.TIME_UNSET}?.coerceAtLeast(0)?:0
-  val format=player.audioFormat
-  val rate=format?.sampleRate?.takeIf {it>0}?:0
-  position.value=PlaybackProgress(actualPlaybackFrame=player.currentPosition*rate/1000,totalFrames=duration*rate/1000,positionMs=player.currentPosition.coerceAtLeast(0),durationMs=duration)
-  if(state.value!=EngineState.Error) state.value=when {player.playbackState==Player.STATE_ENDED -> EngineState.Stopped;player.isPlaying -> EngineState.Playing;player.playbackState==Player.STATE_READY -> if(player.playWhenReady) EngineState.Playing else EngineState.Paused;player.playbackState==Player.STATE_BUFFERING -> EngineState.Prepared;else -> EngineState.Idle}
-  signal.value=signal.value.copy(source=SourceStreamInfo(rate,null,format?.channelCount?:0,duration*rate/1000,format?.sampleMimeType),clientStream=ClientStreamInfo("Media3 fallback",actualRate=null),detail="Media3 decoded format is source/decoder information. Hardware output configuration unavailable; no bypass claim.")
- }
- override suspend fun open(uri: Uri,backend: OutputBackend): Result<SourceStreamInfo> = withContext(Dispatchers.Main.immediate) {runCatching {player.stop();player.clearMediaItems();state.value=EngineState.Prepared;player.setMediaItem(MediaItem.fromUri(uri));player.prepare();SourceStreamInfo(mimeType=null)}}
- override fun play() {scope.launch {player.play()}}
- override fun pause() {scope.launch {player.pause()}}
- override fun resume()=play()
- override suspend fun seekToMs(positionMs: Long): Result<Unit> = withContext(Dispatchers.Main.immediate) {runCatching {player.seekTo(positionMs.coerceAtLeast(0))}}
- override fun stop() {scope.launch {player.stop();state.value=EngineState.Stopped}}
- override fun close() {check(Looper.myLooper()==Looper.getMainLooper());scope.cancel();player.release();state.value=EngineState.Stopped}
+    private val audio = context.applicationContext.getSystemService(AudioManager::class.java)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val player = ExoPlayer.Builder(context.applicationContext).setLooper(Looper.getMainLooper()).build().apply {
+        setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), false)
+        setHandleAudioBecomingNoisy(false)
+    }
+    private val state = MutableStateFlow(EngineState.Idle)
+    private val position = MutableStateFlow(PlaybackProgress())
+    private val signal = MutableStateFlow(AudioSignalPathDiagnostics())
+    private val events = MutableSharedFlow<TrackTransitionEvent>(extraBufferCapacity = 4)
+    override val playbackState = state.asStateFlow()
+    override val progress = position.asStateFlow()
+    override val diagnostics = signal.asStateFlow()
+    override val transitions = events.asSharedFlow()
+    private var nextUri: Uri? = null
+    private var started = false
+    private var stopped = false
+    private var closed = false
+    private var generation = 0L
+
+    init {
+        player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && nextUri != null) {
+                    events.tryEmit(TrackTransitionEvent(nextUri!!, true, ++generation))
+                    nextUri = null
+                    if (player.currentMediaItemIndex > 0) player.removeMediaItems(0, player.currentMediaItemIndex)
+                }
+            }
+            override fun onEvents(player: Player, events: Player.Events) { if (!closed) update() }
+        })
+        scope.launch { while (isActive) { update(); delay(100) } }
+    }
+
+    private fun update() {
+        if (closed) return
+        val duration = player.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0) ?: 0
+        val format = player.audioFormat
+        val rate = format?.sampleRate?.takeIf { it > 0 } ?: 0
+        val current = player.currentPosition.coerceAtLeast(0)
+        position.value = PlaybackProgress(
+            actualPlaybackFrame = current * rate / 1000, totalFrames = duration * rate / 1000,
+            positionMs = current, durationMs = duration, seekGeneration = generation,
+            isSeekable = player.isCurrentMediaItemSeekable,
+        )
+        state.value = when {
+            player.playerError != null -> EngineState.Error
+            stopped || player.playbackState == Player.STATE_ENDED -> EngineState.Stopped
+            player.isPlaying -> EngineState.Playing
+            player.playbackState == Player.STATE_READY -> if (!started) EngineState.Prepared else if (player.playWhenReady) EngineState.Playing else EngineState.Paused
+            player.playbackState == Player.STATE_BUFFERING -> EngineState.Prepared
+            else -> EngineState.Idle
+        }
+        signal.value = AudioSignalPathDiagnostics(
+            source = SourceStreamInfo(rate, null, format?.channelCount?.takeIf { it > 0 } ?: 0, duration * rate / 1000, format?.sampleMimeType),
+            clientStream = ClientStreamInfo("Media3 fallback", sessionId = player.audioSessionId.takeIf { it > 0 }),
+            platformRoute = audio.routeInfo(),
+            fallbackReason = "Media3 selected for non-FLAC or explicit fallback",
+            detail = player.playerError?.message ?: "Media3 source/decoder metadata; client PCM and HAL configuration unavailable. Frame position estimated from Media3 position; no native ring counter.",
+        )
+    }
+
+    override suspend fun open(uri: Uri, backend: OutputBackend): Result<SourceStreamInfo> = withContext(Dispatchers.Main.immediate) {
+        check(!closed) { "Engine is closed" }
+        val prepared = CompletableDeferred<Unit>()
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) prepared.complete(Unit)
+            }
+            override fun onPlayerError(error: PlaybackException) { prepared.completeExceptionally(error) }
+        }
+        try {
+            player.stop()
+            player.clearMediaItems()
+            player.playWhenReady = false
+            nextUri = null
+            started = false
+            stopped = false
+            generation = 0
+            position.value = PlaybackProgress()
+            signal.value = AudioSignalPathDiagnostics()
+            state.value = EngineState.Prepared
+            player.addListener(listener)
+            player.setMediaItem(MediaItem.fromUri(uri))
+            player.prepare()
+            withTimeout(15_000) { prepared.await() }
+            update()
+            Result.success(requireNotNull(signal.value.source))
+        } catch (e: CancellationException) {
+            player.stop()
+            throw e
+        } catch (e: Exception) {
+            player.stop()
+            state.value = EngineState.Error
+            signal.value = signal.value.copy(detail = e.message ?: "Media3 open failed")
+            Result.failure(e)
+        } finally { player.removeListener(listener) }
+    }
+
+    private fun command(block: () -> Unit) {
+        scope.launch {
+            if (!closed) try { block(); update() } catch (e: Exception) {
+                state.value = EngineState.Error
+                signal.value = signal.value.copy(detail = e.message ?: "Media3 control failed")
+            }
+        }
+    }
+    override fun play() = command { started = true; stopped = false; player.play() }
+    override fun pause() = command { player.pause() }
+    override fun resume() = play()
+    override suspend fun seekToMs(positionMs: Long): Result<Unit> = withContext(Dispatchers.Main.immediate) {
+        runCatching {
+            check(!closed && player.isCurrentMediaItemSeekable) { "Source is not seekable" }
+            player.seekTo(positionMs.coerceIn(0, position.value.durationMs))
+            generation++
+            update()
+        }
+    }
+    override fun stop() = command { player.stop(); stopped = true }
+    override fun close() {
+        runBlocking(Dispatchers.Main.immediate) {
+            if (!closed) {
+                closed = true
+                scope.cancel()
+                player.stop()
+                player.release()
+                state.value = EngineState.Stopped
+            }
+        }
+    }
+    override fun refreshRoute() = command { }
+    override suspend fun setNextTrack(uri: Uri?): Result<SourceStreamInfo> = withContext(Dispatchers.Main.immediate) {
+        runCatching {
+            check(!closed)
+            if (player.mediaItemCount > 1) player.removeMediaItems(1, player.mediaItemCount)
+            nextUri = uri
+            if (uri != null) player.addMediaItem(MediaItem.fromUri(uri))
+            SourceStreamInfo()
+        }
+    }
 }

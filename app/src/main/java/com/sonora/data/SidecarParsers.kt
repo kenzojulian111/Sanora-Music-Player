@@ -1,46 +1,107 @@
 package com.sonora.data
 
 data class LyricLine(val timeMs: Long, val text: String)
+
 object LrcParser {
+    private val timestamp = Regex("\\[(\\d+):(\\d{2})(?:[.:](\\d{1,3}))?]")
+    private val offsetTag = Regex("\\[offset:([+-]?\\d+)]", RegexOption.IGNORE_CASE)
+
     fun parse(text: String): List<LyricLine> {
-        val offset=Regex("\\[offset:([+-]?\\d+)]",RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)?.toLongOrNull() ?: 0
-        val stamp=Regex("\\[(\\d+):(\\d{2})(?:[.:](\\d{1,3}))?]")
-        return text.lineSequence().flatMap { line ->
-            val words=line.replace(stamp, "").trim()
-            stamp.findAll(line).map { m ->
-                val fraction=m.groupValues[3].padEnd(3,'0').take(3).toLongOrNull() ?: 0
-                LyricLine((m.groupValues[1].toLong()*60000+m.groupValues[2].toLong()*1000+fraction+offset).coerceAtLeast(0),words)
+        if (text.length > 1024 * 1024) return emptyList()
+        val offset = offsetTag.find(text)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+        return text.lineSequence().filter { it.length <= 16 * 1024 }.flatMap { line ->
+            val body = line.replace(timestamp, "").trim()
+            timestamp.findAll(line).mapNotNull { match ->
+                val fraction = match.groupValues[3].padEnd(3, '0').take(3).toLongOrNull() ?: 0L
+                val minutes = match.groupValues[1].toLongOrNull() ?: return@mapNotNull null
+                val seconds = match.groupValues[2].toLongOrNull()?.takeIf { it in 0..59 } ?: return@mapNotNull null
+                val time = try {
+                    Math.addExact(Math.addExact(Math.multiplyExact(minutes, 60_000L), seconds * 1_000L + fraction), offset)
+                } catch (_: ArithmeticException) { return@mapNotNull null }
+                LyricLine(time.coerceAtLeast(0), body)
             }
-        }.sortedBy { it.timeMs }.toList()
+        }.take(10_000).sortedBy { it.timeMs }.toList()
     }
-    fun activeIndex(lines: List<LyricLine>, positionMs: Long) = lines.indexOfLast { it.timeMs<=positionMs }
+
+    fun activeIndex(lines: List<LyricLine>, positionMs: Long): Int = lines.indexOfLast { it.timeMs <= positionMs }
 }
-data class CueTrack(val number: Int,val title: String,val performer: String,val startFrame: Long,val endFrame: Long)
-data class CueSheet(val file: String,val title: String,val performer: String,val tracks: List<CueTrack>)
+
+data class CueTrack(val number: Int, val title: String, val performer: String, val startFrame: Long, val endFrame: Long)
+data class CueSheet(val file: String, val title: String, val performer: String, val tracks: List<CueTrack>)
+
+/** Parser for single-image CUE sheets. CUE time is measured in CD sectors (75 per second). */
 object CueParser {
-    fun frame(timestamp: String,rate: Int): Long {
-        val p=timestamp.split(':').map(String::toLong);require(p.size==3 && p[1] in 0..59 && p[2] in 0..74)
-        return ((p[0]*60+p[1])*75+p[2])*rate/75
+    private val fileLine = Regex("^FILE\\s+(.+)$", RegexOption.IGNORE_CASE)
+
+    fun frame(timestamp: String, rate: Int): Long {
+        require(rate > 0) { "Invalid source sample rate" }
+        val parts = timestamp.split(':').map(String::toLong)
+        require(parts.size == 3 && parts[0] >= 0 && parts[1] in 0..59 && parts[2] in 0..74) {
+            "Invalid CUE index time: $timestamp"
+        }
+        try {
+            val seconds = Math.addExact(Math.multiplyExact(parts[0], 60L), parts[1])
+            return Math.addExact(Math.multiplyExact(seconds, rate.toLong()), parts[2] * rate / 75)
+        } catch (_: ArithmeticException) {
+            throw IllegalArgumentException("CUE index exceeds supported duration")
+        }
     }
-    fun parse(text: String,rate: Int,total: Long): CueSheet {
-        data class Entry(val n: Int,var title: String="",var artist: String="",var start: Long?=null)
-        var file="";var title="";var artist="";var current: Entry?=null
-        val entries=mutableListOf<Entry>()
+
+    fun referencedFile(text: String): String {
+        val lines = text.lineSequence().map(String::trim).mapNotNull(fileLine::find).toList()
+        require(lines.size == 1) { "CUE must reference exactly one source file" }
+        val rest = lines.single().groupValues[1].trim()
+        val quoted = Regex("^\"([^\"]+)\"\\s+\\S+\\s*$").find(rest)?.groupValues?.get(1)
+            ?: Regex("^'([^']+)'\\s+\\S+\\s*$").find(rest)?.groupValues?.get(1)
+        if (quoted != null) return quoted
+        val tokens = rest.split(Regex("\\s+")).filter(String::isNotBlank)
+        require(tokens.size >= 2) { "CUE FILE must include a filename and file type" }
+        return tokens.dropLast(1).joinToString(" ")
+    }
+
+    fun parse(text: String, rate: Int, total: Long): CueSheet {
+        require(text.length <= 1024 * 1024) { "Oversized CUE sheet" }
+        data class Entry(val number: Int, var title: String = "", var performer: String = "", var start: Long? = null)
+        require(rate > 0 && total >= 0) { "Invalid source stream bounds" }
+        val file = referencedFile(text)
+        var title = ""
+        var performer = ""
+        var current: Entry? = null
+        val entries = mutableListOf<Entry>()
+
         text.lineSequence().forEach { line ->
-            val s=line.trim();val key=s.substringBefore(' ').uppercase();val value=s.substringAfter(' ', "").trim().trim('"')
-            when(key) {
-                "FILE" -> {require(file.isEmpty()) {"Multi-file CUE is not supported"}; file=Regex("\"([^\"]+)\"").find(s)?.groupValues?.get(1) ?: s.substringAfter(' ').substringBeforeLast(' ')}
-                "TRACK" -> {current=Entry(value.substringBefore(' ').toInt());entries.add(current!!)}
-                "TITLE" -> if(current==null) title=value else current!!.title=value
-                "PERFORMER" -> if(current==null) artist=value else current!!.artist=value
-                "INDEX" -> if(value.startsWith("01 ")) current?.start=frame(value.substringAfter(' '),rate)
+            val match = Regex("^(\\S+)(?:\\s+(.*))?$").find(line.trim()) ?: return@forEach
+            val key = match.groupValues[1].uppercase()
+            val value = match.groupValues[2].trim().trim('\"', '\'')
+            when (key) {
+                "TRACK" -> {
+                    val number = value.trim().substringBefore(' ').toInt()
+                    require(number > 0) { "Invalid CUE track number" }
+                    require(entries.none { it.number == number } && entries.size < 1000) { "Duplicate or excessive CUE tracks" }
+                    current = Entry(number).also(entries::add)
+                }
+                "TITLE" -> if (current == null) title = value else current!!.title = value
+                "PERFORMER" -> if (current == null) performer = value else current!!.performer = value
+                "INDEX" -> {
+                    val fields = value.split(Regex("\\s+"))
+                    if (fields.size == 2 && fields[0] == "01") {
+                        val entry = requireNotNull(current) { "CUE index without a track" }
+                        require(entry.start == null) { "Duplicate CUE INDEX 01" }
+                        entry.start = frame(fields[1], rate)
+                    }
+                }
             }
         }
-        require(file.isNotBlank() && rate>0)
-        val valid=entries.filter {it.start!=null};require(valid.zipWithNext().all { (a,b) -> a.start!!<=b.start!! })
-        return CueSheet(file,title,artist,valid.mapIndexed { i,e ->
-            CueTrack(e.n,e.title.ifBlank {"Track ${e.n}"},e.artist.ifBlank {artist},e.start!!.coerceIn(0,total),
-                (valid.getOrNull(i+1)?.start ?: total).coerceIn(0,total))
-        })
+
+        val valid = entries.filter { it.start != null }
+        require(valid.zipWithNext().all { (a, b) -> a.start!! < b.start!! }) { "CUE indexes must increase" }
+        require(valid.all { it.start!! <= total }) { "CUE index falls beyond FLAC duration" }
+        val tracks = valid.mapIndexed { index, entry ->
+            CueTrack(
+                entry.number, entry.title.ifBlank { "Track ${entry.number}" }, entry.performer.ifBlank { performer },
+                entry.start!!, valid.getOrNull(index + 1)?.start ?: total,
+            )
+        }
+        return CueSheet(file, title, performer, tracks)
     }
 }

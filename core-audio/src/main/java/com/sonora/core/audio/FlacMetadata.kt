@@ -7,8 +7,24 @@ import java.util.Locale
 data class FlacMetadata(val source: SourceStreamInfo, val md5: String,
     val tags: Map<String, List<String>>, val pictureOffset: Long? = null, val pictureLength: Int = 0) {
     fun tag(name: String): String? = tags[name]?.firstOrNull()
-    val trackNumber get() = tag("TRACKNUMBER")?.substringBefore('/')?.toIntOrNull()
-    val totalTracks get() = tag("TRACKNUMBER")?.substringAfter('/', "")?.toIntOrNull() ?: tag("TRACKTOTAL")?.toIntOrNull()
+    val trackNumber get() = numberPart("TRACKNUMBER", 0)
+    val totalTracks get() = numberPart("TRACKNUMBER", 1) ?: tag("TRACKTOTAL")?.toIntOrNull()
+    val discNumber get() = numberPart("DISCNUMBER", 0)
+    val discTotal get() = numberPart("DISCNUMBER", 1) ?: tag("DISCTOTAL")?.toIntOrNull() ?: tag("TOTALDISCS")?.toIntOrNull()
+    val replayGainTrack get() = tag("REPLAYGAIN_TRACK_GAIN")
+    val replayGainAlbum get() = tag("REPLAYGAIN_ALBUM_GAIN")
+    val year get() = tag("DATE") ?: tag("YEAR")
+    private fun numberPart(name: String, part: Int): Int? = tag(name)?.split('/', limit = 2)?.getOrNull(part)?.trim()?.toIntOrNull()
+}
+
+/** Reads embedded image bytes only when requested by an image loader. No bitmap is decoded here. */
+object FlacArtworkLoader {
+    suspend fun read(context: android.content.Context, uri: android.net.Uri, offset: Long, blockLength: Int): ByteArray =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            require(offset >= 0 && blockLength > 0) { "Invalid FLAC picture reference" }
+            context.contentResolver.openInputStream(uri)?.use { FlacMetadataReader.artwork(it, offset, blockLength) }
+                ?: error("Cannot open FLAC artwork source")
+        }
 }
 
 /** Metadata only. Picture payloads are skipped during indexing, never decoded into bitmaps here. */
@@ -24,23 +40,28 @@ object FlacMetadataReader {
         var pictureLength = 0
         var front = false
         var blocks = 0
+        var commentBytes = 0
         do {
             require(++blocks <= 4096) { "Too many metadata blocks" }
             val flags = data.readUnsignedByte()
             val size = (data.readUnsignedByte() shl 16) or (data.readUnsignedByte() shl 8) or data.readUnsignedByte()
             offset += 4
+            require(blocks != 1 || flags and 127 == 0) { "STREAMINFO must be first" }
             when (flags and 127) {
                 0 -> {
+                    require(source == null) { "Duplicate STREAMINFO" }
                     require(size == 34)
                     val bytes = ByteArray(34); data.readFully(bytes)
                     var packed = 0L
                     for (i in 10..17) packed = (packed shl 8) or (bytes[i].toLong() and 255)
                     source = SourceStreamInfo((packed ushr 44).toInt(), ((packed ushr 36) and 31).toInt()+1,
                         ((packed ushr 41) and 7).toInt()+1, packed and 0xfffffffffL, "audio/flac")
+                    require(source.sampleRate > 0 && source.bitsPerSample in 4..32) { "Invalid STREAMINFO format" }
                     md5 = bytes.copyOfRange(18,34).joinToString("") { "%02x".format(it.toInt() and 255) }
                 }
                 4 -> {
-                    require(size <= 4*1024*1024) { "Oversized Vorbis comments" }
+                    commentBytes += size
+                    require(commentBytes <= 4*1024*1024) { "Oversized Vorbis comments" }
                     val bytes = ByteArray(size); data.readFully(bytes)
                     val b = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
                     fun length(): Int { val n=b.int; require(n>=0 && n<=b.remaining()); return n }
@@ -65,6 +86,7 @@ object FlacMetadataReader {
         return FlacMetadata(requireNotNull(source) { "Missing STREAMINFO" },md5,tags,picture,pictureLength)
     }
     fun artwork(input: InputStream, offset: Long, length: Int): ByteArray {
+        require(offset >= 0 && length in 32..0xffffff) { "Invalid FLAC picture reference" }
         val data=DataInputStream(input);skip(data,offset)
         var remaining=length
         fun integer(): Int { require(remaining>=4);remaining-=4;return data.readInt() }

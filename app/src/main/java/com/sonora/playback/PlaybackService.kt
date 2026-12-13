@@ -1,3 +1,5 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
 package com.sonora.playback
 
 import android.app.PendingIntent
@@ -6,8 +8,18 @@ import android.media.*
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
-import androidx.media3.session.MediaSession
+import androidx.media3.session.*
+import android.os.Bundle
+import android.os.PowerManager
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import com.sonora.data.LibraryDatabase
+import com.sonora.ui.ArtworkLoader
+import java.io.ByteArrayOutputStream
+import androidx.core.net.toUri
 import androidx.media3.session.MediaSessionService
+import androidx.media3.common.Player
+import com.sonora.core.audio.EngineState
 import com.sonora.MainActivity
 import kotlinx.coroutines.*
 import androidx.room.withTransaction
@@ -16,28 +28,79 @@ class PlaybackService: MediaSessionService() {
  private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
  private var session: MediaSession?=null
  private lateinit var coordinator: EngineCoordinator
+ private var facade: SonoraSessionPlayer?=null
  private lateinit var audio: AudioManager
+ private val favoriteCommand=SessionCommand("com.sonora.FAVORITE",Bundle.EMPTY)
+ private val repeatCommand=SessionCommand("com.sonora.REPEAT",Bundle.EMPTY)
+ private var wakeJob: Job? = null
+ private val wake by lazy { getSystemService(PowerManager::class.java)
+  .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"sonora:AudioEngineWakeLock").apply {setReferenceCounted(false)} }
+ private val dao by lazy { LibraryDatabase.get(applicationContext).library() }
+ private var favorites=emptySet<String>()
+ private var artworkJob:Job?=null
+ private fun buttons(player:Player):List<CommandButton> {
+  val liked=player.currentMediaItem?.mediaId in favorites
+  val repeat=when(player.repeatMode) {
+   Player.REPEAT_MODE_ALL -> CommandButton.ICON_REPEAT_ALL
+   Player.REPEAT_MODE_ONE -> CommandButton.ICON_REPEAT_ONE
+   else -> CommandButton.ICON_REPEAT_OFF
+  }
+  return listOf(CommandButton.Builder(if(liked) CommandButton.ICON_STAR_FILLED else CommandButton.ICON_STAR_UNFILLED)
+   .setDisplayName(if(liked) "Remove favorite" else "Favorite").setSessionCommand(favoriteCommand).build(),
+   CommandButton.Builder(repeat).setDisplayName("Repeat").setSessionCommand(repeatCommand).build())
+ }
+ private fun updateButtons() {
+  session?.let { val actions=buttons(it.player);it.setCustomLayout(actions);it.setMediaButtonPreferences(actions) }
+ }
+ private val commands=object:MediaSession.Callback {
+  override fun onConnect(session:MediaSession,controller:MediaSession.ControllerInfo):MediaSession.ConnectionResult {
+   if(!controller.isTrusted && controller.packageName!=packageName) return MediaSession.ConnectionResult.reject()
+   val allowed=MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(favoriteCommand).add(repeatCommand).build()
+   return MediaSession.ConnectionResult.AcceptedResultBuilder(session).setAvailableSessionCommands(allowed).build()
+  }
+  override fun onCustomCommand(session:MediaSession,controller:MediaSession.ControllerInfo,customCommand:SessionCommand,args:Bundle):ListenableFuture<SessionResult> {
+   val player=session.player
+   when(customCommand) {
+    repeatCommand -> player.repeatMode=nextRepeat(player.repeatMode)
+    favoriteCommand -> player.currentMediaItem?.mediaId?.let { id ->
+     val result=com.google.common.util.concurrent.SettableFuture.create<SessionResult>()
+     scope.launch {try {dao.toggleFavorite(id);result.set(SessionResult(SessionResult.RESULT_SUCCESS))}
+      catch(e:Exception){result.setException(e)}}
+     return result
+    }
+    else -> return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
+   }
+   return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+  }
+ }
  private val plays=com.sonora.data.history.MeaningfulPlayAccumulator()
  private val historyWrites= kotlinx.coroutines.channels.Channel<Triple<String,Long,Long>>(kotlinx.coroutines.channels.Channel.UNLIMITED)
  private var focusHeld=false
  private var resumeAfterFocus=false
- private val focus=AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-  .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-  .setOnAudioFocusChangeListener {change ->
-   when(change) {
-    AudioManager.AUDIOFOCUS_GAIN -> {focusHeld=true;if(resumeAfterFocus) session?.player?.play();resumeAfterFocus=false}
-    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {resumeAfterFocus=session?.player?.playWhenReady==true;session?.player?.pause();focusHeld=false}
-    AudioManager.AUDIOFOCUS_LOSS -> {resumeAfterFocus=false;session?.player?.pause();focusHeld=false}
-   }
-  }.build()
- private val noisy=object: BroadcastReceiver() {override fun onReceive(context: Context,intent: Intent) {if(intent.action==AudioManager.ACTION_AUDIO_BECOMING_NOISY) {resumeAfterFocus=false;session?.player?.pause()}}}
+ private var pauseIssuedForTransientLoss=false
+ private lateinit var focus: AudioFocusRequest
+ private val focusListener=AudioManager.OnAudioFocusChangeListener {change ->
+  when(change) {
+   AudioManager.AUDIOFOCUS_GAIN -> {focusHeld=true;if(resumeAfterFocus && coordinator.playbackState.value==EngineState.Paused) session?.player?.play();resumeAfterFocus=false;pauseIssuedForTransientLoss=false}
+   AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {resumeAfterFocus=session?.player?.isPlaying==true || session?.player?.playWhenReady==true;pauseIssuedForTransientLoss=true;session?.player?.pause();focusHeld=false}
+   AudioManager.AUDIOFOCUS_LOSS -> {resumeAfterFocus=false;pauseIssuedForTransientLoss=false;session?.player?.pause();focusHeld=false}
+  }
+ }
+ private val noisy=object: BroadcastReceiver() {override fun onReceive(context: Context,intent: Intent) {if(intent.action==AudioManager.ACTION_AUDIO_BECOMING_NOISY && PlaybackRuntime.pauseOnNoisy.value) {resumeAfterFocus=false;pauseIssuedForTransientLoss=false;session?.player?.pause()}}}
  private val routes=object: AudioDeviceCallback() {
-  override fun onAudioDevicesAdded(devices: Array<out AudioDeviceInfo>) {coordinator.refreshRoute()}
-  override fun onAudioDevicesRemoved(devices: Array<out AudioDeviceInfo>) {coordinator.refreshRoute()}
+  override fun onAudioDevicesAdded(devices: Array<out AudioDeviceInfo>) = update(devices)
+  override fun onAudioDevicesRemoved(devices: Array<out AudioDeviceInfo>) = update(devices)
+  private fun update(devices: Array<out AudioDeviceInfo>) {
+   if(devices.any { it.isSink && it.type in listOf(AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_ACCESSORY, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_LINE_ANALOG, AudioDeviceInfo.TYPE_AUX_LINE, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER, AudioDeviceInfo.TYPE_HDMI, AudioDeviceInfo.TYPE_HDMI_ARC, AudioDeviceInfo.TYPE_HDMI_EARC) }) coordinator.routeChanged()
+   else coordinator.refreshRoute()
+  }
  }
  override fun onCreate() {
   super.onCreate();audio=getSystemService(AudioManager::class.java)
-  coordinator=EngineCoordinator(this,scope);PlaybackRuntime.coordinator=coordinator
+  coordinator=EngineCoordinator(applicationContext,scope);PlaybackRuntime.coordinator=coordinator
+  focus=AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+   .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+   .setWillPauseWhenDucked(true).setAcceptsDelayedFocusGain(false).setOnAudioFocusChangeListener(focusListener).build()
   scope.launch(Dispatchers.IO) {
    val db=com.sonora.data.LibraryDatabase.get(this@PlaybackService)
    for((id,count,ms) in historyWrites) {
@@ -51,21 +114,72 @@ class PlaybackService: MediaSessionService() {
   val player=SonoraSessionPlayer(coordinator,scope,requestFocus={
    focusHeld || (audio.requestAudioFocus(focus)==AudioManager.AUDIOFOCUS_REQUEST_GRANTED).also {focusHeld=it}
   },recordListening={id,plays,listened -> historyWrites.trySend(Triple(id,plays,listened));Unit})
+  facade=player
   val activity=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-  session=MediaSession.Builder(this,player).setSessionActivity(activity).build()
-  ContextCompat.registerReceiver(this,noisy,IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),ContextCompat.RECEIVER_EXPORTED)
+  session=MediaSession.Builder(this,player).setSessionActivity(activity).setCallback(commands)
+   .setMediaButtonPreferences(buttons(player)).build()
+  scope.launch {dao.observeFavorites().collect {favorites=it.toSet();updateButtons()}}
+  player.addListener(object:Player.Listener {
+   override fun onIsPlayingChanged(isPlaying:Boolean) {
+    wakeJob?.cancel()
+    if (isPlaying) wakeJob = scope.launch {
+     try {
+      while (isActive) {
+       wake.acquire(30 * 60_000L)
+       delay(25 * 60_000L)
+      }
+     } finally { if (wake.isHeld) wake.release() }
+    }
+   }
+   override fun onRepeatModeChanged(repeatMode:Int)=updateButtons()
+   override fun onMediaItemTransition(mediaItem:androidx.media3.common.MediaItem?,reason:Int) {
+    updateButtons()
+    artworkJob?.cancel()
+    val id=mediaItem?.mediaId ?: return
+    artworkJob=scope.launch {
+     val bytes=withContext(Dispatchers.IO) {
+      val t=dao.trackById(id)?.track() ?: return@withContext null
+      val key="${t.uri}:${t.modified}:${t.pictureOffset}:${t.pictureLength}:${t.artworkUri}"
+      val image=ArtworkLoader.load(contentResolver,applicationContext,t,key,512) ?: return@withContext null
+      val out=ByteArrayOutputStream()
+      if(image.compress(android.graphics.Bitmap.CompressFormat.JPEG,88,out)) out.toByteArray() else null
+     }
+     if(bytes!=null) player.updateArtwork(id,bytes)
+    }
+   }
+  })
+  setListener(object: MediaSessionService.Listener {
+   override fun onForegroundServiceStartNotAllowedException() {
+    android.util.Log.w("SonoraService","Foreground playback was denied; stopping playback")
+    session?.player?.stop()
+   }
+  })
+  ContextCompat.registerReceiver(this,noisy,IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),ContextCompat.RECEIVER_NOT_EXPORTED)
   audio.registerAudioDeviceCallback(routes,Handler(Looper.getMainLooper()))
  }
  override fun onStartCommand(intent: Intent?,flags: Int,startId: Int): Int {
   val result=super.onStartCommand(intent,flags,startId)
   if(com.sonora.BuildConfig.DEBUG && intent?.action=="SONORA_LAB") {
    scope.launch {
+    try {
     val p=session!!.player
     when(intent.getStringExtra("labCommand")) {
+     "SCAN" -> com.sonora.data.FlacLibraryScanner(this@PlaybackService).scan(false,forceFull=true) { message ->
+      android.util.Log.i("SonoraLabScan",message)
+     }
+     "OPEN_URI" -> {
+      val uri=requireNotNull(intent.getStringExtra("trackUri")).toUri()
+      require(uri.scheme=="content") {"Only library content URIs are accepted"}
+      facade?.setForceMedia3(intent.getBooleanExtra("forceMedia3",false))
+      val item=androidx.media3.common.MediaItem.Builder().setMediaId("qa:$uri").setUri(uri)
+       .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(intent.getStringExtra("title") ?: "QA library track").build()).build()
+      p.setMediaItem(item);p.prepare();p.play()
+     }
      "OPEN" -> {
       val names=intent.getStringExtra("fixtures").orEmpty().split(',')
       require(names.all {it.matches(Regex("test-[a-zA-Z0-9.-]+"))})
       val media=names.map {name -> androidx.media3.common.MediaItem.Builder().setMediaId("fixture:$name").setUri(android.net.Uri.fromFile(java.io.File(filesDir,name))).setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(name).setArtist("SONORA test fixture").setAlbumTitle("Engine validation").build()).build()}
+      facade?.setForceMedia3(intent.getBooleanExtra("forceMedia3",false))
       p.setMediaItems(media);p.prepare();p.play()
      }
      "PAUSE" -> p.pause()
@@ -73,21 +187,37 @@ class PlaybackService: MediaSessionService() {
      "SEEK" -> p.seekTo(intent.getLongExtra("positionMs",0))
      "NEXT" -> p.seekToNextMediaItem()
      "BACKEND" -> coordinator.switchBackend(if(intent.getBooleanExtra("direct",false)) com.sonora.core.audio.OutputBackend.DirectPcm else com.sonora.core.audio.OutputBackend.AAudio)
+     "PERFORMANCE" -> coordinator.selectLowLatency(intent.getBooleanExtra("lowLatency",false))
+     "FALLBACK" -> PlaybackRuntime.selectFallback(intent.getBooleanExtra("enabled",true))
+     "NOISY" -> {noisy.onReceive(this@PlaybackService,Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY));delay(50)}
+     "FOCUS_TRANSIENT" -> scope.launch(Dispatchers.Main.immediate) {focusListener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);delay(250);focusListener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)}
      "STOP" -> p.stop()
-     "STATUS" -> Unit
+     "REPEAT" -> p.repeatMode=nextRepeat(p.repeatMode)
+     "SHUFFLE" -> p.shuffleModeEnabled=!p.shuffleModeEnabled
+     "STATUS" -> android.util.Log.i("SonoraLab","cover=${p.mediaMetadata.artworkData?.size} shuffle=${p.shuffleModeEnabled} repeat=${p.repeatMode}")
     }
     delay(400)
     android.util.Log.i("SonoraLab","state=${coordinator.state.value} progress=${coordinator.progress.value} signal=${coordinator.diagnostics.value}")
+    } catch(cancelled: CancellationException) {throw cancelled} catch(error: Exception) {
+     android.util.Log.w("SonoraLab","Diagnostic command failed",error)
+    }
    }
   }
   return result
  }
  override fun onGetSession(controllerInfo: MediaSession.ControllerInfo)=session
  override fun onDestroy() {
-  unregisterReceiver(noisy);audio.unregisterAudioDeviceCallback(routes);audio.abandonAudioFocusRequest(focus)
-  session?.run {player.release();release()};session=null
-  // release() of the facade is asynchronous; close engines before cancelling its scope.
-  scope.launch {coordinator.release();PlaybackRuntime.coordinator=null;scope.cancel()}
+  unregisterReceiver(noisy);audio.unregisterAudioDeviceCallback(routes)
+  audio.abandonAudioFocusRequest(focus);focusHeld=false;resumeAfterFocus=false
+  session?.release();session=null
+  if(wake.isHeld) wake.release()
+  // Never block the main looper while a handoff needs it to close a Media3 renderer.
+  val serviceJob=scope.coroutineContext[Job]!!
+  scope.cancel();historyWrites.close()
+  if(PlaybackRuntime.coordinator===coordinator) PlaybackRuntime.coordinator=null
+  CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate).launch {
+   try {serviceJob.join();coordinator.release()} finally {cancel()}
+  }
   super.onDestroy()
  }
 }

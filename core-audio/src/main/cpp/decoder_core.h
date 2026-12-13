@@ -9,6 +9,9 @@
 #include <array>
 #include <memory>
 #include <mutex>
+#include <sys/resource.h>
+#include <poll.h>
+#include <cerrno>
 
 // All non-consumer methods are control-only, serialized by Engine's control mutex.
 // The decoder thread owns libFLAC between launch() and haltWorker()/join().
@@ -69,7 +72,9 @@ public:
  void haltWorker() { cancel=true;if(worker.joinable()) worker.join(); }
  void launch() {
   cancel=false;
+  ring.sizeForStream(rate,channels);
   worker=std::thread([this] {
+   setpriority(PRIO_PROCESS,0,-19);
    uint64_t expected=timelineOffset+total;
    while(!cancel.load() && !failed.load()) {
     if(FLAC__stream_decoder_get_state(decoder)==FLAC__STREAM_DECODER_END_OF_STREAM) {
@@ -93,37 +98,71 @@ public:
    }
   });
  }
- void prefill() { for(int i=0;i<200 && ring.available()<8192 && !eof.load() && !failed.load();i++) std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+ void prefill() {
+  // Prepare 250 ms of source PCM before ungating, bounded by half the ring.
+  // Real SAF reads/decoder scheduling can exceed a single low-latency burst after a seek.
+  const auto target=std::min<uint32_t>((1u<<17),std::max<uint32_t>(8192,(rate/4)*channels));
+  for(int i=0;i<500 && ring.available()<target && !eof.load() && !failed.load();i++)
+   std::this_thread::sleep_for(std::chrono::milliseconds(1));
+ }
  void close() {
   gate();haltWorker();
   if(decoder) { FLAC__stream_decoder_finish(decoder);FLAC__stream_decoder_delete(decoder);decoder=nullptr; }
   nextReady=false;boundaryPending=false;nextSource.reset();activeSource.reset();
   state=Stopped;
  }
+ struct PipeInput { int fd;std::atomic<bool>* cancelled; };
+ static int readPipe(void* cookie,char* data,int length) {
+  auto& pipe=*static_cast<PipeInput*>(cookie);
+  pollfd pfd{pipe.fd,POLLIN,0};
+  for(int i=0;i<40 && !pipe.cancelled->load();++i) {
+   int ready=::poll(&pfd,1,50);
+   if(ready>0) return static_cast<int>(::read(pipe.fd,data,length));
+   if(ready<0 && errno!=EINTR) return -1;
+  }
+  errno=ETIMEDOUT;return -1;
+ }
+ static int closePipe(void* cookie) {
+  std::unique_ptr<PipeInput> pipe(static_cast<PipeInput*>(cookie));return ::close(pipe->fd);
+ }
+ FILE* inputFile(int copy,bool canSeek) {
+  if(canSeek) return fdopen(copy,"rb");
+  auto pipe=std::make_unique<PipeInput>(PipeInput{copy,&cancel});
+  auto* f=funopen(pipe.get(),readPipe,nullptr,nullptr,closePipe);
+  if(f) pipe.release();
+  return f;
+ }
  bool open(int fd) {
   close();ring.resetQuiescent();submitted=0;decoded=0;starvation=0;base=generation=actual=total=0;timelineOffset=hardwareOffset=hardwareOrigin=0;rate=channels=bits=workerBits=0;eof=false;failed=false;
   const int copy=dup(fd);if(copy<0) {state=Error;return false;}
-  seekable=lseek(copy,0,SEEK_CUR)>=0;
-  FILE* file=fdopen(copy,"rb");if(!file) {::close(copy);state=Error;return false;}
+  seekable=lseek(copy,0,SEEK_SET)>=0;
+  cancel=false;FILE* file=inputFile(copy,seekable);if(!file) {::close(copy);state=Error;return false;}
   decoder=FLAC__stream_decoder_new();if(!decoder) {fclose(file);state=Error;return false;}
-  if(FLAC__stream_decoder_init_FILE(decoder,file,write,metadata,error,this)!=FLAC__STREAM_DECODER_INIT_STATUS_OK) {fclose(file);close();state=Error;return false;}
-  if(!FLAC__stream_decoder_process_until_end_of_metadata(decoder) || !rate || channels<1 || channels>2 || bits<4 || bits>32) {close();state=Error;return false;}
+  // libFLAC owns file even when initialization fails after allocation begins.
+  if(FLAC__stream_decoder_init_FILE(decoder,file,write,metadata,error,this)!=FLAC__STREAM_DECODER_INIT_STATUS_OK) {close();state=Error;return false;}
+  if(!FLAC__stream_decoder_process_until_end_of_metadata(decoder) || failed.load() || !rate || channels<1 || channels>2 || bits<4 || bits>32) {close();state=Error;return false;}
   workerBits=bits;state=Prepared;launch();prefill();if(failed.load()) {close();state=Error;return false;}return true;
  }
  // Control-only. One pending next track; seek is rejected while committed to this boundary.
  int queueNext(int fd) {
   if(state==Error || state==Stopped || nextSource || eof.load() || !total) return InvalidState;
   auto n=std::make_unique<NextSource>();const int copy=dup(fd);if(copy<0) return DecodeError;
-  FILE* file=fdopen(copy,"rb");if(!file) {::close(copy);return DecodeError;}
+  FILE* file=inputFile(copy,lseek(copy,0,SEEK_SET)>=0);if(!file) {::close(copy);return DecodeError;}
   n->decoder=FLAC__stream_decoder_new();if(!n->decoder) {fclose(file);return DecodeError;}
   // Metadata callbacks need NextSource, PCM callbacks need DecoderCore: initialize metadata first,
   // then use a forwarding context whose lifetime is retained until this boundary is committed.
-  if(FLAC__stream_decoder_init_FILE(n->decoder,file,nextWrite,NextSource::metadata,NextSource::error,n.get())!=FLAC__STREAM_DECODER_INIT_STATUS_OK) {fclose(file);return DecodeError;}
+  if(FLAC__stream_decoder_init_FILE(n->decoder,file,nextWrite,NextSource::metadata,NextSource::error,n.get())!=FLAC__STREAM_DECODER_INIT_STATUS_OK) return DecodeError;
   if(!FLAC__stream_decoder_process_until_end_of_metadata(n->decoder) || !n->valid || !n->total || n->bits<4 || n->bits>32) return DecodeError;
-  if(n->rate!=rate || n->channels!=channels) return OutputError;
+  if(n->rate!=rate || n->channels!=channels || n->bits!=bits) return OutputError;
   std::lock_guard<std::mutex> command(producerCommands);
   if(eof.load()) return InvalidState;
   n->owner=this;nextSource=std::move(n);nextReady.store(true,std::memory_order_release);return Ok;
+ }
+ bool cancelNext() {
+  std::lock_guard<std::mutex> command(producerCommands);
+  if(!nextSource) return true;
+  if(!nextReady.load()) return false;
+  nextReady=false;nextSource.reset();return true;
  }
  static FLAC__StreamDecoderWriteStatus nextWrite(const FLAC__StreamDecoder* d,const FLAC__Frame* f,const FLAC__int32* const data[],void* context) {
   auto& n=*static_cast<NextSource*>(context);return write(d,f,data,n.owner);

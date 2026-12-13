@@ -1,86 +1,224 @@
 package com.sonora.data
 
 import android.content.Context
+import android.content.Intent
+import androidx.core.net.toUri
 import android.net.Uri
 import android.provider.DocumentsContract as D
+import android.util.Log
+import androidx.room.withTransaction
 import com.sonora.core.audio.FlacMetadataReader
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import androidx.room.withTransaction
+import java.io.ByteArrayOutputStream
 
-/** SAF document IDs, not filesystem paths. Failed scans retain the last committed cache. */
+/** SAF scanner. It stores document URIs and never converts them to filesystem paths. */
 class FlacLibraryScanner(private val context: Context) {
- private val db=LibraryDatabase.get(context)
- private val dao=db.library()
- private val resolver=context.contentResolver
- private data class Document(val uri: Uri,val name: String,val size: Long,val modified: Long)
- suspend fun addFolder(uri: Uri) = withContext(Dispatchers.IO) {
-  resolver.takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-  val root=D.buildDocumentUriUsingTree(uri,D.getTreeDocumentId(uri))
-  val name=resolver.query(root,arrayOf(D.Document.COLUMN_DISPLAY_NAME),null,null,null)?.use {if(it.moveToFirst()) it.getString(0) else null} ?: "Music folder"
-  dao.putFolder(ScannedFolderEntity(uri.toString(),name))
- }
- suspend fun scan(includeMediaStore: Boolean, progress: (String)->Unit) = withContext(Dispatchers.IO) {
-  if(includeMediaStore) {
-   progress("Reading device audio…")
-   val old=dao.inFolder("Device audio").associateBy {it.id}
-   val tracks=MediaStoreRepository(context).scan().map { track ->
-    val t=track.copy(folder="Device audio")
-    // MediaStore changes do not always carry reliable timestamps: inspect headers, never decode audio.
-    runCatching {inspect(t,0)}.getOrElse {TrackEntity.from(t)}
-   }
-   db.withTransaction {dao.put(tracks);dao.remove((old.keys-tracks.map {it.id}.toSet()).toList())}
-  }
-  dao.folders().forEach { folder ->
-   progress("Scanning ${folder.name}…")
-   val tree=Uri.parse(folder.uri)
-   val files=mutableListOf<Document>()
-   fun visit(id: String,depth: Int) {
-    check(depth<64) {"Folder nesting too deep"}
-    val children=D.buildChildDocumentsUriUsingTree(tree,id)
-    resolver.query(children,arrayOf(D.Document.COLUMN_DOCUMENT_ID,D.Document.COLUMN_DISPLAY_NAME,D.Document.COLUMN_MIME_TYPE,D.Document.COLUMN_SIZE,D.Document.COLUMN_LAST_MODIFIED),null,null,null)?.use {c ->
-     while(c.moveToNext()) {
-      val child=c.getString(0)
-      if(c.getString(2)==D.Document.MIME_TYPE_DIR) visit(child,depth+1)
-      else files.add(Document(D.buildDocumentUriUsingTree(tree,child),c.getString(1),c.getLong(3),c.getLong(4)))
-     }
-    } ?: error("Folder permission unavailable: ${folder.name}")
-   }
-   visit(D.getTreeDocumentId(tree),0)
-   val old=dao.inFolder(folder.uri).associateBy {it.id}
-   val rows=mutableListOf<TrackEntity>()
-   files.filter {it.name.endsWith(".flac",true)}.forEachIndexed { index,file ->
-    progress("${folder.name} · ${index+1} FLAC")
-    val cached=old[file.uri.toString()]
-    val lrc=files.find {it.name.equals(file.name.substringBeforeLast('.')+".lrc",true) && parent(it.uri)==parent(file.uri)}
-    val row=if(cached!=null && file.modified>0 && cached.modified==file.modified && cached.fileSize==file.size) cached
-     else runCatching {inspect(Track(file.uri.toString(),file.uri.toString(),file.name.substringBeforeLast('.'),"Unknown artist","Unknown album",0,"audio/flac",null,folder=folder.uri,fileSize=file.size),file.modified)}.getOrElse {TrackEntity.from(Track(file.uri.toString(),file.uri.toString(),file.name.substringBeforeLast('.'),"Unknown artist","Unknown album",0,"audio/flac",null,folder=folder.uri,fileSize=file.size),file.modified)}
-    rows.add(if(lrc!=null) row.copy(lyrics=runCatching {readText(lrc.uri)}.getOrNull() ?: row.lyrics) else row)
-   }
-   files.filter {it.name.endsWith(".cue",true)}.forEach { cue ->
-    runCatching {
-    val text=readText(cue.uri)
-    val filename=Regex("FILE\\s+\"([^\"]+)\"",RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)
-    val sourceFile=files.find {it.name.equals(filename,true) && parent(it.uri)==parent(cue.uri)}
-    val source=rows.find {it.uri==sourceFile?.uri.toString()}
-    if(source!=null) {
-     val total=source.totalSamples
-     val sheet=CueParser.parse(text,source.sampleRate,total)
-     sheet.tracks.forEach { track -> rows.add(source.copy(id="${cue.uri}#${track.number}",title=track.title,artist=track.performer.ifBlank {source.artist},album=sheet.title.ifBlank {source.album},startFrame=track.startFrame,endFrame=track.endFrame,durationMs=(track.endFrame-track.startFrame)*1000/source.sampleRate,trackNumber=track.number)) }
+    private val db = LibraryDatabase.get(context)
+    private val dao = db.library()
+    private val resolver = context.contentResolver
+
+    private data class Document(val uri: Uri, val name: String, val size: Long, val modified: Long)
+
+    suspend fun addFolder(uri: Uri) = withContext(Dispatchers.IO) {
+        resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val root = D.buildDocumentUriUsingTree(uri, D.getTreeDocumentId(uri))
+        val name = resolver.query(root, arrayOf(D.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        } ?: "Music folder"
+        dao.putFolder(ScannedFolderEntity(uri.toString(), name))
     }
-   }
-   }
-   db.withTransaction {dao.put(rows);dao.remove((old.keys-rows.map {it.id}.toSet()).toList())}
-  }
- }
- private fun parent(uri: Uri)=D.getDocumentId(uri).substringBeforeLast('/', "")
- private fun readText(uri: Uri)=resolver.openInputStream(uri)!!.use { stream -> val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);var size=0;while(true) {val n=stream.read(buffer);if(n<0) break;size+=n;require(size<=1024*1024);out.write(buffer,0,n)};val bytes=out.toByteArray();require(bytes.size<=1024*1024) {"Sidecar too large"};bytes.toString(Charsets.UTF_8) }
- private fun inspect(t: Track,modified: Long): TrackEntity {
-  if(t.mimeType !in listOf("audio/flac","audio/x-flac") && !t.uri.endsWith(".flac",true)) return TrackEntity.from(t,modified)
-  val meta=resolver.openInputStream(Uri.parse(t.uri))!!.use(FlacMetadataReader::read)
-  val s=meta.source
-  return TrackEntity.from(t.copy(title=meta.tag("TITLE") ?: t.title,artist=meta.tag("ARTIST") ?: t.artist,album=meta.tag("ALBUM") ?: t.album,
-   totalSamples=s.totalSamples,durationMs=s.durationMs,sampleRate=s.sampleRate,bitDepth=s.bitsPerSample,channelCount=s.channels,pictureOffset=meta.pictureOffset,pictureLength=meta.pictureLength,
-   lyrics=meta.tag("LYRICS") ?: meta.tag("UNSYNCEDLYRICS"),albumArtist=meta.tag("ALBUMARTIST") ?: "",trackNumber=meta.trackNumber,genre=meta.tags["GENRE"]?.joinToString("; ") ?: "",year=meta.tag("DATE") ?: meta.tag("YEAR")),modified,meta.md5,meta.tag("REPLAYGAIN_TRACK_GAIN"))
- }
+
+    suspend fun removeFolder(uri: String) = withContext(Dispatchers.IO) {
+        db.withTransaction { dao.remove(dao.inFolder(uri).map { it.id }); dao.removeFolder(uri) }
+        runCatching { resolver.releasePersistableUriPermission(uri.toUri(), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+    }
+
+    suspend fun scan(includeMediaStore: Boolean, forceFull: Boolean = false, progress: suspend (String) -> Unit) = withContext(Dispatchers.IO) {
+        if (includeMediaStore) scanMediaStore(progress, forceFull)
+        dao.folders().forEach { folder ->
+            currentCoroutineContext().ensureActive()
+            progress("Scanning ${folder.name}")
+            scanTree(folder, progress, forceFull)
+        }
+    }
+
+    private suspend fun scanMediaStore(progress: suspend (String) -> Unit, forceFull: Boolean) {
+        progress("Reading device audio")
+        val old = dao.inFolder(DEVICE_AUDIO_FOLDER).associateBy(TrackEntity::id)
+        val tracks = MediaStoreRepository(context).scan().mapIndexed { index, track ->
+            currentCoroutineContext().ensureActive()
+            progress("Device audio · ${index + 1}")
+            val source = track.copy(folder = DEVICE_AUDIO_FOLDER)
+            val cached = old[source.id]
+            if (!forceFull && ScanCachePolicy.unchanged(cached, source.modified, source.fileSize)) {
+                cached!!.copy(addedAt = source.addedAt)
+            } else {
+                runCatching { inspect(source, source.modified) }.onFailure {
+                    Log.w(TAG, "Could not read metadata for ${source.uri}; retaining MediaStore fields", it)
+                }.getOrElse { TrackEntity.from(source) }
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        db.withTransaction {
+            dao.put(tracks)
+            removeMissing(old.keys, tracks.mapTo(HashSet(), TrackEntity::id))
+        }
+    }
+
+    private suspend fun scanTree(folder: ScannedFolderEntity, progress: suspend (String) -> Unit, forceFull: Boolean) {
+        val tree = folder.uri.toUri()
+        val files = mutableListOf<Document>()
+
+        suspend fun visit(documentId: String, depth: Int) {
+            currentCoroutineContext().ensureActive()
+            check(depth < MAX_FOLDER_DEPTH) { "Folder nesting exceeds $MAX_FOLDER_DEPTH levels" }
+            val children = D.buildChildDocumentsUriUsingTree(tree, documentId)
+            val cursor = resolver.query(
+                children,
+                arrayOf(D.Document.COLUMN_DOCUMENT_ID, D.Document.COLUMN_DISPLAY_NAME, D.Document.COLUMN_MIME_TYPE,
+                    D.Document.COLUMN_SIZE, D.Document.COLUMN_LAST_MODIFIED),
+                null, null, null,
+            ) ?: error("Folder permission unavailable: ${folder.name}")
+            cursor.use {
+                while (it.moveToNext()) {
+                    currentCoroutineContext().ensureActive()
+                    val id = it.getString(0)
+                    if (it.getString(2) == D.Document.MIME_TYPE_DIR) {
+                        visit(id, depth + 1)
+                    } else {
+                        files += Document(
+                            D.buildDocumentUriUsingTree(tree, id), it.getString(1) ?: "",
+                            it.getLong(3).coerceAtLeast(0), it.getLong(4).coerceAtLeast(0),
+                        )
+                    }
+                }
+            }
+        }
+
+        visit(D.getTreeDocumentId(tree), 0)
+        val old = dao.inFolder(folder.uri).associateBy(TrackEntity::id)
+        val rows = mutableListOf<TrackEntity>()
+        val byParentAndName = files.associateBy { key(it.uri, it.name) }
+        val audioFiles = files.filter { it.name.endsWith(".flac", ignoreCase = true) }
+
+        audioFiles.forEachIndexed { index, file ->
+            currentCoroutineContext().ensureActive()
+            progress("${folder.name} · FLAC ${index + 1}/${audioFiles.size}")
+            val id = file.uri.toString()
+            val cached = old[id]
+            val base = if (!forceFull && ScanCachePolicy.unchanged(cached, file.modified, file.size)) {
+                // A removed LRC falls back to the embedded lyrics cached separately.
+                cached!!.copy(lyrics = cached.embeddedLyrics)
+            } else {
+                val fallback = Track(id, id, file.name.substringBeforeLast('.'), "Unknown artist", "Unknown album",
+                    0, "audio/flac", null, folder = folder.uri, fileSize = file.size, modified = file.modified,
+                    addedAt = cached?.addedAt?.takeIf { it > 0 } ?: System.currentTimeMillis())
+                runCatching { inspect(fallback, file.modified) }.onFailure {
+                    Log.w(TAG, "Could not read FLAC metadata for $id", it)
+                }.getOrElse { TrackEntity.from(fallback) }
+            }
+            val sidecar = byParentAndName[key(file.uri, file.name.substringBeforeLast('.') + ".lrc")]
+            val sidecarLyrics = sidecar?.let {
+                runCatching { readText(it.uri) }.onFailure { error -> Log.w(TAG, "Could not read LRC ${it.uri}", error) }.getOrNull()
+            }?.takeIf(String::isNotBlank)
+            rows += base.copy(lyrics = sidecarLyrics ?: base.embeddedLyrics)
+        }
+
+        val sourceRows = rows.toList()
+        files.filter { it.name.endsWith(".cue", ignoreCase = true) }.forEach { cue ->
+            currentCoroutineContext().ensureActive()
+            runCatching {
+                val text = readText(cue.uri)
+                val sourceFile = byParentAndName[key(cue.uri, CueParser.referencedFile(text))]
+                    ?: error("CUE source file was not found beside ${cue.name}")
+                require(sourceFile.name.endsWith(".flac", ignoreCase = true)) { "Only FLAC image CUE sheets are supported" }
+                val source = sourceRows.firstOrNull { it.uri == sourceFile.uri.toString() }
+                    ?: error("CUE source is not a valid FLAC item")
+                val sheet = CueParser.parse(text, source.sampleRate, source.totalSamples)
+                sheet.tracks.forEach { cueTrack ->
+                    rows += source.copy(
+                        id = "${cue.uri}#${cueTrack.number}",
+                        title = cueTrack.title,
+                        artist = cueTrack.performer.ifBlank { source.artist },
+                        album = sheet.title.ifBlank { source.album },
+                        albumArtist = sheet.performer.ifBlank { source.albumArtist },
+                        startFrame = cueTrack.startFrame,
+                        endFrame = cueTrack.endFrame,
+                        durationMs = (cueTrack.endFrame - cueTrack.startFrame) * 1000 / source.sampleRate,
+                        trackNumber = cueTrack.number,
+                    )
+                }
+            }.onFailure { Log.w(TAG, "Skipping invalid CUE ${cue.uri}", it) }
+        }
+
+        currentCoroutineContext().ensureActive()
+        db.withTransaction {
+            dao.put(rows)
+            removeMissing(old.keys, rows.mapTo(HashSet(), TrackEntity::id))
+        }
+    }
+
+    private fun key(uri: Uri, name: String): String = "${parent(uri)}|${name.lowercase(java.util.Locale.ROOT)}"
+    private fun parent(uri: Uri): String = D.getDocumentId(uri).substringBeforeLast('/', "")
+
+    private fun readText(uri: Uri): String {
+        val stream = resolver.openInputStream(uri) ?: error("Cannot open sidecar: $uri")
+        return stream.use { input ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(8 * 1024)
+            var total = 0
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                total += count
+                require(total <= MAX_SIDECAR_BYTES) { "Sidecar exceeds $MAX_SIDECAR_BYTES bytes" }
+                output.write(buffer, 0, count)
+            }
+            output.toString(Charsets.UTF_8.name())
+        }
+    }
+
+    private fun inspect(track: Track, modified: Long): TrackEntity {
+        if (track.mimeType !in listOf("audio/flac", "audio/x-flac") && !track.uri.endsWith(".flac", true)) {
+            return TrackEntity.from(track, modified)
+        }
+        val metadata = resolver.openInputStream(track.uri.toUri())?.use(FlacMetadataReader::read)
+            ?: error("Cannot open FLAC stream: ${track.uri}")
+        val source = metadata.source
+        val embeddedLyrics = metadata.tag("LYRICS") ?: metadata.tag("UNSYNCEDLYRICS")
+        val enriched = track.copy(
+            title = metadata.tag("TITLE") ?: track.title,
+            artist = metadata.tag("ARTIST") ?: track.artist,
+            album = metadata.tag("ALBUM") ?: track.album,
+            totalSamples = source.totalSamples, durationMs = source.durationMs, sampleRate = source.sampleRate,
+            bitDepth = source.bitsPerSample, channelCount = source.channels, pictureOffset = metadata.pictureOffset,
+            pictureLength = metadata.pictureLength, lyrics = embeddedLyrics,
+            albumArtist = metadata.tag("ALBUMARTIST") ?: track.albumArtist,
+            trackNumber = metadata.trackNumber, genre = metadata.tags["GENRE"]?.joinToString("; " ).orEmpty(),
+            year = metadata.year, modified = modified, discNumber = metadata.discNumber, discTotal = metadata.discTotal,
+            replayGainTrack = metadata.replayGainTrack, replayGainAlbum = metadata.replayGainAlbum,
+        )
+        return TrackEntity.from(enriched, modified, metadata.md5, metadata.replayGainTrack, metadata.replayGainAlbum, embeddedLyrics)
+    }
+
+    private suspend fun removeMissing(old: Set<String>, current: Set<String>) {
+        val deleted = old - current
+        if (deleted.isNotEmpty()) dao.remove(deleted.toList())
+    }
+
+    private companion object {
+        const val TAG = "SonoraLibraryScan"
+        const val DEVICE_AUDIO_FOLDER = "Device audio"
+        const val MAX_FOLDER_DEPTH = 64
+        const val MAX_SIDECAR_BYTES = 1024 * 1024
+    }
+}
+
+/** A zero timestamp from a provider is treated as non-cacheable. */
+internal object ScanCachePolicy {
+    fun unchanged(cached: TrackEntity?, modified: Long, fileSize: Long): Boolean =
+        cached != null && modified > 0 && cached.modified == modified && cached.fileSize == fileSize
 }

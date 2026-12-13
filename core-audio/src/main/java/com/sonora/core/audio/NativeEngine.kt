@@ -1,13 +1,17 @@
 package com.sonora.core.audio
-object NativeEngine {
+internal object NativeEngine {
  init { System.loadLibrary("sonora_native") }
+ external fun nativeSnapshot(): NativeSnapshot
  external fun nativeSetNextTrack(fd: Int): Int
- external fun open(fd: Int, shared: Boolean): Boolean
+ external fun nativeCancelNext(): Boolean
+ external fun configureOutput(encoding:Int, rate:Int, oboe:Boolean, shared:Boolean, lowLatency:Boolean,gain:Double):Boolean
  external fun openDirect(fd: Int): Boolean
  external fun sourceRate(): Int
  external fun sourceChannels(): Int
  external fun sourceBits(): Int
- external fun bindDirectBuffer(buffer: java.nio.ByteBuffer): Boolean
+ external fun nativeGetActualPlaybackFrame(): Long
+ external fun nativeGetRingSubmittedFrames(): Long
+ external fun bindDirectBuffer(buffer: java.nio.ByteBuffer?): Boolean
  external fun readDirectPcm(maxFrames: Int, bytesPerSample: Int): Int
  external fun nativePause(): Int
  external fun nativeResume(): Int
@@ -16,10 +20,8 @@ object NativeEngine {
  external fun nativeGetState(): Int
  external fun nativeGetTotalFrames(): Long
  external fun nativeGetSampleRate(): Int
- external fun nativeGetRingSubmittedFrames(): Long
  external fun nativeGetSeekGeneration(): Long
  external fun nativeGetSeekBaseFrame(): Long
- external fun nativeGetActualPlaybackFrame(): Long
  external fun nativeGetPositionMs(): Long
  external fun nativeGetDurationMs(): Long
  external fun nativeUpdateDirectHead(head: Long, reset: Boolean)

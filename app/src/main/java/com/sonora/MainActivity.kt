@@ -3,11 +3,13 @@ package com.sonora
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,29 +23,32 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sonora.player.PlayerViewModel
-import com.sonora.ui.PlayerScreen
+import com.sonora.ui.SonoraAppScaffold
 import com.sonora.ui.theme.SonoraTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(statusBarStyle=SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),navigationBarStyle=SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
+        volumeControlStream=android.media.AudioManager.STREAM_MUSIC
         diagnosticIntent(intent)
         setContent {
             val model: PlayerViewModel = viewModel()
             val context = LocalContext.current
             val owner = LocalLifecycleOwner.current
+            LaunchedEffect(model, owner) { model.observeProgress(owner.lifecycle) }
             val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
             fun granted() = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
             var hasPermission by remember { mutableStateOf(granted()) }
             val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
                 hasPermission = allowed
-                if (allowed) model.refresh(true) else model.permissionLost()
+                if (allowed) model.permissionGranted() else model.permissionLost()
             }
             DisposableEffect(owner, permission) {
                 val observer = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_RESUME) {
                         hasPermission = granted()
-                        if (hasPermission) model.refresh(true) else model.permissionLost()
+                        if (hasPermission) model.permissionGranted() else model.permissionLost()
                     }
                 }
                 owner.lifecycle.addObserver(observer)
@@ -53,16 +58,29 @@ class MainActivity : ComponentActivity() {
             val playback by model.playback.collectAsStateWithLifecycle()
             val signal by model.diagnostics.collectAsStateWithLifecycle()
             val backend by model.backend.collectAsStateWithLifecycle()
-            var dark by rememberSaveable {mutableStateOf(true)}
+            val appSettings by model.settings.collectAsStateWithLifecycle()
+            val backupStatus by model.backupStatus.collectAsStateWithLifecycle()
+            val events by model.replayEvents.collectAsStateWithLifecycle()
+            val range by model.replayRange.collectAsStateWithLifecycle()
+            val years by model.replayYears.collectAsStateWithLifecycle()
+            val query by model.searchQuery.collectAsStateWithLifecycle()
+            val searchResults by model.searchResults.collectAsStateWithLifecycle()
+            val replay=remember(events,library.tracks) {com.sonora.data.history.ReplayAnalytics.calculate(events,library.tracks)}
             val folderPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {uri -> uri?.let(model::addFolder)}
-            SonoraTheme(dark) {
-                PlayerScreen(library,playback,signal,backend,hasPermission,
+            val backupExportPicker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {uri -> uri?.let(model::exportBackup)}
+            val backupImportPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri -> uri?.let(model::importBackup)}
+            SonoraTheme {
+                SonoraAppScaffold(library,playback,signal,backend,hasPermission,
                     onPermission={launcher.launch(permission)},
-                    onSettings={startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:$packageName")))},
-                    onRefresh={model.refresh(hasPermission)},onAddFolder={folderPicker.launch(null)},onPlay=model::play,onPlayGroup=model::playGroup,
+                    onSettings={startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,"package:$packageName".toUri()))},
+                    onRefresh={model.refresh(hasPermission)},onAddFolder={folderPicker.launch(null)},onRemoveFolder=model::removeFolder,onPlay=model::play,onPlaySelection=model::playSelection,onPlayGroup=model::playGroup,onEnqueue=model::enqueue,
+                    replay=replay,replayRange=range,replayYears=years,onReplayRange=model::replayRange,
                     onToggle=model::toggle,onSeek=model::seek,onNext=model::next,onPrevious=model::previous,
-                    onFavorite=model::favorite,onCreatePlaylist=model::createPlaylist,onAddToPlaylist=model::addToPlaylist,
-                    onQueueSelect=model::selectQueue,onRepeat=model::repeat,onShuffle=model::shuffle,onBackend=model::selectBackend,onTheme={dark=!dark})
+                    onFavorite=model::favorite,onCreatePlaylist=model::createPlaylist,onAddToPlaylist=model::addToPlaylist,onPinPlaylist=model::pinPlaylist,
+                    onQueueSelect=model::selectQueue,onMoveQueue=model::moveQueueItem,onRepeat=model::repeat,onShuffle=model::shuffle,onBackend=model::selectBackend,
+                    query=query,onQuery=model::search,searchResults=searchResults,
+                    appSettings=appSettings,backupStatus=backupStatus,onAppSettings=model::updateSettings,onFullRescan=model::fullRescan,
+                    onExportBackup={backupExportPicker.launch("sonora-local-backup.json")},onImportBackup={backupImportPicker.launch(arrayOf("application/json","text/json","*/*"))})
             }
         }
     }

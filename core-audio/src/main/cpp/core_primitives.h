@@ -10,10 +10,15 @@ template<size_t Capacity> class PcmRing {
  static_assert(std::atomic<uint32_t>::is_always_lock_free);
  std::array<int32_t,Capacity> samples{};
  std::atomic<uint32_t> readIndex{0}, writeIndex{0};
+ uint32_t limit=Capacity;
 public:
+ void sizeForStream(uint32_t rate,uint32_t channels) {
+  limit=std::min<uint32_t>(Capacity,std::max(16384u,(rate/2)*channels));
+ }
+ uint32_t capacitySamples() const { return limit; }
  uint32_t push(const int32_t* source,uint32_t count) {
   auto w=writeIndex.load(std::memory_order_relaxed);
-  count=std::min<uint32_t>(count,Capacity-(w-readIndex.load(std::memory_order_acquire)));
+  count=std::min<uint32_t>(count,limit-(w-readIndex.load(std::memory_order_acquire)));
   for(uint32_t i=0;i<count;++i) samples[(w+i)&(Capacity-1)]=source[i];
   writeIndex.store(w+count,std::memory_order_release);return count;
  }
@@ -24,7 +29,7 @@ public:
   readIndex.store(r+count,std::memory_order_release);return count;
  }
  uint32_t available() const { return writeIndex.load(std::memory_order_acquire)-readIndex.load(std::memory_order_acquire); }
- uint32_t freeSpace() const { return Capacity-available(); }
+ uint32_t freeSpace() const { return limit-available(); }
  void resetQuiescent(uint32_t index=0) { readIndex.store(index);writeIndex.store(index); }
 };
 

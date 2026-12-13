@@ -1,4 +1,4 @@
-﻿package com.sonora.core.audio
+package com.sonora.core.audio
 
 import android.media.*
 import android.os.Build
@@ -7,7 +7,7 @@ import android.util.Log
 import java.nio.ByteBuffer
 
 /** One consumer; stop/join must complete before native decoder reset or buffer rebinding. */
-class DirectPcmAudioOutput(private val audio: AudioManager, private val finished: (String) -> Unit) {
+internal class DirectPcmAudioOutput(private val audio: AudioManager, private val finished: (String) -> Unit) {
  companion object { @Volatile var diagnostics = "Direct PCM idle" }
  @Volatile private var stopping=false
  @Volatile private var paused=false
@@ -30,6 +30,19 @@ class DirectPcmAudioOutput(private val audio: AudioManager, private val finished
  private var writer: Thread?=null
  private var track: AudioTrack?=null
  val actualRate: Int? get()=track?.sampleRate
+ var requestedEncoding: Int?=null
+  private set
+ private var clearMixer:(()->Unit)?=null
+ private var confirmedDevice:Int?=null
+ val perfect get()=confirmedDevice!=null && deviceId==confirmedDevice
+ fun clientInfo()=ClientStreamInfo(
+  backend="AudioTrack",requestedRate=actualRate,sharingMode=if(perfect) "Bit-perfect" else "Platform policy",actualRate=actualRate,
+  requestedEncoding=encodingName(requestedEncoding),actualEncoding=encodingName(actualEncoding),
+  channels=track?.channelCount,sessionId=session,routedDeviceId=deviceId,
+  requestedChannels=NativeEngine.sourceChannels(),actualChannels=track?.channelCount,
+  requestedPerformanceMode="None",actualPerformanceMode=track?.performanceMode?.let {when(it){0->"None";1->"Low latency";2->"Power saving";else->it.toString()}},
+ )
+ private fun encodingName(value: Int?)=when(value) {2->"I16";4->"Float";21->"I24";22->"I32";else->value?.toString()}
  val actualEncoding: Int? get()=track?.audioFormat
  val session: Int? get()=track?.audioSessionId
  val deviceId: Int? get()=track?.routedDevice?.id
@@ -42,43 +55,53 @@ class DirectPcmAudioOutput(private val audio: AudioManager, private val finished
   NativeEngine.nativeUpdateDirectHead(output.playbackHeadPosition.toLong() and 0xffffffffL,false)
   diagnostics="$supportReport\nCLIENT AudioTrack rate=${output.sampleRate} channels=${output.channelCount} encoding=${output.audioFormat} bufferFrames=${output.bufferSizeInFrames} underruns=${output.underrunCount} session=${output.audioSessionId} routedDevice=${output.routedDevice?.id} submitted=$submittedFrames\nPLATFORM/HAL: inspect correlated session in dumpsys; client rate is not hardware rate"
  }
- fun start(force: Boolean) {
-  val rate=NativeEngine.sourceRate()
+ fun start(plan:StreamPlan, deviceId:Int, burst:Int) {
+  val rate=plan.rate
   val channels=NativeEngine.sourceChannels()
+  val encoding=plan.encoding
+  requestedEncoding=encoding
   val attributes=AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
   val mask=if(channels==1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
-  val profiles=if(Build.VERSION.SDK_INT>=33) audio.getDirectProfilesForAttributes(attributes).joinToString { "encoding=${it.format} rates=${it.sampleRates.toList()} masks=${it.channelMasks.toList()}" } else "unavailable before API 33"
-  fun format(encoding: Int)=AudioFormat.Builder().setSampleRate(rate).setChannelMask(mask).setEncoding(encoding).build()
-  fun support(encoding: Int)=if(Build.VERSION.SDK_INT>=33) AudioManager.getDirectPlaybackSupport(format(encoding),attributes) else if(Build.VERSION.SDK_INT>=29 && AudioTrack.isDirectPlaybackSupported(format(encoding),attributes)) 1 else 0
-  fun label(value: Int): String = if(value==0) "DIRECT_NOT_SUPPORTED" else buildList {
-   if(value and AudioManager.DIRECT_PLAYBACK_OFFLOAD_SUPPORTED!=0) add("DIRECT_OFFLOAD_SUPPORTED")
-   if(value and AudioManager.DIRECT_PLAYBACK_OFFLOAD_GAPLESS_SUPPORTED!=0) add("DIRECT_OFFLOAD_GAPLESS_SUPPORTED")
-   if(value and AudioManager.DIRECT_PLAYBACK_BITSTREAM_SUPPORTED!=0) add("DIRECT_BITSTREAM_SUPPORTED")
-  }.joinToString("|")
-  val packed=if(Build.VERSION.SDK_INT>=31) support(AudioFormat.ENCODING_PCM_24BIT_PACKED) else 0
-  val i32=if(Build.VERSION.SDK_INT>=31) support(AudioFormat.ENCODING_PCM_32BIT) else 0
-  diagnostics="DIRECT profiles: $profiles\nSupport packed24=$packed (${label(packed)}) I32=$i32 (${label(i32)}); force=$force"
-  Log.i("SonoraNative",diagnostics)
-  check(Build.VERSION.SDK_INT>=31) { "Direct integer PCM requires API 31+" }
-  val encoding=when { NativeEngine.sourceBits()<=24 && packed!=0 -> AudioFormat.ENCODING_PCM_24BIT_PACKED; i32!=0 -> AudioFormat.ENCODING_PCM_32BIT; force -> AudioFormat.ENCODING_PCM_32BIT; else -> error("Neither precision-preserving integer encoding reports direct support") }
-  val bytes=if(encoding==AudioFormat.ENCODING_PCM_24BIT_PACKED) 3 else 4
+  val format=AudioFormat.Builder().setSampleRate(rate).setChannelMask(mask).setEncoding(encoding).build()
+  val device=audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).find {it.id==deviceId}
+  if(plan.perfect && Build.VERSION.SDK_INT>=34) {
+   requireNotNull(device)
+   val match=audio.getSupportedMixerAttributes(device).first {
+    it.mixerBehavior==AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT && it.format.sampleRate==rate && it.format.encoding==encoding && it.format.channelMask==mask
+   }
+   check(audio.setPreferredMixerAttributes(attributes,device,match))
+   clearMixer={audio.clearPreferredMixerAttributes(attributes,device)}
+  }
+  val bytes=when(encoding) {2->2;21->3;else->4}
   val frameSize=channels*bytes
   val minimum=AudioTrack.getMinBufferSize(rate,mask,encoding)
   check(minimum>0) { "getMinBufferSize failed: $minimum" }
-  val size=((minimum*4+frameSize-1)/frameSize)*frameSize
-  val output=AudioTrack.Builder().setAudioAttributes(attributes).setAudioFormat(format(encoding)).setTransferMode(AudioTrack.MODE_STREAM).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_NONE).setBufferSizeInBytes(size).build()
+  val frames=maxOf((minimum*2+frameSize-1)/frameSize,(rate*12+99)/100)
+  val size=((frames+burst-1)/burst)*burst*frameSize
+  val output=AudioTrack.Builder().setAudioAttributes(attributes).setAudioFormat(format).setTransferMode(AudioTrack.MODE_STREAM)
+   .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_NONE).setBufferSizeInBytes(size).build()
   track=output
+  if(device!=null && device.type in listOf(3,4,5,11,12,19,22)) output.preferredDevice=device
   check(output.state==AudioTrack.STATE_INITIALIZED) { "AudioTrack not initialized" }
+  check(output.sampleRate==rate && output.channelCount==channels && output.audioFormat==encoding) {
+   "Actual AudioTrack differs from requested source PCM"
+  }
   val pcm=ByteBuffer.allocateDirect(4096*frameSize);buffer=pcm
   check(NativeEngine.bindDirectBuffer(pcm))
-  supportReport=diagnostics
+  supportReport="PCM tier ${plan.tier}"
+  output.play()
+  check(output.playState==AudioTrack.PLAYSTATE_PLAYING)
+  if(plan.perfect && Build.VERSION.SDK_INT>=34) {
+   check(output.routedDevice?.id==deviceId)
+   check(audio.getPreferredMixerAttributes(attributes,requireNotNull(device))?.mixerBehavior==AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT)
+   confirmedDevice=deviceId
+  }
   refreshDiagnostics()
   check(NativeEngine.nativeResume()==0)
-  output.play()
   writer=Thread({
    var reason="Direct PCM EOF drained"
    try {
-    Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+    runCatching {Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)}
     var localEpoch=epoch
     var submitted=0L
     var draining=false
@@ -104,7 +127,7 @@ class DirectPcmAudioOutput(private val audio: AudioManager, private val finished
       Thread.sleep(2);continue
      }
      if(!pcm.hasRemaining()) {
-      val frames=NativeEngine.readDirectPcm(4096,bytes)
+      val frames=NativeEngine.readDirectPcm(4096,if(encoding==4) -4 else bytes)
       if(frames == -1) {draining=true;drainDeadline=System.nanoTime()+5_000_000_000L;continue}
       check(frames>=0) { "Native pull error $frames" }
       if(frames==0) {Thread.sleep(2);continue}
@@ -127,7 +150,9 @@ class DirectPcmAudioOutput(private val audio: AudioManager, private val finished
   // pause/flush unblocks WRITE_BLOCKING before join; release only after consumer exits.
   track?.let { runCatching { it.pause();it.flush() } }
   writer?.join();writer=null
-  track?.let { runCatching { it.stop() };it.release() };track=null;buffer=null
+  track?.let { runCatching { it.stop() };it.release() };track=null
+  runCatching {clearMixer?.invoke()};clearMixer=null
+  NativeEngine.bindDirectBuffer(null);buffer=null
  }
 }
 
