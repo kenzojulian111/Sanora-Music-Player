@@ -152,6 +152,12 @@ To build a release APK, run `./gradlew :app:assembleRelease` and sign the APK wi
 
 The Default, Vinyl and Poster Now Playing layouts (including their landscape variants) were inspired by **ReChord** and [Mochy Music](https://github.com/realidkroo/Mochy-Music). Some motion ideas — sheet and slider motion, and the animation-speed approach — also come from Mochy Music. Further adapted UI components (including BitChord glass navigation, Home shelves and lyric rendering) are credited in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
+Sources:
+
+- [ReChord](https://github.com/Sanketh2o11/ReChord) — Default, Vinyl and Poster layout inspiration, including landscape.
+- [BitChord](https://github.com/kenzojulian111/BitChord/tree/d2dfa4410246d551cf3c9c9327df28cc52039b3b) — glass navigation, Home shelves, lyric rendering and the music-addon protocol. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the adapted components.
+- [Mochy Music](https://github.com/realidkroo/Mochy-Music) — artwork palette, player background, and sheet/slider/lyric motion ideas.
+
 This is layout and interaction inspiration, not a copy of their code. SONORA's playback stack is its own: an `EngineCoordinator` routes local FLAC to a native libFLAC engine (Direct PCM via AudioTrack, or AAudio via Oboe) in `core-audio`, with Media3 as the fallback for other sources, and the Qobuz, YouTube Music and BitChord-compatible addon clients are implemented in SONORA itself.
 
 ## License and contributions
