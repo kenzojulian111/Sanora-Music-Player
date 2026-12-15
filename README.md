@@ -64,6 +64,21 @@ The **Hi-Res** badge identifies FLAC files with a bit depth of at least 24 bits 
 
 ## Version benchmarks
 
+### Audio engines
+
+![Background playback with libFLAC and Media3 on Redmi. Median app CPU and memory use for each engine, compared across SONORA v1.0 and v1.2.1.](docs/screenshots/redmi-audio-versions.png)
+
+<details>
+<summary>How we measured playback</summary>
+
+We repeated the [v1.0 playback test](docs/qa-and-performance-report.md#native-playback-and-media3-on-the-redmi) with the local v1.2.1 debug build. SONORA played a 30-second FLAC file in the background with the screen on. We reopened the file for each run in the order A–B–B–A–A–B, where A used native FLAC and B forced Media3.
+
+After about four seconds of warm-up, we measured app CPU time over roughly eight seconds and sampled proportional set size (PSS). We checked that playback advanced and the wired headset stayed active. These measurements cover the app process. They cannot establish battery life, sound quality or the physical DAC rate.
+
+</details>
+
+### Startup and UI
+
 ![Redmi debug builds compared. The local v1.2.1 build took longer to launch and render frames during tab switches and album scrolling. Memory use was slightly lower in both scenarios.](docs/screenshots/redmi-versions.png)
 
 <details>
@@ -86,9 +101,12 @@ After a warm-up, we reset `gfxinfo` before each scenario. We cycled through Home
 
 The [full comparison](docs/engine-comparison.md) uses developer documentation for the other players. Only SONORA was benchmarked on this phone.
 
-### Native FLAC vs. Media3 in SONORA v1.0
+<details>
+<summary>Original v1.0 audio and QA results</summary>
 
 [![Redmi benchmark showing lower median app CPU for Media3 and lower median memory for libFLAC. Open the full QA report.](docs/screenshots/redmi-benchmark.png)](docs/qa-and-performance-report.md)
+
+</details>
 
 **Version 1.0 limitations** · The APK supports ARM64 only. Lyric animations still drop some frames. SONORA has no standalone USB driver, DSD/DoP output, or USB hardware volume control. Bit-perfect playback depends on the device, route, and Android audio policy.
 
