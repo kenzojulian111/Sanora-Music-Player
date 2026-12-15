@@ -27,6 +27,13 @@ Captured on a Redmi Note 13 Pro 5G. Open a screenshot for a closer look, or expl
 
 **Switching from a debug build?** Export your playlists and listening history in Settings first. Android blocks updates signed with a different key, and uninstalling clears local app data. After installing the release, grant folder access again and restore your JSON backup.
 
+## What's New Since v1.0
+
+- **Streaming & Waterfall Playback**: Added Qobuz FLAC streaming (`QobuzApiClient`, `HttpFlacInputSource` with `libFLAC`), YouTube Music WebView cookie login + `InnerTube` (`YtmInnerTubeClient`, `YtmCatalogProvider`, Opus/AAC stream resolution), and automatic **Local FLAC → Qobuz → YouTube Music** waterfall resolution.
+- **Stateless Spotify Playlist Import**: Import public Spotify playlists without logging in to Spotify (`SpotifyPublicPlaylistParser`) and match tracks against your local library or connected streaming providers.
+- **DSP & Equalizer Bridge**: Added `SonoraDspAudioProcessor` (Media3 → `PcmRing` passthrough and optional EQ) alongside the Squig Equalizer sheet.
+- **Connected Services UI**: Manage Qobuz, YouTube Music (with profile switching), and MediaSession Companion directly from Settings.
+
 ## Features
 
 - **Local library** · Search by song, album, artist, or genre. Browse CUE albums, mark favorites, reorder the queue, and see your yearly or all-time listening stats in Replay.
