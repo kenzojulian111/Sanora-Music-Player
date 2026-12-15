@@ -86,6 +86,7 @@ internal fun AudioSignalPathDiagnostics.report(bitrate:Long?, time:Instant = Ins
         Stage("Output / Transport", engineName()+if (c.streamState=="Closed") " · Closed" else "", buildString {
             append("Requested · "+format(c.requestedRate,c.requestedEncoding,c.requestedChannels))
             append("\nOpened · "+format(c.actualRate,c.actualEncoding,c.actualChannels))
+            if (open && c.wiredDirectProfile) append("\nWired · Direct PCM profile matches · Mixer bypass unverified")
             append("\nSharing · "+(sharing ?: "unknown"))
             append("\nPerformance · "+(c.requestedPerformanceMode ?: "unknown")+" requested / "+(c.actualPerformanceMode ?: "unknown")+" opened")
             append("\nMixer preference · "+when(mixer?.accepted) { true -> "accepted"; false -> "declined"; null -> "unavailable" })

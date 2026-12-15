@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.sonora.data.Track
 import com.sonora.player.LibraryState
 import com.sonora.ui.*
@@ -49,7 +50,7 @@ fun LibraryHome(
         item {
             Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 20.dp, top = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(profileName.ifBlank { "Local Listener" }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(profileName.takeIf { it.isNotBlank() && it != "null" } ?: "Local Listener", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("Library", style = MaterialTheme.typography.headlineLarge)
                 }
                 GlassSurface {
@@ -73,7 +74,7 @@ fun LibraryHome(
                 }
                 LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     cards.forEachIndexed { i, (label, value, detail) -> item {
-                        StatCard(label, value, detail, i, onHistory)
+                        StatCard(label, value, detail, i, profileName, onHistory)
                     } }
                 }
             }
@@ -133,18 +134,36 @@ internal fun LibraryState.playlistSongs(id: String): List<Track> = remember(id, 
 }
 
 @Composable
-private fun StatCard(label: String, value: String, detail: String, index: Int, onClick: () -> Unit) {
-    val colors = listOf(Color(0xFF30291A), Color(0xFF292A2D), Color(0xFF323033), Color(0xFF302B20))
-    GlassSurface(Modifier.width(248.dp).height(180.dp), onClick) {
-        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(colors[index], Color(0xFF161618))))) {
+private fun StatCard(label: String, value: String, detail: String, index: Int, holder: String = "", onClick: () -> Unit) {
+    // Big gradient listening-experience cards, like the reference library:
+    // letterspaced label on top, the number huge in the middle, and the
+    // listener's name embossed along the bottom.
+    val gradients = listOf(
+        listOf(Color(0xFF6E3B5C), Color(0xFF2E1A33)),
+        listOf(Color(0xFF4A2E5C), Color(0xFF1E1830)),
+        listOf(Color(0xFF5C2E4A), Color(0xFF241430)),
+        listOf(Color(0xFF3E2A52), Color(0xFF171226)),
+    )
+    GlassSurface(Modifier.width(300.dp).height(190.dp), onClick) {
+        Box(Modifier.fillMaxSize().background(Brush.linearGradient(gradients[index % gradients.size]))) {
             androidx.compose.foundation.Canvas(Modifier.align(Alignment.TopEnd).size(126.dp)) {
-                repeat(4) { i -> drawCircle(Color.White.copy(alpha = .035f), (size.width * (.28f + i * .16f)), style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx())) }
+                repeat(4) { i -> drawCircle(Color.White.copy(alpha = .05f), (size.width * (.28f + i * .16f)), style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx())) }
             }
-            Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                Text(label, style = MaterialTheme.typography.labelSmall, color = Color(0xFFE9DAB9))
-                val valueStyle = when { index == 0 -> MaterialTheme.typography.displayLarge; value.length > 16 -> MaterialTheme.typography.titleLarge; value.length > 10 -> MaterialTheme.typography.headlineSmall; else -> MaterialTheme.typography.headlineMedium }
-                Text(value, style = valueStyle, maxLines = 2, overflow = TextOverflow.Ellipsis, softWrap = true)
-                Text(detail, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = Color(0xFFBEB6C0))
+            Column(Modifier.fillMaxSize().padding(20.dp)) {
+                Text(label, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 2.sp), color = Color.White.copy(alpha = .75f))
+                Spacer(Modifier.weight(1f))
+                val valueStyle = when { index == 0 -> MaterialTheme.typography.displayMedium; value.length > 16 -> MaterialTheme.typography.titleLarge; value.length > 10 -> MaterialTheme.typography.headlineSmall; else -> MaterialTheme.typography.headlineMedium }
+                Text(value, style = valueStyle.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold), color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis, softWrap = true)
+                Spacer(Modifier.height(14.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        holder.takeIf { it.isNotBlank() && it != "null" }?.uppercase() ?: "LOCAL LISTENER",
+                        style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp, fontWeight = FontWeight.Bold),
+                        color = Color.White.copy(alpha = .85f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                    )
+                    Text(detail, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = .65f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }

@@ -28,7 +28,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -43,6 +46,24 @@ import com.sonora.player.PlayerTheme
 import com.sonora.ui.CoverBitmap
 import com.sonora.ui.theme.LocalReducedEffects
 
+private val discCache = android.util.LruCache<DiscTexture, ImageBitmap>(2)
+
+private data class DiscTexture(val edge: Int, val density: Float, val tint: Color) {
+    fun render(): ImageBitmap {
+        val disc = ImageBitmap(edge, edge)
+        val bounds = androidx.compose.ui.geometry.Size(edge.toFloat(), edge.toFloat())
+        CanvasDrawScope().draw(Density(density), androidx.compose.ui.unit.LayoutDirection.Ltr, Canvas(disc), bounds) {
+            drawCircle(Brush.sweepGradient(listOf(Color(0xFF0A0A0C), Color(0xFF1D1D21), Color.Black,
+                Color(0xFF111113), Color(0xFF222227), Color.Black, Color(0xFF0A0A0C))))
+            drawCircle(tint)
+            drawGrooves()
+        }
+        disc.prepareToDraw()
+        discCache.put(this, disc)
+        return disc
+    }
+}
+
 @Composable
 internal fun PlayerCover(cover: Bitmap?, modifier: Modifier) {
     Crossfade(cover, modifier, animationSpec = tween(if (LocalReducedEffects.current) 90 else 260), label = "album image") {
@@ -54,7 +75,7 @@ internal fun platterAngle(angle: Float, elapsedNs: Long, speed: Float): Float =
     (angle + elapsedNs.coerceIn(0L, 50_000_000L) * 15f / 1_000_000_000f * speed) % 360f
 
 @Composable
-internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, trackId: String? = null, suspended: Boolean = false, wide: Boolean = false, tint: Color = Color.Transparent) {
+internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, trackId: String? = null, suspended: Boolean = false, wide: Boolean = false, tint: Color = Color.Transparent, progress: () -> Float = { 0f }) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val reduced = LocalReducedEffects.current
     var angle by rememberSaveable { mutableFloatStateOf(0f) }
@@ -70,8 +91,9 @@ internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, tra
             }
         }
     }
-    val playAngle = if (wide) 29f else 25f
-    val arm = remember { Animatable(20f) }
+    val playAngle = if (wide) 35f else 25f
+    val restAngle = if (wide) 29f else 19f
+    val arm = remember { Animatable(restAngle) }
     val lift = remember { Animatable(1f) }
     var played by remember(trackId) { mutableStateOf(false) }
     var previousId by remember { mutableStateOf(trackId) }
@@ -79,13 +101,13 @@ internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, tra
         if (suspended) return@LaunchedEffect
         val changed = previousId != trackId
         previousId = trackId
-        val target = if (playing) playAngle else if (played) playAngle - 2f else 20f
+        val target = if (playing) playAngle else if (played) playAngle - 2f else restAngle
         if (reduced) {
             arm.snapTo(target)
             lift.snapTo(if (playing) 0f else 1f)
         } else {
             if ((!playing || changed) && lift.value < 1f) lift.animateTo(1f, tween(95))
-            if (playing && changed) arm.animateTo(20f, tween(140))
+            if (playing && changed) arm.animateTo(restAngle, tween(140))
             if (arm.value != target) arm.animateTo(target, tween(if (played) 145 else if (changed) 190 else 330))
             if (playing && lift.value > 0f) lift.animateTo(0f, tween(110))
         }
@@ -93,47 +115,43 @@ internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, tra
     }
     BoxWithConstraints(modifier.clipToBounds()) {
         val span = minOf(maxWidth, maxHeight)
-        Box(Modifier.size(span).align(Alignment.Center)) {
-            Box(Modifier.align(Alignment.Center).size(span * .96f).testTag("vinyl-disc")
+        val diameter = minOf(maxHeight * .997f, maxWidth * if (wide) 1.02f else 1.22f)
+        val centerX = if (wide) maxWidth * .245f else maxWidth * .17f
+        val pivotX = if (wide) .925f else .9f
+        Box(Modifier.fillMaxSize()) {
+            Box(Modifier.align(Alignment.Center).absoluteOffset(x = centerX - this@BoxWithConstraints.maxWidth / 2)
+                .requiredSize(diameter).testTag("vinyl-disc")
                 .graphicsLayer { shadowElevation = 8.dp.toPx(); shape = CircleShape }, contentAlignment = Alignment.Center) {
-                Spacer(Modifier.matchParentSize().drawWithCache {
-                    val shine = Brush.sweepGradient(listOf(Color(0xFF0A0A0C), Color(0xFF343439), Color.Black,
-                        Color(0xFF111113), Color(0xFF38383D), Color.Black, Color(0xFF0A0A0C)))
-                    val edge = size.width.toInt().coerceIn(1, 1024)
-                    val disc = ImageBitmap(edge, edge)
-                    val bounds = IntSize(size.width.toInt(), size.height.toInt())
-                    CanvasDrawScope().draw(this, layoutDirection, Canvas(disc), androidx.compose.ui.geometry.Size(edge.toFloat(), edge.toFloat())) {
-                        drawCircle(shine)
-                        drawCircle(tint)
-                        drawCircle(Brush.linearGradient(.0f to Color.Transparent, .32f to Color.White.copy(.14f), .37f to Color.Transparent, .68f to Color.White.copy(.18f), .72f to Color.Transparent, 1f to Color.Transparent, start=Offset(0f,size.height),end=Offset(size.width,0f)))
-                        for (x in listOf(.16f, .33f, .65f, .85f)) {
-                            val start = Offset(size.width * (x - .10f), size.height * .53f)
-                            val end = start + Offset(size.width * (.05f + x * .12f), -size.height * .08f)
-                            drawCircle(Brush.linearGradient(0f to Color.Transparent, .45f to Color.Black.copy(.18f), .58f to Color.White.copy(.25f), .66f to Color.White.copy(.09f), 1f to Color.Transparent, start=start, end=end))
-                        }
-                        drawGrooves()
-                    }
-                    onDrawBehind { drawImage(disc, dstSize = bounds) }
-                })
-                PlayerCover(cover, Modifier.fillMaxSize(.52f).graphicsLayer {
+                val density = LocalDensity.current
+                val texture = DiscTexture(with(density) { diameter.roundToPx().coerceIn(1, 1024) }, density.density, tint)
+                val disc by produceState(discCache.get(texture), texture) {
+                    value = discCache.get(texture) ?: withContext(Dispatchers.Default) { texture.render() }
+                }
+                Canvas(Modifier.matchParentSize()) {
+                    val image = disc
+                    if (image != null) drawImage(image, dstSize = IntSize(size.width.toInt(), size.height.toInt()))
+                    else drawCircle(Color(0xFF111113))
+                }
+                PlayerCover(cover, Modifier.fillMaxSize(.54f).graphicsLayer {
                     rotationZ = angle
                     shape = CircleShape
                     clip = true
                 })
-                Canvas(Modifier.fillMaxSize()) {
-                    drawCircle(Color.LightGray, size.width * .014f)
-                    drawCircle(Color.Black, size.width * .009f)
+                Canvas(Modifier.size(4.dp).testTag("vinyl-spindle")) {
+                    drawCircle(Color.LightGray, size.width * .5f)
+                    drawCircle(Color.Black, size.width * .3f)
                 }
             }
             Canvas(Modifier.fillMaxSize().graphicsLayer {
-                transformOrigin = TransformOrigin(.88f, .15f)
-                rotationZ = arm.value
+                transformOrigin = TransformOrigin(pivotX, .13f)
+                val groove = if (reduced) 0f else progress().coerceIn(0f, 1f)
+                rotationZ = arm.value + 6f * groove * (1f - lift.value)
             }) {
-                val d = size.width
-                val pivot = Offset(.88f*d, .15f*d)
+                val d = span.toPx()
+                val pivot = Offset(pivotX * size.width, .13f * size.height)
                 val shadow = pivot + Offset(.012f, .016f + .015f * lift.value) * d
-                rotate(90f, shadow) { drawArm(shadow, d * .68f, d * .9f, Color.Black.copy(.33f)) }
-                rotate(90f, pivot) { drawArm(pivot, d * .68f, d * .9f, null) }
+                rotate(90f, shadow) { drawArm(shadow, size.height * .71f, d * .86f, Color.Black.copy(.33f)) }
+                rotate(90f, pivot) { drawArm(pivot, size.height * .71f, d * .86f, null) }
             }
         }
     }
@@ -155,8 +173,8 @@ internal fun PlayerThemeSheet(applied: PlayerTheme, cover: Bitmap?, title: Strin
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Now Playing layout", style = MaterialTheme.typography.titleMedium, color = Color.White)
             BoxWithConstraints(Modifier.weight(1f, fill = false).fillMaxWidth()) {
-                val height = minOf(maxHeight, maxWidth * 1.03f)
-                val width = height * .48f
+                val height = minOf(maxHeight, maxWidth * 1.21f)
+                val width = height * .51f
                 HorizontalPager(pager, Modifier.height(height), pageSize = PageSize.Fixed(width), pageSpacing = 8.dp,
                     contentPadding = PaddingValues(horizontal = (maxWidth - width) / 2)) { index ->
                     val theme = choices[index]
@@ -170,12 +188,18 @@ internal fun PlayerThemeSheet(applied: PlayerTheme, cover: Bitmap?, title: Strin
                         .border(2.dp, if (index == pager.currentPage) Color.White else Color.Transparent, shape)) {
                         CoverBitmap(cover, Modifier.fillMaxWidth().fillMaxHeight(if (theme == PlayerTheme.Default) .65f else 1f), 0.dp)
                         Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Black.copy(if (theme == PlayerTheme.Vinyl) .55f else .06f), Color.Black.copy(.88f)))))
-                        if (theme == PlayerTheme.Vinyl) VinylDeck(cover, true, Modifier.fillMaxWidth().padding(top = height * .06f).aspectRatio(1f), suspended = true)
+                        if (theme == PlayerTheme.Vinyl) VinylDeck(cover, true, Modifier.fillMaxWidth().height(height * .58f), suspended = true)
                         if (height >= 200.dp) Column(Modifier.align(Alignment.BottomStart).padding(horizontal = width * .09f).padding(bottom = height * .23f)) {
                             Text(title, maxLines = 1, style = MaterialTheme.typography.labelMedium, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                             Text(artist, maxLines = 1, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(.72f), overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         }
-                        Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = height * .1f), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        if (theme != PlayerTheme.Default) Column(Modifier.align(Alignment.CenterEnd).padding(end=width*.04f, top=height*.24f), verticalArrangement=Arrangement.spacedBy(width*.025f)) {
+                            for (icon in listOf(Symbol.More, Symbol.Heart, Symbol.Previous, Symbol.Play, Symbol.Next)) {
+                                Box(Modifier.size(width*.115f).background(Color.White.copy(.16f), CircleShape), contentAlignment=Alignment.Center) {
+                                    Glyph(icon, Modifier.size(width*.072f))
+                                }
+                            }
+                        } else Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = height * .1f), horizontalArrangement = Arrangement.SpaceEvenly) {
                             for (icon in listOf(Symbol.Previous, Symbol.Play, Symbol.Next)) Glyph(icon, Modifier.size(width * .14f))
                         }
                     }

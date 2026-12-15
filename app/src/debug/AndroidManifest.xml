@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- The Compose test host has no app content or entry point. -->
+        <activity android:name="androidx.activity.ComponentActivity" android:showWhenLocked="true" />
+    </application>
+</manifest>

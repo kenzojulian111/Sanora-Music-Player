@@ -23,7 +23,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sonora.data.Track
 import com.sonora.player.LibraryState
+import com.sonora.player.AddonSearchUiState
+import com.sonora.player.YtmBrowseUiState
+import com.sonora.player.YtmSearchUiState
 import com.sonora.ui.*
+import com.sonora.ytm.YtmSong
 
 @Composable
 fun LibraryBrowseScreen(
@@ -33,6 +37,11 @@ fun LibraryBrowseScreen(
     onRefresh: () -> Unit, onAddFolder: () -> Unit, onRemoveFolder: (String) -> Unit,
     onCreate: () -> Unit, onPin: (String) -> Unit, hasPermission: Boolean,
     onPermission: () -> Unit, onSettings: () -> Unit, showBack: Boolean = true, playing: Boolean, pauseLocal: () -> Unit,
+    ytmSearchState: YtmSearchUiState = YtmSearchUiState(),
+    ytmBrowseState: YtmBrowseUiState = YtmBrowseUiState(),
+    onPlayYtmSong: (YtmSong) -> Unit = {},
+    addonSearchState: AddonSearchUiState = AddonSearchUiState(),
+    onPlayAddonSong: (com.sonora.addon.AddonSong) -> Unit = {},
 ) {
     val title = when (destination) {
         "tracks" -> "All tracks"; "albums" -> "Albums"; "artists" -> "Artists"
@@ -41,10 +50,12 @@ fun LibraryBrowseScreen(
         "album", "cueAlbum" -> library.tracks.find { albumKey(it) == selection }?.album ?: "Album"
         "playlist" -> library.playlists.find { it.id == selection }?.name ?: "Playlist"
         "folder" -> library.folders.find { it.uri == selection }?.name ?: selection.orEmpty()
+        "ytm" -> ytmBrowseState.title.ifBlank { "YouTube Music" }
         else -> selection.orEmpty()
     }
-    val displayed = remember(destination, selection, query, searchResults, library.tracks, library.favorites, library.playlistTracks) {
+    val displayed = remember(destination, selection, query, searchResults, library.tracks, library.favorites, library.playlistTracks, ytmBrowseState.songs) {
         val tracks = when (destination) {
+            "ytm" -> ytmBrowseState.songs.map { it.toTrack() }
             "liked" -> library.tracks.filter { it.id in library.favorites }
             "playlist" -> {
                 val byId = library.tracks.associateBy { it.id }
@@ -94,9 +105,14 @@ fun LibraryBrowseScreen(
             placeholder = "Search library or paste a track link",
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
         )
-        if (destination == "search") StreamingSearch(query, pauseLocal)
-        if (destination in listOf("tracks", "liked", "album", "cueAlbum", "artist", "folder", "playlist")) {
-            Text("${displayed.size} tracks · On your device", Modifier.padding(start = 24.dp, top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (destination == "search") StreamingSearch(query, pauseLocal, ytmSearchState, onPlayYtmSong, addonSearchState, onPlayAddonSong)
+        if (destination == "ytm" && ytmBrowseState.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (destination == "ytm" && ytmBrowseState.error != null) Text(ytmBrowseState.error!!, Modifier.padding(start = 24.dp, top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (destination in listOf("tracks", "liked", "album", "cueAlbum", "artist", "folder", "playlist", "ytm")) {
+            Text(
+                if (destination == "ytm") "${displayed.size} tracks · YouTube Music" else "${displayed.size} tracks · On your device",
+                Modifier.padding(start = 24.dp, top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Row(Modifier.padding(horizontal = 24.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button({ onPlayGroup(displayed, false) }, enabled = displayed.isNotEmpty(), shape = RoundedCornerShape(16.dp), modifier = Modifier.weight(1f)) { Glyph(Symbol.Play, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Play all") }
                 OutlinedButton({ onPlayGroup(displayed, true) }, enabled = displayed.isNotEmpty(), shape = RoundedCornerShape(16.dp), modifier = Modifier.weight(1f)) { Glyph(Symbol.Shuffle, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Shuffle") }
@@ -144,21 +160,21 @@ fun LibraryBrowseScreen(
             else -> if (displayed.isEmpty()) {
                 EmptyCollection(if (destination == "liked") "Keep your favorites close" else "Nothing here yet", if (destination == "liked") "Tap the star in Now Playing to save a track." else "Add music from your device or choose tracks for this playlist.", if (destination in listOf("tracks", "folder")) onAddFolder else null)
             } else LazyColumn(contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = LocalDockClearance.current)) {
-                items(displayed, key = { it.id }) { track -> LocalTrackRow(track, track.id == currentId, playing) { onPlay(displayed, track.id) } }
+                items(displayed, key = { it.id }) { track -> LocalTrackRow(track, track.id == currentId, playing, if (destination == "ytm") "YTM" else "LOCAL") { onPlay(displayed, track.id) } }
             }
         }
     }
 }
 
 @Composable
-fun LocalTrackRow(track: Track, active: Boolean, playing: Boolean, onClick: () -> Unit) {
+fun LocalTrackRow(track: Track, active: Boolean, playing: Boolean, source: String = "LOCAL", onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         CompactCover(track, active && playing)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
             Text("${track.artist} · ${track.formatLabel()}", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        SourcePill("LOCAL")
+        SourcePill(source)
         Spacer(Modifier.width(6.dp))
         Text(time(track.durationMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }

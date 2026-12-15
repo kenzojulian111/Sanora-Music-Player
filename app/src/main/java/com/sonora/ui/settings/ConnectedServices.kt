@@ -76,12 +76,32 @@ internal fun ConnectedServices(theme: PlayerTheme) {
     }
     for ((pkg, name) in providers) {
         val open = context.packageManager.getLaunchIntentForPackage(pkg)
+        val engineLabel = when (pkg) {
+            "com.qobuz.music" -> "Plays in SONORA · Native FLAC engine"
+            "com.google.android.apps.youtube.music" -> "Plays in SONORA · YouTube Music streaming"
+            "com.spotify.music" -> "External app · App Remote controls"
+            else -> "External app only"
+        } + if (open == null) " · Not installed" else ""
         key(pkg) {
-        OutlinedCard { Column(Modifier.padding(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        OutlinedCard { Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            val tileColor = when (pkg) {
+                "com.qobuz.music" -> Color(0xFF2E4A6B)
+                "com.google.android.apps.youtube.music" -> Color(0xFF8A2A32)
+                "com.spotify.music" -> Color(0xFF1E5B3A)
+                else -> MaterialTheme.colorScheme.primaryContainer
+            }
+            Surface(shape = RoundedCornerShape(12.dp), color = tileColor, modifier = Modifier.size(40.dp)) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(name.take(1), style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, color = Color.White)
+                }
+            }
+            Column(Modifier.weight(1f)) {
+                Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text(engineLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             TextButton({ launch(open ?: Intent(Intent.ACTION_VIEW, "https://play.google.com/store/apps/details?id=$pkg".toUri())) }) {
-                Text(if (open == null) "Get app" else "Open")
+                Text(if (open == null) "Get app" else "Open app")
             }
             if (open != null && granted) TextButton({ selected = if (target == pkg) null else pkg }) {
                 Text(if (target == pkg) "Disconnect" else "Connect")
@@ -91,9 +111,10 @@ internal fun ConnectedServices(theme: PlayerTheme) {
         } } }
     }
     if (target == REMOTE) SpotifyPlayer(theme)
+    HorizontalDivider(color = Color.White.copy(alpha = .08f))
     Text("MediaSession Companion", style = MaterialTheme.typography.titleMedium)
     Text("Android notification access allows reading notifications. SONORA only uses the selected app's media details and controls while this panel is visible. Session metadata is not saved.", style = MaterialTheme.typography.bodySmall)
-    OutlinedButton({ launch(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
+    OutlinedButton({ launch(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }, Modifier.fillMaxWidth()) {
         Text(if (granted) "Manage or revoke access" else "Enable notification access")
     }
     error?.let { Text(it) }

@@ -3,6 +3,7 @@ package com.sonora.ui.nowplaying
 import android.media.AudioManager
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.*
@@ -36,13 +37,17 @@ import kotlin.math.roundToInt
 @Composable
 internal fun PlayerProgress(
     id: String?, duration: Long, position: () -> Long, seek: (Long) -> Unit,
-    curved: Boolean = false, tint: Color = Color.White, badge: (@Composable () -> Unit)? = null,
+    curved: Boolean = false, tint: Color = Color.White, compact: Boolean = false, badge: (@Composable () -> Unit)? = null,
 ) = key(id, duration) {
     val end = duration.coerceAtLeast(1)
     var preview by remember { mutableStateOf<Long?>(null) }
     var pending by remember { mutableStateOf<Long?>(null) }
     val now = position().coerceIn(0, end)
     val shown = preview ?: pending ?: now
+    // Live scrubbing: while dragging, seek the engine (throttled) so the
+    // audio and lyrics follow the thumb in near-real time instead of only
+    // jumping when the finger lifts.
+    var lastLiveSeekMs by remember { mutableLongStateOf(0L) }
     // Hold the release point until the first matching engine update or a failed seek times out.
     pending?.let { target ->
         val landed = abs(target - now) < 500
@@ -52,10 +57,32 @@ internal fun PlayerProgress(
         }
     }
     Column {
-        ElasticSlider("Playback position", shown.toFloat() / end, duration > 0, curved = curved, tint = tint,
-            onChange = { preview = (it.toDouble() * end).toLong() },
-            onFinish = { preview?.let { pending = it; seek(it) }; preview = null })
-        Row(if (curved) Modifier.fillMaxWidth().height(20.dp).padding(horizontal=10.dp) else Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            ElasticSlider("Playback position", shown.toFloat() / end, duration > 0, modifier = if (compact) Modifier.height(32.dp) else Modifier, curved = curved, tint = tint,
+                onChange = { value ->
+                    val target = (value.toDouble() * end).toLong()
+                    preview = target
+                    val t = android.os.SystemClock.uptimeMillis()
+                    if (t - lastLiveSeekMs >= 200) {
+                        lastLiveSeekMs = t
+                        seek(target)
+                    }
+                },
+                onFinish = { preview?.let { pending = it; seek(it) }; preview = null })
+            // While dragging, the target time floats above the thumb (spec §6.5).
+            if (preview != null) {
+                val fraction = (shown.toFloat() / end).coerceIn(0f, 1f)
+                val bubbleX = (maxWidth * fraction - 24.dp).coerceIn(0.dp, (maxWidth - 48.dp).coerceAtLeast(0.dp))
+                Box(
+                    Modifier.align(Alignment.TopStart).offset(x = bubbleX, y = (-20).dp)
+                        .background(Color.White.copy(alpha = .92f), androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    Text(time(shown), style = MaterialTheme.typography.labelSmall, color = Color.Black)
+                }
+            }
+        }
+        if (!compact) Row(if (curved) Modifier.fillMaxWidth().height(20.dp).padding(horizontal=10.dp) else Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val style = MaterialTheme.typography.labelMedium
             val color = Color.White.copy(alpha = .8f)
             Text(remember(shown / 1000) { time(shown) }, Modifier, style = style, color = color)
@@ -66,7 +93,7 @@ internal fun PlayerProgress(
 }
 
 @Composable
-internal fun HardwareVolume() {
+internal fun HardwareVolume(compact: Boolean = false) {
     val manager = checkNotNull(LocalContext.current.getSystemService(AudioManager::class.java))
     val stream = AudioManager.STREAM_MUSIC
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -86,7 +113,13 @@ internal fun HardwareVolume() {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Glyph(Symbol.SpeakerLow, Modifier.size(18.dp))
         ElasticSlider("Media volume", preview ?: (current.toFloat() / max).coerceIn(0f, 1f), !fixed,
-            modifier = Modifier.weight(1f), onChange = { preview = it }, onFinish = {
+            modifier = Modifier.weight(1f).then(if (compact) Modifier.height(32.dp) else Modifier), onChange = { value ->
+                preview = value
+                // Live volume: the level follows the thumb while dragging,
+                // not only when the finger lifts.
+                manager.setStreamVolume(stream, (value * max).roundToInt(), 0)
+                current = manager.getStreamVolume(stream)
+            }, onFinish = {
                 preview?.let {
                     manager.setStreamVolume(stream, (it * max).roundToInt(), 0)
                     current = manager.getStreamVolume(stream)

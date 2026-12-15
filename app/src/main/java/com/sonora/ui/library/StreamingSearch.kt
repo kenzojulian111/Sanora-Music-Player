@@ -10,6 +10,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.core.net.toUri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -22,8 +23,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.sonora.addon.AddonSong
+import com.sonora.player.AddonSearchUiState
+import com.sonora.player.YtmSearchUiState
 import com.sonora.ui.Symbol
 import com.sonora.ui.SymbolButton
+import com.sonora.ui.time
+import com.sonora.ytm.YtmSong
 import java.net.URLEncoder
 
 internal enum class StreamingSite(val title: String, val host: String) {
@@ -83,7 +89,14 @@ internal fun openMusicTab(context: Context, site: StreamingSite, query: String? 
 }
 
 @Composable
-internal fun StreamingSearch(query: String, pauseLocal: () -> Unit) {
+internal fun StreamingSearch(
+    query: String,
+    pauseLocal: () -> Unit,
+    ytmState: YtmSearchUiState = YtmSearchUiState(),
+    onPlayYtmSong: (YtmSong) -> Unit = {},
+    addonState: AddonSearchUiState = AddonSearchUiState(),
+    onPlayAddonSong: (AddonSong) -> Unit = {},
+) {
     val context = LocalContext.current
     var guest by rememberSaveable { mutableStateOf(false) }
     var selection by remember { mutableStateOf<Pair<StreamingSite, String>?>(null) }
@@ -96,7 +109,10 @@ internal fun StreamingSearch(query: String, pauseLocal: () -> Unit) {
         items(StreamingSite.entries) { provider ->
             FilledTonalButton({
                 try {
-                    if (guest || provider == StreamingSite.Qobuz) {
+                    // YouTube Music always opens in-app: the WebView player
+                    // here, and native signed-in results in the preview
+                    // below. It never hands off to the external YT Music app.
+                    if (guest || provider == StreamingSite.Qobuz || provider == StreamingSite.Youtube) {
                         selection = provider to provider.destination(query)
                         hint = null
                     } else hint = openMusicTab(context, provider, query)
@@ -109,6 +125,78 @@ internal fun StreamingSearch(query: String, pauseLocal: () -> Unit) {
         }
     }
     hint?.let { Text(it, Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.bodySmall) }
+    // Catalogue results from the signed-in (or guest) YouTube Music search,
+    // driven by the same query as the library search above. Tapping a row
+    // plays it in SONORA's own player; the web player buttons stay as the
+    // full-browse fallback. Preview only — the rest of the page is the
+    // local results list.
+    if (query.isNotBlank()) {
+        Text("YouTube Music", Modifier.padding(horizontal = 24.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
+        when {
+            ytmState.loading -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp))
+            ytmState.error != null -> Text(ytmState.error, Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.bodySmall)
+            ytmState.songs.isNotEmpty() -> Column(Modifier.padding(horizontal = 24.dp)) {
+                ytmState.songs.take(6).forEach { song ->
+                    val track = song.toTrack()
+                    Row(
+                        Modifier.fillMaxWidth().clickable { pauseLocal(); onPlayYtmSong(song) }.padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CompactCover(track, false)
+                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                            Text(song.title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                song.artist + if (song.isVideo) " · Video" else "",
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        SourcePill("YTM")
+                        if (song.durationMs > 0) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(time(song.durationMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Addon catalogue results (FLAC/AAC from user-configured addon servers),
+    // under the same query. Tapping a row plays it in SONORA's engine.
+    if (query.isNotBlank() && (addonState.loading || addonState.songs.isNotEmpty() || addonState.error != null)) {
+        Text("Addons", Modifier.padding(horizontal = 24.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
+        when {
+            addonState.loading -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp))
+            addonState.error != null -> Text(addonState.error, Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.bodySmall)
+            else -> Column(Modifier.padding(horizontal = 24.dp)) {
+                addonState.songs.take(6).forEach { song ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { pauseLocal(); onPlayAddonSong(song) }.padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CompactCover(song.toTrack(), false)
+                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                            Text(song.title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                song.artist + " · " + song.formatLabel,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        SourcePill("ADDON")
+                        if (song.durationMs > 0) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(time(song.durationMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+    }
     selection?.let { (site, url) -> ProviderPlayer(site, url) { selection = null } }
 }
 

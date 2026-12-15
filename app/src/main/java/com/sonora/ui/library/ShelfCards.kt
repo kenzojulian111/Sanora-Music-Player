@@ -88,7 +88,7 @@ internal fun AlbumCard(tracks: List<Track>, modifier: Modifier = Modifier, onCli
 @Composable
 internal fun CompactCover(track: Track, playing: Boolean) {
     Box {
-        CoverArt(track, Modifier.size(44.dp), cornerRadius = 7.dp, pixels = 128)
+        CoverArt(track, Modifier.size(44.dp), cornerRadius = 7.dp, pixels = 320)
         if (playing) SearchPlayingBars(Modifier.align(Alignment.Center))
     }
 }

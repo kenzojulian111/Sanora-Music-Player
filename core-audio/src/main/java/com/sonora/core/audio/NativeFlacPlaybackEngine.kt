@@ -4,6 +4,7 @@ import android.content.Context
 import com.sonora.audio.HardwareAudioProfiler
 import com.sonora.audio.HardwareDeviceClass
 import com.sonora.audio.HardwareProfile
+import com.sonora.audio.MixerMode
 import android.media.AudioManager
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -372,7 +373,13 @@ class NativeFlacPlaybackEngine(
             reportedHardwareChannels = snapshot.hardwareChannels,
         )
         // Preserve the last observable output configuration when EOF closes Oboe during polling.
-        val observableClient = if (client.actualRate == null && signal.value.clientStream.actualRate != null) signal.value.clientStream else client
+        val observableClient = if (client.actualRate == null && signal.value.clientStream.actualRate != null) {
+            signal.value.clientStream.copy(wiredDirectProfile = false)
+        } else client.copy(wiredDirectProfile = plan?.let { selected ->
+            selected.backend == OutputBackend.DirectPcm && client.routedDeviceId == profile.deviceId &&
+                profile.mediaPolicyMatch && profile.deviceClass in listOf(HardwareDeviceClass.WIRED_ANALOG, HardwareDeviceClass.HI_RES_WIRED_OR_DAP) &&
+                MixerMode(selected.rate, selected.encoding, if (client.actualChannels == 1) 4 else 12) in profile.directModes
+        } == true)
         signal.value = AudioSignalPathDiagnostics(
             source, observableClient, route,
             direct?.underruns ?: snapshot.xrunCount, snapshot.starvationCount, snapshot.decodeErrorCount,

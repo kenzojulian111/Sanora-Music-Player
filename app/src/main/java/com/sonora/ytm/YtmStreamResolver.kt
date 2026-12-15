@@ -1,0 +1,270 @@
+package com.sonora.ytm
+
+import android.content.Context
+import android.util.Log
+import com.metrolist.innertubex.InnerTube
+import com.metrolist.innertubex.InnerTubeLogLevel
+import com.metrolist.innertubex.InnerTubeLogger
+import com.metrolist.innertubex.cipher.PlayerConfigRepository
+import com.metrolist.innertubex.cipher.RemotePlayerConfigStore
+import com.metrolist.innertubex.cipher.YouTubeCipherService
+import com.metrolist.innertubex.extraction.AudioQuality
+import com.metrolist.innertubex.extraction.ContentHints
+import com.metrolist.innertubex.extraction.InnerTubeExtractor
+import com.metrolist.innertubex.extraction.YtConfigParserImpl
+import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
+import com.metrolist.innertubex.models.YouTubeLocale
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+/**
+ * YouTube stream extraction for SONORA through InnerTubeX: its
+ * live-benchmarked client catalog, cipher tiers and the BotGuard PoToken
+ * provider above. Adapted from the reference resolver, minus the parts this
+ * app does not need (video-only streams, NewPipe failsafe).
+ *
+ * A stream InnerTubeX mints has to be fetched wearing the identity of the
+ * client that minted it (googlevideo bakes `c=`/`cver=` into the URL), so
+ * [Extracted.headers] travels with the URL and the playback engine dresses
+ * the media request with them.
+ */
+object YtmStreamResolver {
+
+    private const val TAG = "SonoraYtm"
+
+    /** A stream InnerTubeX found, and the identity its media fetch has to wear. */
+    class Extracted(
+        val videoId: String,
+        val url: String,
+        val kbps: Int,
+        val mimeType: String,
+        val clientName: String,
+        val profileId: String,
+        val headers: Map<String, String>,
+    )
+
+    @Volatile private var initialized = false
+    @Volatile private var store: YtmAuthStore? = null
+    @Volatile private var client: YtmInnerTubeClient? = null
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** What each minted URL was, so its fetch can be dressed and its refusal attributed. */
+    private val minted = ConcurrentHashMap<String, Extracted>()
+
+    /** Clients refused a track mid-playback, by videoId, and until when. */
+    private val excluded = ConcurrentHashMap<String, ConcurrentHashMap<String, Long>>()
+
+    private val http = HttpClient(OkHttp) {
+        engine {
+            preconfigured = OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .build()
+        }
+        install(ContentNegotiation) {
+            json(Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true })
+        }
+        install(HttpTimeout) {
+            requestTimeoutMillis = 30_000
+            connectTimeoutMillis = 15_000
+            socketTimeoutMillis = 20_000
+        }
+        expectSuccess = false
+    }
+
+    private val logger = InnerTubeLogger { event ->
+        val details = if (event.details.isEmpty()) "" else event.details.entries.joinToString(prefix = " [", postfix = "]") { "${it.key}=${it.value}" }
+        val line = "ITX ${event.tag}: ${event.message}$details"
+        if (event.level == InnerTubeLogLevel.INFO || event.level == InnerTubeLogLevel.DEBUG) Log.d(TAG, line) else Log.w(TAG, line)
+    }
+
+    private val repository = object : PlayerConfigRepository {
+        override val enabled: Boolean get() = prefs != null
+        override val sourceUrl: String = PLAYER_CONFIG_URL
+        override val defaultSourceUrl: String = PLAYER_CONFIG_URL
+        override var cachedJson: String
+            get() = prefs?.getString("json", null).orEmpty()
+            set(value) { prefs?.edit()?.putString("json", value)?.apply() }
+        override var cachedAtMs: Long
+            get() = prefs?.let { if (it.contains("cached_at_ms")) it.getLong("cached_at_ms", 0L) else 0L } ?: 0L
+            set(value) { prefs?.edit()?.putLong("cached_at_ms", value)?.apply() }
+        override var cachedSourceUrl: String
+            get() = prefs?.getString("source_url", null).orEmpty()
+            set(value) { prefs?.edit()?.putString("source_url", value)?.apply() }
+        override var cachedEtag: String
+            get() = prefs?.getString("etag", null).orEmpty()
+            set(value) { prefs?.edit()?.putString("etag", value)?.apply() }
+    }
+
+    private val remoteStore = RemotePlayerConfigStore(http, repository, logger)
+    private val cipherService = YouTubeCipherService(http, remoteStore, logger)
+    private val innerTube = InnerTube(http, logger = logger)
+
+    private var prefs: android.content.SharedPreferences? = null
+    private var playerDir: File? = null
+
+    private val extractor = InnerTubeExtractor(
+        configParser = YtConfigParserImpl(http, innerTube, remoteStore, logger),
+        cipherService = cipherService,
+        innerTube = innerTube,
+        tokenProvider = object : com.metrolist.innertubex.extraction.TokenProvider {
+            override val capabilities: com.metrolist.innertubex.extraction.TokenProviderCapabilities
+                get() = tokenProvider?.capabilities
+                    ?: com.metrolist.innertubex.extraction.TokenProviderCapabilities(providers = emptySet(), usesWebView = false)
+
+            override suspend fun getPoToken(
+                videoId: String,
+                visitorData: String,
+                cookie: String?,
+            ): com.metrolist.innertubex.extraction.PoTokenResult? =
+                tokenProvider?.getPoToken(videoId, visitorData, cookie)
+
+            override suspend fun close() {
+                tokenProvider?.close()
+            }
+        },
+        logger = logger,
+    )
+
+    @Volatile private var tokenProvider: com.metrolist.innertubex.extraction.TokenProvider? = null
+
+    /**
+     * Idempotent one-time setup: player-config store (plain prefs — it holds
+     * censor/config JSON, never credentials), preprocessed-player cache dir,
+     * and the BotGuard PoToken provider. Safe to call on every play.
+     */
+    @Synchronized
+    fun ensureInit(context: Context) {
+        if (initialized) return
+        val app = context.applicationContext
+        store = YtmAuthStore(app)
+        client = YtmInnerTubeClient(store!!)
+        prefs = app.getSharedPreferences("innertubex_player_config", Context.MODE_PRIVATE)
+        playerDir = File(app.filesDir, "innertubex_players").apply { mkdirs() }
+        if (tokenProvider == null) {
+            val webViewSupported by lazy { runCatching { android.webkit.CookieManager.getInstance() }.isSuccess }
+            val poTokens = PoTokenGenerator(
+                createMinter = { PoTokenWebView.getNewPoTokenGenerator(app) },
+                available = { webViewSupported },
+            )
+            tokenProvider = poTokens.asTokenProvider()
+        }
+        initialized = true
+        scope.launch {
+            cipherService.setPreprocessedPlayerCache(::readPlayer, ::writePlayer)
+            runCatching { extractor.prewarm() }
+                .onFailure { Log.w(TAG, "InnerTubeX prewarm failed: ${it.message}") }
+        }
+    }
+
+    /** Drops remembered URLs/exclusions (call on sign-in/out or profile switch). */
+    fun onSessionChanged() {
+        excluded.clear()
+        minted.clear()
+    }
+
+    /**
+     * EJS preprocessed players, kept across processes. Solving a player from
+     * scratch is the expensive step; a preprocessed one is reused per player
+     * version, so only the first launch after YouTube rotates its player pays it.
+     */
+    private fun readPlayer(key: String): String? =
+        playerDir?.let { File(it, key) }?.takeIf { it.isFile }?.readText()
+
+    private fun writePlayer(key: String, value: String?) {
+        val dir = playerDir ?: return
+        val file = File(dir, key)
+        if (value == null) {
+            file.delete()
+            return
+        }
+        val tmp = File(dir, "$key.tmp")
+        tmp.writeText(value)
+        tmp.renameTo(file)
+        dir.listFiles()?.filter { !it.name.endsWith(".tmp") }?.sortedByDescending { it.lastModified() }
+            ?.drop(KEPT_PLAYERS)?.forEach { it.delete() }
+    }
+
+    /**
+     * @return a stream for [videoId], or null when every client InnerTubeX
+     * would try is refused or excluded.
+     * @throws com.metrolist.innertubex.extraction.StreamResolveException when
+     *   InnerTubeX exhausted its catalog.
+     */
+    suspend fun extract(context: Context, videoId: String, maxKbps: Int = Int.MAX_VALUE): Extracted? {
+        ensureInit(context)
+        val activeStore = checkNotNull(store) { "YtmStreamResolver not initialized" }
+        val activeClient = checkNotNull(client) { "YtmStreamResolver not initialized" }
+        innerTube.cookie = activeStore.activeSession()?.cookie
+        innerTube.visitorData = activeClient.ensureVisitorData()
+        innerTube.locale = YouTubeLocale(
+            gl = java.util.Locale.getDefault().country.ifBlank { "US" },
+            hl = java.util.Locale.getDefault().language.ifBlank { "en" },
+        )
+        val stream = extractor.extract(
+            videoId = videoId,
+            hints = ContentHints().withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true),
+            excludedClients = excludedFor(videoId),
+            audioQuality = if (maxKbps <= LOW_KBPS) AudioQuality.LOW else AudioQuality.AUTO,
+            clientPlaybackNonce = generateClientPlaybackNonce(),
+        ) ?: return null
+        check(stream.sabrBootstrap == null) { "SABR is not supported by this playback engine" }
+        val mime = stream.mimeType.orEmpty()
+        val extracted = Extracted(
+            videoId = videoId,
+            url = stream.audioUrl,
+            kbps = (stream.bitrate ?: 0) / 1000,
+            mimeType = if (stream.codecs.isNullOrBlank()) mime else "$mime; codecs=\"${stream.codecs}\"",
+            clientName = stream.clientName,
+            profileId = stream.profileId,
+            headers = stream.headers,
+        )
+        if (minted.size >= MAX_REMEMBERED) minted.clear()
+        minted[extracted.url] = extracted
+        return extracted
+    }
+
+    /** Headers the media fetch for [url] must carry, when InnerTubeX minted it. */
+    fun headersFor(url: String): Map<String, String>? = minted[url]?.headers
+
+    /**
+     * googlevideo refused [url] mid-playback. Excludes that client profile
+     * for the track for a while, so the next attempt mints from another.
+     *
+     * @return the videoId it was minted for, or null when not minted here.
+     */
+    fun onRefused(url: String): String? {
+        val refused = minted.remove(url) ?: return null
+        excluded.getOrPut(refused.videoId) { ConcurrentHashMap() }[refused.profileId] =
+            System.currentTimeMillis() + EXCLUDE_MS
+        scope.launch { runCatching { cipherService.refreshAfterStreamRejection() } }
+        return refused.videoId
+    }
+
+    private fun excludedFor(videoId: String): Set<String> {
+        val entries = excluded[videoId] ?: return emptySet()
+        val now = System.currentTimeMillis()
+        entries.entries.removeAll { it.value <= now }
+        return entries.keys.toSet()
+    }
+
+    private const val PLAYER_CONFIG_URL =
+        "https://raw.githubusercontent.com/ZemerTeam/zemer-cipher/master/library/src/main/assets/player_configs.json"
+    private const val LOW_KBPS = 64
+    private const val EXCLUDE_MS = 10 * 60 * 1000L
+    private const val MAX_REMEMBERED = 64
+    private const val KEPT_PLAYERS = 3
+}

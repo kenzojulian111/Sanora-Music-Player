@@ -13,6 +13,42 @@ internal data class OfflineLyrics(
     val synced get() = lines.firstOrNull()?.timeMs?.let { it >= 0 } == true
 }
 
+/** Provider try-order for automatic detection: word-synced sources first, plain-text last. */
+internal val autoLyricsOrder = listOf(
+    LyricsSource.Plus, LyricsSource.LrcRed, LyricsSource.Bini, LyricsSource.PaxSenix,
+    LyricsSource.Better, LyricsSource.Portato, LyricsSource.Musixmatch, LyricsSource.Unison,
+    LyricsSource.YouTubeTranscript, LyricsSource.Lrclib, LyricsSource.Kugou,
+    LyricsSource.YouTubeMusic, LyricsSource.Genius,
+)
+
+/**
+ * Automatic lyrics: the local/embedded lyrics when the track has them,
+ * otherwise every online provider in [autoLyricsOrder] until one answers with
+ * usable lines. Cached results are reused, so a second visit to a song only
+ * touches the network for providers that have never answered for it.
+ */
+internal suspend fun LibraryDao.loadLyricsAuto(
+    track: Track,
+    romaji: Boolean = false,
+    furigana: Boolean = false,
+    refresh: Boolean = false,
+): OfflineLyrics {
+    val local = loadLyrics(track, LyricsSource.Local, fetch = false, romaji = romaji, furigana = furigana)
+    if (local.lines.any { it.text.isNotBlank() }) return local
+    var lastError: Exception? = null
+    for (source in autoLyricsOrder) {
+        try {
+            val loaded = loadLyrics(track, source, fetch = true, romaji = romaji, refresh = refresh, furigana = furigana)
+            if (loaded.lines.any { it.text.isNotBlank() }) return loaded
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            lastError = failure
+        }
+    }
+    throw lastError ?: error("No lyrics found")
+}
+
 internal fun lyricLines(raw: String) = LrcParser.parse(raw).ifEmpty {
     raw.lineSequence().map(String::trim).filter { it.isNotEmpty() && it.length <= 16_384 }
         .take(10_000).map { LyricLine(-1, it) }.toList()

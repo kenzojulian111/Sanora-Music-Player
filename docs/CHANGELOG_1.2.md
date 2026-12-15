@@ -1,5 +1,13 @@
 # SONORA 1.2 engineering changes
 
+## 1.2.1 · source snapshot `8966b6e`
+
+The app declares version code 4. Room schema 8 adds imported playlists and tracks. Search includes [provider destinations](STREAMING_INTEGRATIONS.md). See the [documentation index](README.md) for the scope of migration and device evidence.
+
+## Phase 13 · 15 December 2026
+
+Vinyl now keeps the portrait disc inside the artwork area and shows the Hi-Res mark for qualifying sources in both orientations. Added physical-device rate and seek coverage. See [QA results](QA_REPORT.md) and [Redmi measurements](DEVICE_VALIDATION.md) for the open release checks.
+
 ## Motion review and phases 9 through 12
 
 The [motion specification](SONORA-Motion-Design-Specification.md) guides the UI. Play and pause share a 165 ms icon morph. Dragging a slider takes priority over animated progress. Artwork and metadata transition independently. Vinyl accelerates to one revolution per 1.8 seconds and coasts to a stop on pause. The tonearm lifts during track replacement. Album cards share their cover with detail pages. Lyrics, queue elevation, EQ curves and Signal Path stages use short transitions.

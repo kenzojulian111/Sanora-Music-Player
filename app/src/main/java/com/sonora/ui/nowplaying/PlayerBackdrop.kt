@@ -14,6 +14,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.scale
@@ -51,7 +52,7 @@ internal data class PlayerArtwork(val palette: ArtworkPalette = ArtworkPalette.N
 }
 
 @Composable
-internal fun PlayerBackdrop(artwork: PlayerArtwork, modifier: Modifier = Modifier) {
+internal fun PlayerBackdrop(artwork: PlayerArtwork, modifier: Modifier = Modifier, drift: (() -> Float)? = null) {
     if (LocalReducedEffects.current) {
         Box(modifier.background(artwork.palette.surface))
         return
@@ -70,7 +71,16 @@ internal fun PlayerBackdrop(artwork: PlayerArtwork, modifier: Modifier = Modifie
                 if (art.wash != null) drawRect(veil)
             }
         }) {
-            art.wash?.let { Image(it.asImageBitmap(), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop) }
+            art.wash?.let {
+                val wash = Modifier.matchParentSize()
+                Image(it.asImageBitmap(), null, if (drift == null) wash else wash.graphicsLayer {
+                    val phase = drift()
+                    scaleX = 1.06f
+                    scaleY = scaleX
+                    translationX = size.width * .025f * phase
+                    translationY = -size.height * .014f * phase
+                }, contentScale = ContentScale.Crop)
+            }
         }
     }
 }

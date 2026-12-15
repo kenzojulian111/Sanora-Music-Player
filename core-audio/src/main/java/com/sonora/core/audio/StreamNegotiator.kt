@@ -16,8 +16,10 @@ internal object StreamNegotiator {
                 if (bits <= 24) add(ENCODING_PCM_24BIT_PACKED)
                 add(ENCODING_PCM_32BIT)
             }
-            add(ENCODING_PCM_FLOAT)
-            if (bits > 16) add(ENCODING_PCM_16BIT)
+            if (!lock) {
+                add(ENCODING_PCM_FLOAT)
+                if (bits > 16) add(ENCODING_PCM_16BIT)
+            }
         }
         val usb = profile.connected && profile.deviceClass == HardwareDeviceClass.USB_DAC
         val backends = when {
@@ -28,19 +30,34 @@ internal object StreamNegotiator {
         val mixer = if (api >= 34 && usb && OutputBackend.DirectPcm in backends) profile.bitPerfectModes else emptyList()
         fun attempt(rate: Int, fallback: Int? = null) {
             if (lock && mixer.isNotEmpty()) for (encoding in formats) {
-                if (encoding == ENCODING_PCM_FLOAT || (encoding == ENCODING_PCM_16BIT && bits > 16)) continue
                 if (MixerMode(rate, encoding, mask) in mixer) {
                     add(StreamPlan(fallback ?: 1, OutputBackend.DirectPcm, rate, encoding, true))
                 }
             }
             for (encoding in formats) {
                 val tier = fallback ?: if (encoding == ENCODING_PCM_FLOAT) 3 else 2
-                for (output in backends) add(StreamPlan(tier, output, rate, encoding))
+                for (output in backends) {
+                    val candidate = StreamPlan(tier, output, rate, encoding)
+                    if (fallback != null || candidate !in this) add(candidate)
+                }
             }
         }
 
+        // Media policy can advertise a lossless wired format in a wider integer container.
+        val wired = profile.deviceClass == HardwareDeviceClass.WIRED_ANALOG ||
+            profile.deviceClass == HardwareDeviceClass.HI_RES_WIRED_OR_DAP
+        if (api >= 33 && wired && profile.connected && profile.mediaPolicyMatch &&
+            backend == OutputBackend.Auto && lock) {
+            for (encoding in formats) {
+                if (MixerMode(source.sampleRate, encoding, mask) in profile.directModes) {
+                    add(StreamPlan(2, OutputBackend.DirectPcm, source.sampleRate, encoding))
+                }
+            }
+        }
         // An advertised device list may omit a valid client stream rate.
         attempt(source.sampleRate)
+        // Pure FLAC permits only lossless integer packing at the decoded rate.
+        if (lock) return@buildList
         val advertised = buildSet {
             addAll(profile.supportedSampleRates)
             if (OutputBackend.DirectPcm in backends) {

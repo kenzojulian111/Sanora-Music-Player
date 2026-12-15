@@ -42,6 +42,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.sonora.data.Track
 import com.sonora.data.history.*
 import com.sonora.ui.*
@@ -82,15 +83,39 @@ import java.io.File
   }}
   item {Column(verticalArrangement=Arrangement.spacedBy(5.dp)) {Text("Wrapped",style=MaterialTheme.typography.headlineLarge,fontWeight=FontWeight.Bold);Text(range.subtitle,style=MaterialTheme.typography.titleMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)}}
   item {LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {(years.map {ReplayRange(it)}+ReplayRange.Lifetime).forEach {r -> item {FilterChip(range==r,{onRange(r)},label={Text(r.label)},colors=FilterChipDefaults.filterChipColors(selectedContainerColor=MaterialTheme.colorScheme.primary,selectedLabelColor=Color.Black))}}}}
-  item {
-   Text("Your listening experience",style=MaterialTheme.typography.titleLarge)
-   Spacer(Modifier.height(14.dp))
-   LazyRow(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-    listOf("MINUTES" to "${summary.listenedMs/60000}","LOCAL PLAYS" to "${summary.plays}","TOP SONG" to (summary.songs.firstOrNull()?.name ?: "No plays yet"),"TOP ARTIST" to (summary.artists.firstOrNull()?.name ?: "No plays yet"),"TOP ALBUM" to (summary.albums.firstOrNull()?.name ?: "No plays yet")).forEach {(label,value) -> item {
-     GlassSurface(Modifier.width(210.dp).height(140.dp)) {Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.SpaceBetween) {Text(label,style=MaterialTheme.typography.labelSmall);Text(value,style=MaterialTheme.typography.headlineMedium,maxLines=2,overflow=TextOverflow.Ellipsis)}}
-    }}
+   item {
+    Text("Your listening experience",style=MaterialTheme.typography.titleLarge)
+    Spacer(Modifier.height(14.dp))
+    // Big gradient headline cards in the reference Replay style: the wash
+    // comes from the top song's own colours, the holder's name is embossed
+    // along the bottom of every card.
+    LazyRow(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+     val gradients=listOf(
+      listOf(tint,Color(0xFF2E1A33)),listOf(Color(0xFF6E3B5C),Color(0xFF2A1A3E)),
+      listOf(Color(0xFF4A2E5C),Color(0xFF1E1830)),listOf(Color(0xFF5C2E4A),Color(0xFF241430)),
+      listOf(Color(0xFF3E2A52),Color(0xFF171226)))
+     listOf(
+      Triple("MINUTES LISTENED","${summary.listenedMs/60000}","${summary.plays} plays"),
+      Triple("LOCAL PLAYS","${summary.plays}",range.label),
+      Triple("TOP SONG",summary.songs.firstOrNull()?.name ?: "No plays yet",summary.songs.firstOrNull()?.subtitle.orEmpty()),
+      Triple("TOP ARTIST",summary.artists.firstOrNull()?.name ?: "No plays yet",summary.artists.firstOrNull()?.subtitle.orEmpty()),
+      Triple("TOP ALBUM",summary.albums.firstOrNull()?.name ?: "No plays yet",summary.albums.firstOrNull()?.subtitle.orEmpty()),
+     ).forEachIndexed {index,(label,value,foot) -> item {
+      Box(Modifier.width(300.dp).height(190.dp).clip(RoundedCornerShape(24.dp)).background(Brush.linearGradient(gradients[index%gradients.size]))) {
+       Column(Modifier.fillMaxSize().padding(20.dp)) {
+        Text(label,style=MaterialTheme.typography.labelSmall.copy(letterSpacing=2.sp),color=Color.White.copy(alpha=.75f))
+        Spacer(Modifier.weight(1f))
+        Text(value,style=MaterialTheme.typography.headlineLarge.copy(fontWeight=FontWeight.Bold),color=Color.White,maxLines=2,overflow=TextOverflow.Ellipsis)
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Bottom) {
+         Text(profileName.takeIf {it.isNotBlank() && it!="null"}?.uppercase() ?: "LOCAL LISTENER",style=MaterialTheme.typography.labelMedium.copy(letterSpacing=2.sp,fontWeight=FontWeight.Bold),color=Color.White.copy(alpha=.85f),maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f))
+         if(foot.isNotBlank()) Text(foot,style=MaterialTheme.typography.bodySmall,color=Color.White.copy(alpha=.65f),maxLines=1,overflow=TextOverflow.Ellipsis)
+        }
+       }
+      }
+     }}
+    }
    }
-  }
   item {OutlinedButton({onPlay(summary.songs.mapNotNull {it.track})},Modifier.fillMaxWidth(),enabled=summary.songs.isNotEmpty(),shape=RoundedCornerShape(18.dp)) {Text("Play your Wrapped  ›",Modifier.padding(6.dp))}}
   listOf("Top songs" to summary.songs,"Top artists" to summary.artists,"Top albums" to summary.albums,"Top genres" to summary.genres).forEach { (title,ranks) ->
    item {Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {

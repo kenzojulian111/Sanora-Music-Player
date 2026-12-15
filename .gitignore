@@ -1,8 +1,11 @@
 .gradle/
 .kotlin/
 **/build/
+/app/buildVinyl/
 local.properties
 tools/
+/private-notes/
+/releases/
 .idea/
 docs/local-ui-reference/
 /docs/audio-validation/PHASE_*.md

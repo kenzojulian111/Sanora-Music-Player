@@ -16,22 +16,22 @@ internal fun ProviderAccount(pkg: String, name: String, installed: Boolean, sele
         QobuzAccount()
         return
     }
-    val spotify = pkg == SPOTIFY
-    val configured = when (pkg) {
-        SPOTIFY -> BuildConfig.SPOTIFY_CLIENT_ID.isNotBlank() && BuildConfig.SPOTIFY_REDIRECT_HOST.isNotBlank()
-        YOUTUBE -> BuildConfig.GOOGLE_WEB_CLIENT_ID.isNotBlank()
-        else -> false
-    }
-    val capability = when (pkg) {
-        SPOTIFY -> "Spotify plays audio using its active account. Check that it matches your profile."
-        YOUTUBE -> "Google identity only. YouTube Music controls use Android media access separately."
-        else -> "External app only"
-    }
-    Text(capability, style = MaterialTheme.typography.bodySmall)
-    if (!configured) {
-        if (spotify || pkg == YOUTUBE) Text("Account sign-in unavailable in this build", style = MaterialTheme.typography.labelSmall)
+    if (pkg == YOUTUBE) {
+        YtmAccountSettings()
         return
     }
+    val spotify = pkg == SPOTIFY
+    // Everything else (Apple Music) is external-only: the card header above
+    // already says so, and a second paragraph would just repeat it.
+    if (!spotify) return
+    val configured = BuildConfig.SPOTIFY_CLIENT_ID.isNotBlank() && BuildConfig.SPOTIFY_REDIRECT_HOST.isNotBlank()
+    val capability = if (configured) {
+        "Spotify plays audio using its active account. Check that it matches your profile."
+    } else {
+        "App Remote controls need a Spotify client ID in this build."
+    }
+    Text(capability, style = MaterialTheme.typography.bodySmall)
+    if (!configured) return
     val context = LocalContext.current
     val store = remember { ProfileStore(context, pkg) }
     val scope = rememberCoroutineScope()

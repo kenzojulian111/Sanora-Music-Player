@@ -27,8 +27,13 @@ internal fun QobuzAccount() {
     val account = client.account
     val state by account.state.collectAsState()
     if (state == QobuzAuthState.ACTIVE) {
-        Text(listOf(account.name, account.subscription).filter { it.isNotBlank() }.joinToString(" · "))
-        TextButton(onClick = { client.logout() }) { Text("Sign out") }
+        androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text(
+                listOf(account.name, account.subscription).filter { it.isNotBlank() }.joinToString(" · "),
+                Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
+            )
+            TextButton(onClick = { client.logout() }) { Text("Sign out") }
+        }
     } else {
         if (state == QobuzAuthState.EXPIRED) {
             Text("Session expired. Sign in again to stream.")
@@ -37,8 +42,9 @@ internal fun QobuzAccount() {
     }
     var quality by remember(account) { mutableStateOf(account.quality) }
     var expanded by remember { mutableStateOf(false) }
-    androidx.compose.foundation.layout.Box {
-        TextButton(onClick = { expanded = true }) { Text("Maximum FLAC quality · "+quality.label) }
+    androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Text("Maximum FLAC quality", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        TextButton(onClick = { expanded = true }) { Text(quality.label + " ▾") }
         DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
             QobuzQualityTier.entries.forEach { tier ->
                 DropdownMenuItem(text = { Text(tier.label.replace("/", " bit / ") + " kHz") }, onClick = {

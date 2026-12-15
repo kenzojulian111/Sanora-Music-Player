@@ -20,6 +20,8 @@ import com.sonora.player.SonoraSettings
 import com.sonora.ui.*
 import com.sonora.ui.library.albumKey
 import com.sonora.ui.nowplaying.SignalPathSheet
+import com.sonora.ui.theme.SonoraAnimationSpeeds
+import com.sonora.ui.theme.sonoraAnimationSpeedLabel
 import com.sonora.ui.nowplaying.outputName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -86,6 +88,11 @@ fun SettingsScreen(
             item {
                 SettingsGroup("CONNECTED SERVICES", "Sign in and start playback in your music app. Return here to control its Android media session.") {
                     ConnectedServices(settings.playerTheme)
+                }
+            }
+            item {
+                SettingsGroup("MUSIC ADDONS", "Addon servers for FLAC and AAC from more catalogues, played in SONORA's engine.") {
+                    AddonSettings()
                 }
             }
             item {
@@ -160,6 +167,19 @@ fun SettingsScreen(
                     }
                     SettingToggle("Technical format badge", "Show source format, bit depth, sample rate, and channel count", settings.showTechnicalSpecs) {
                         onSettings(settings.copy(showTechnicalSpecs = it))
+                    }
+                    Text("Animation speed", style = MaterialTheme.typography.titleSmall)
+                    Text("Scales every animation in SONORA. The system animator scale is followed automatically.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        SonoraAnimationSpeeds.forEachIndexed { index, speed ->
+                            SegmentedButton(
+                                selected = settings.animationSpeed == speed,
+                                onClick = { onSettings(settings.copy(animationSpeed = speed)) },
+                                shape = SegmentedButtonDefaults.itemShape(index, SonoraAnimationSpeeds.size),
+                            ) {
+                                Text(sonoraAnimationSpeedLabel(speed), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                     }
                 }
             }

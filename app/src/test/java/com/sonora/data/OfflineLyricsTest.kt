@@ -43,6 +43,40 @@ class OfflineLyricsTest {
         assertEquals(LyricsSource.entries.size, LyricsSource.entries.map { it.id }.distinct().size)
     }
 
+    @Test fun lrcRedBestMatchesCoreTitleVersionArtistAndLength() {
+        val hits = org.json.JSONArray("""
+            [{"isrc":"GBAHT2400001","title":"Bohemian Rhapsody (2011 A Cappella Mix)","artist":"Queen","duration":356.5},
+             {"isrc":"GBAHT2400002","title":"Bohemian Rhapsody","artist":"Queen","duration":352.0}]
+        """.trimIndent())
+        val best = lrcRedBest(hits, "Bohemian Rhapsody", "Queen", 352_000)
+        assertEquals("GBAHT2400002", best?.getString("isrc"))
+        // A live cut must not match the studio recording.
+        assertNull(lrcRedBest(hits, "Bohemian Rhapsody (Live)", "Queen", 352_000))
+    }
+
+    @Test fun musixmatchSubtitleAndRichSyncConvertToEnhancedLrc() {
+        val subtitle = mxmSubtitleToLrc("""[{"text":"hello there","time":{"total":12.5}}]""")
+        assertEquals("[00:12.500]hello there", subtitle)
+        val rich = mxmRichSyncToLrc(
+            """[{"ts":1.0,"te":3.0,"text":"hi world","l":[{"c":"hi ","o":0.0},{"c":"world","o":1.0}]}]"""
+        )
+        assertTrue(rich.startsWith("[00:01.000]"))
+        assertTrue("<00:01.000>hi" in rich)
+        assertTrue("world" in rich)
+        val parsed = LrcParser.parse(rich)
+        assertEquals("hi world", parsed.single().text)
+    }
+
+    @Test fun appleTimedPayloadConvertsToEnhancedLrc() {
+        val raw = """{"content":[{"timestamp":1000,"text":[{"text":"hel","timestamp":1000,"endtime":1300,"part":true},{"text":"lo","timestamp":1300,"endtime":1600}]},{"timestamp":5000,"text":[{"text":"next","timestamp":5000,"endtime":5400}]}]}"""
+        val lrc = appleTimedLyrics(raw)
+        assertTrue(lrc != null)
+        val lines = LrcParser.parse(lrc!!)
+        assertEquals(listOf("hello", "next"), lines.map { it.text })
+        assertEquals(1000L, lines.first().timeMs)
+        assertTrue(lines.first().marks.isNotEmpty())
+    }
+
     @Test fun portatoKaraokePreservesWordTimesLineBreaksAndSpaces() {
         val qrc = """<QrcInfos><Lyric_1 LyricContent="[ti:Sample]
             |[1000,1000]hi (1000,500)there(1500,500)

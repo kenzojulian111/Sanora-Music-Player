@@ -32,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import com.sonora.ui.ProfileAvatar
 import com.sonora.ui.Symbol
+import com.sonora.ytm.YtmAccountSession
 import java.time.Year
 
 @Composable
@@ -46,6 +47,11 @@ fun ProfilePopoverSheet(
     onRescan: () -> Unit,
     onSettings: () -> Unit,
     onDismiss: () -> Unit,
+    ytmSessions: List<YtmAccountSession> = emptyList(),
+    ytmActiveAccountId: String? = null,
+    onSelectYtmAccount: (String, String?) -> Unit = { _, _ -> },
+    onAddYtmAccount: () -> Unit = {},
+    onManageYtmAccounts: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var editing by remember { mutableStateOf(false) }
@@ -96,7 +102,7 @@ fun ProfilePopoverSheet(
                             shape = RoundedCornerShape(15.dp),
                             trailingIcon = { TextButton({ editing = false }) { Text("Done") } },
                         ) else Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(name.ifBlank { "Local Listener" }, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(name.takeIf { it.isNotBlank() && it != "null" } ?: "Local Listener", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             SymbolButton(Symbol.Edit, "Edit local profile", { editing = true })
                         }
                         Text("@local-audiophile", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -106,11 +112,75 @@ fun ProfilePopoverSheet(
                 ProfileAction("Wrapped '" + Year.now().value.toString().takeLast(2), "Your year in local listening", Symbol.History, onWrapped)
                 ProfileAction("Rescan Local Folders", if (scanning) scanMessage.ifBlank { "Scanning local music…" } else "Check saved SAF folders for changes", Symbol.Refresh, onRescan, enabled = !scanning)
                 if (scanning) LinearProgressIndicator(Modifier.fillMaxWidth())
-                ProfileAction("YouTube Music", "Open the app to sign in or switch accounts", Symbol.Route, {
-                    com.sonora.ui.library.openMusicTab(context, com.sonora.ui.library.StreamingSite.Youtube)?.let {
-                        android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show()
+                // YouTube Music account switching, in the same popover: pick
+                // the active login/channel, add another, or manage them all
+                // in Settings. Playback itself stays in SONORA's engine.
+                Text("Switch account", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                val activeProfile = ytmSessions.firstOrNull { it.accountId == ytmActiveAccountId }?.activeProfile
+                    ?: ytmSessions.firstOrNull()?.activeProfile
+                Text(
+                    activeProfile?.name?.lowercase()?.replace(Regex("[^a-z0-9]+"), "")?.let { "@$it" } ?: "YouTube Music",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (ytmSessions.isEmpty()) {
+                    Text("Not signed in to YouTube Music.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    ytmSessions.forEach { session ->
+                        val isActiveAccount = session.accountId == ytmActiveAccountId ||
+                            (ytmActiveAccountId == null && session == ytmSessions.first())
+                        session.profiles.forEach { ytmProfile ->
+                            val selected = isActiveAccount && session.activeProfile?.profileId == ytmProfile.profileId
+                            Row(
+                                Modifier.fillMaxWidth().clickable {
+                                    onSelectYtmAccount(session.accountId, ytmProfile.profileId)
+                                    visible = false
+                                }.padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.size(40.dp)) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            ytmProfile.name.take(1).uppercase(),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text(ytmProfile.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        if (ytmProfile.isBrandAccount) "Brand channel" else "Personal",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (selected) Text("✓", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
                     }
-                })
+                }
+                Row(
+                    Modifier.fillMaxWidth().clickable { onAddYtmAccount() }.padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Surface(shape = CircleShape, color = Color.White.copy(alpha = .07f), modifier = Modifier.size(40.dp)) {
+                        Box(contentAlignment = Alignment.Center) { Glyph(Symbol.Plus, Modifier.size(19.dp)) }
+                    }
+                    Text("Add account", style = MaterialTheme.typography.titleSmall)
+                }
+                Row(
+                    Modifier.fillMaxWidth().clickable { onManageYtmAccounts() }.padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Surface(shape = CircleShape, color = Color.White.copy(alpha = .07f), modifier = Modifier.size(40.dp)) {
+                        Box(contentAlignment = Alignment.Center) { Glyph(Symbol.Close, Modifier.size(18.dp)) }
+                    }
+                    Text("Manage accounts", style = MaterialTheme.typography.titleSmall)
+                }
                 ProfileAction("Settings", "Audio, library, and local backup", Symbol.Route, onSettings)
             }
         }

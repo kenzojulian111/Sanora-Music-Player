@@ -37,6 +37,7 @@ data class ClientStreamInfo(
     val requestedPerformanceMode: String? = null,
     val actualPerformanceMode: String? = null,
     val streamState: String? = null,
+    val wiredDirectProfile: Boolean = false,
 )
 
 data class RouteDevice(

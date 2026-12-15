@@ -48,8 +48,21 @@ import com.sonora.core.audio.*
 import com.sonora.data.Track
 import com.sonora.data.history.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.sonora.ytm.YtmAccountSession
+import com.sonora.ytm.YtmAuthStore
+import com.sonora.ytm.YtmStreamResolver
 import com.sonora.player.ReplayState
+import com.sonora.player.AddonSearchUiState
+import com.sonora.player.YtmBrowseUiState
+import com.sonora.player.YtmExploreUiState
+import com.sonora.player.YtmHomeUiState
+import com.sonora.player.YtmLibraryUiState
+import com.sonora.player.YtmSearchUiState
 import com.sonora.player.LibraryState
 import com.sonora.player.SonoraSettings
 import com.sonora.playback.PlaybackState
@@ -106,12 +119,25 @@ fun SonoraAppScaffold(
     appSettings: SonoraSettings, backupStatus: String,
     onAppSettings: (SonoraSettings) -> Unit, onFullRescan: () -> Unit,
     onExportBackup: () -> Unit, onImportBackup: () -> Unit,
+    ytmSearch: StateFlow<YtmSearchUiState> = MutableStateFlow(YtmSearchUiState()),
+    ytmHome: StateFlow<YtmHomeUiState> = MutableStateFlow(YtmHomeUiState()),
+    ytmBrowse: StateFlow<YtmBrowseUiState> = MutableStateFlow(YtmBrowseUiState()),
+    ytmLibrary: StateFlow<YtmLibraryUiState> = MutableStateFlow(YtmLibraryUiState()),
+    ytmExplore: StateFlow<YtmExploreUiState> = MutableStateFlow(YtmExploreUiState()),
+    addonSearch: StateFlow<AddonSearchUiState> = MutableStateFlow(AddonSearchUiState()),
+    onRefreshYtmHome: () -> Unit = {}, onRefreshYtmLibrary: () -> Unit = {}, onRefreshYtmExplore: () -> Unit = {},
+    onLoadYtmBrowse: (String, String?) -> Unit = { _, _ -> },
+    onEnqueueTrack: (Track, Boolean) -> Unit = { _, _ -> },
+    onFillSimilarQueue: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val backdrop = rememberLayerBackdrop()
     val effects = !LocalReducedEffects.current
     val profilePrefs = remember(context) { context.getSharedPreferences("sonora_local_profile", android.content.Context.MODE_PRIVATE) }
-    var profileName by rememberSaveable { mutableStateOf(profilePrefs.getString("displayName", "Local Listener") ?: "Local Listener") }
+    // A literal "null" got saved as the display name by an earlier build; never show it.
+    var profileName by rememberSaveable { mutableStateOf(
+        profilePrefs.getString("displayName", "Local Listener")?.takeIf { it.isNotBlank() && it != "null" } ?: "Local Listener"
+    ) }
     var profileAvatar by rememberSaveable { mutableStateOf(profilePrefs.getString("avatarUri", null)) }
     val pageState = rememberSaveableStateHolder()
     var root by rememberSaveable { mutableIntStateOf(0) }
@@ -127,8 +153,14 @@ fun SonoraAppScaffold(
     var removeFolder by remember { mutableStateOf<String?>(null) }
     // Position ticks belong to the progress indicator and expanded player only.
     val playback by remember(playbackState) { derivedStateOf { playbackState.value.copy(positionMs = 0L) } }
-    val track = remember(library.tracks, playback.currentId) { library.tracks.find { it.id == playback.currentId } }
-    val thumbnail = key(playback.currentId) { rememberCoverBitmap(track, 128) }
+    // Streamed tracks (YouTube Music "ytm:…", Qobuz "qobuz:…") are not in the
+    // local library database, so fall back to the queue entry the player is
+    // actually playing — otherwise their artwork resolves to null everywhere.
+    val track = remember(library.tracks, playback.currentId, playback.queue) {
+        library.tracks.find { it.id == playback.currentId }
+            ?: playback.queue.firstOrNull { it.id == playback.currentId }
+    }
+    val thumbnail = key(playback.currentId) { rememberCoverBitmap(track, 320) }
     val density = LocalDensity.current
     val forward = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
     var dockHeight by remember { mutableIntStateOf(0) }
@@ -137,11 +169,10 @@ fun SonoraAppScaffold(
         val currentId = playback.currentId
         if (!autoplay) autoplayQueuedFor = null
         else if (currentId != null && upcomingCount == 0 && autoplayQueuedFor != currentId) {
-            val queuedIds = playback.queue.mapTo(HashSet()) { it.id }
-            library.tracks.filterNot { it.id in queuedIds }.shuffled().firstOrNull()?.let { nextTrack ->
-                onEnqueue(nextTrack.id, false)
-                autoplayQueuedFor = currentId
-            }
+            // Queue ran dry with Auto on: refill it with similar songs
+            // (same genre/type) instead of one random local track.
+            onFillSimilarQueue()
+            autoplayQueuedFor = currentId
         }
     }
     fun open(page: String, id: String? = null) {
@@ -154,6 +185,40 @@ fun SonoraAppScaffold(
         if (pages.isEmpty()) root = 0 else pages = pages.dropLast(1)
     }
     BackHandler(pages.isNotEmpty() || root != 0) { back() }
+    val ytmSearchState by ytmSearch.collectAsStateWithLifecycle()
+    val ytmHomeState by ytmHome.collectAsStateWithLifecycle()
+    val ytmBrowseState by ytmBrowse.collectAsStateWithLifecycle()
+    val ytmLibraryState by ytmLibrary.collectAsStateWithLifecycle()
+    val ytmExploreState by ytmExplore.collectAsStateWithLifecycle()
+    val addonSearchState by addonSearch.collectAsStateWithLifecycle()
+    // Returning Home re-checks the YouTube Music account (sign-in may have
+    // just happened in Settings) and tops up its feeds within their caches.
+    LaunchedEffect(current.root, current.destination) {
+        if (current.destination == null && current.root == 0) { onRefreshYtmHome(); onRefreshYtmLibrary() }
+        if (current.destination == null && current.root == 1) onRefreshYtmExplore()
+    }
+    val ytmStore = remember(context) { YtmAuthStore(context) }
+    val scaffoldScope = rememberCoroutineScope()
+    var ytmSessions by remember { mutableStateOf<List<YtmAccountSession>>(emptyList()) }
+    var ytmActiveAccountId by remember { mutableStateOf<String?>(null) }
+    suspend fun reloadYtmSessions() {
+        val loaded = withContext(Dispatchers.IO) { ytmStore.sessions() to ytmStore.activeAccountId() }
+        ytmSessions = loaded.first
+        ytmActiveAccountId = loaded.second
+    }
+    LaunchedEffect(profile) { if (profile) reloadYtmSessions() }
+    fun openYtmBrowse(browseId: String, params: String? = null) {
+        onLoadYtmBrowse(browseId, params)
+        open("ytm", browseId)
+    }
+    fun playYtmSong(song: com.sonora.ytm.YtmSong) {
+        val track = song.toTrack()
+        onPlaySelection(listOf(track), track.id)
+    }
+    fun playAddonSong(song: com.sonora.addon.AddonSong) {
+        val track = song.toTrack()
+        onPlaySelection(listOf(track), track.id)
+    }
     val motion = rememberPlayerMotion(now) { now = it }
     LaunchedEffect(playback.currentId != null) {
         if (playback.currentId == null) {
@@ -216,14 +281,24 @@ fun SonoraAppScaffold(
                                     onFavorite = onFavorite,
                                     onCreatePlaylist = { create = true },
                                 )
-                                route.destination != null || route.root in 2..3 -> LibraryBrowseScreen(
-                                    route.destination ?: if (route.root == 2) "albums" else "search", route.selection, library, playback.currentId, query, onQuery, searchResults,
+                                route.destination != null || route.root in 3..4 -> LibraryBrowseScreen(
+                                    route.destination ?: if (route.root == 3) "albums" else "search", route.selection, library, playback.currentId, query, onQuery, searchResults,
                                     { back() }, { page, id -> open(page, id) }, onPlaySelection, onPlayGroup, onRefresh, onAddFolder,
                                     { removeFolder = it }, { create = true }, onPinPlaylist, hasPermission, onPermission, onSettings,
                                     playing = playback.playing && !now, pauseLocal = { if (playback.playing) onToggle() },
-                                    showBack = !(route.destination == null && route.root in 2..3),
+                                    showBack = !(route.destination == null && route.root in 3..4),
+                                    ytmSearchState = ytmSearchState, ytmBrowseState = ytmBrowseState,
+                                    onPlayYtmSong = { playYtmSong(it) },
+                                    addonSearchState = addonSearchState, onPlayAddonSong = { playAddonSong(it) },
                                 )
-                                route.root == 0 -> HomeScreen(library, { openWrapped() }, { profile = true }, { onPlayGroup(it, false) }, onPlay, { open("album", it) }, onEnqueue, { signalInfo = it }, onAddFolder, profileAvatar, playback.currentId, playback.playing && !now, { root = 2 })
+                                route.root == 1 -> ExploreScreen(
+                                    ytmExplore = ytmExploreState,
+                                    onYtmMood = { id, params -> openYtmBrowse(id, params) },
+                                )
+                                route.root == 0 -> HomeScreen(library, { openWrapped() }, { profile = true }, { onPlayGroup(it, false) }, onPlay, { open("album", it) }, onEnqueue, { signalInfo = it }, onAddFolder, profileAvatar, playback.currentId, playback.playing && !now, { root = 3 },
+                                    ytmSections = ytmHomeState.sections, ytmLibrary = ytmLibraryState,
+                                    onPlayYtmSong = { playYtmSong(it) }, onEnqueueYtm = onEnqueueTrack,
+                                    onYtmBrowse = { openYtmBrowse(it) })
                                 else -> LibraryHome(library, { section -> open(listOf("tracks", "albums", "artists", "folders", "cue")[section]) },
                                     { open("liked") }, { open("playlist", it) }, { create = true }, { open("playlists") }, { onPlaySelection(listOf(it), it.id) }, { openWrapped() }, { profile = true }, profileName, profileAvatar)
                             }
@@ -258,7 +333,7 @@ fun SonoraAppScaffold(
     if (now) {
         NowPlayingScreen(playback, track, signal, backend, playback.currentId in library.favorites,
             { playback.currentId?.let(onFavorite) }, { more = true }, motion, onToggle, onSeek, onNext, onPrevious, onRepeat, onShuffle, onBackend, onQueueSelect, library.tracks,
-            onMoveQueue = onMoveQueue, autoPlay = autoplay, onAutoPlay = { autoplay = it },
+            onMoveQueue = onMoveQueue, autoPlay = autoplay, onAutoPlay = { on -> autoplay = on; if (on) onFillSimilarQueue() },
             theme = appSettings.playerTheme, onTheme = { onAppSettings(appSettings.copy(playerTheme = it)) },
             dynamicArtworkTint = appSettings.dynamicArtworkTint,
             showTechnicalSpecs = appSettings.showTechnicalSpecs,
@@ -287,6 +362,18 @@ fun SonoraAppScaffold(
         onRescan = { onRefresh() },
         onSettings = { profile = false; open("settings") },
         onDismiss = { profile = false },
+        ytmSessions = ytmSessions,
+        ytmActiveAccountId = ytmActiveAccountId,
+        onSelectYtmAccount = { accountId, profileId ->
+            scaffoldScope.launch {
+                withContext(Dispatchers.IO) { ytmStore.select(accountId, profileId) }
+                YtmStreamResolver.onSessionChanged()
+                onRefreshYtmHome(); onRefreshYtmLibrary(); onRefreshYtmExplore()
+                reloadYtmSessions()
+            }
+        },
+        onAddYtmAccount = { profile = false; open("settings") },
+        onManageYtmAccounts = { profile = false; open("settings") },
     )
     signalInfo?.let { item ->
         AlertDialog(onDismissRequest = { signalInfo = null }, title = { Text("Source file") },
@@ -375,13 +462,13 @@ internal fun FloatingNavigation(selected: Int, backdrop: LayerBackdrop, onSelect
     }
 
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = GlassTokens.gutter).height(maxOf(58.dp, with(LocalDensity.current) { 12.sp.toDp() + 34.dp }))) {
-        val step = (maxWidth - 10.dp) / 4
+        val step = (maxWidth - 10.dp) / 5
         SideEffect { pill.stepDp = step.value }
         val rest = with(LocalDensity.current) { Size(step.toPx(), GlassTokens.touch.toPx()) }
         val raised = rest * (67f / 48f)
         val placement = Modifier.matchParentSize().padding(5.dp).pillPlacement(
             center = {
-                val index = if (rtl) 3f - pill.position else pill.position
+                val index = if (rtl) 4f - pill.position else pill.position
                 Offset((index + .5f) * rest.width, rest.height / 2)
             },
             size = { pill.liveSize(rest, raised) },
@@ -395,7 +482,7 @@ internal fun FloatingNavigation(selected: Int, backdrop: LayerBackdrop, onSelect
                     var target = 0
                     detectHorizontalDragGestures(
                         onDragStart = {
-                            position = pill.position.coerceIn(0f, 3f)
+                            position = pill.position.coerceIn(0f, 4f)
                             target = position.roundToInt()
                             pill.startDrag()
                         },
@@ -407,8 +494,8 @@ internal fun FloatingNavigation(selected: Int, backdrop: LayerBackdrop, onSelect
                         },
                     ) { change, dx ->
                         change.consume()
-                        position += dx * (if (rtl) -4f else 4f) / size.width
-                        val bounded = position.coerceIn(0f, 3f)
+                        position += dx * (if (rtl) -5f else 5f) / size.width
+                        val bounded = position.coerceIn(0f, 4f)
                         pill.dragTo(bounded)
                         if (target != bounded.roundToInt()) {
                             target = bounded.roundToInt()
@@ -416,7 +503,7 @@ internal fun FloatingNavigation(selected: Int, backdrop: LayerBackdrop, onSelect
                         }
                     }
                 }) {
-                listOf("Home" to Symbol.Home, "Library" to Symbol.Library, "Albums" to Symbol.Album, "Search" to Symbol.Search)
+                listOf("Home" to Symbol.Home, "Explore" to Symbol.Grid, "Library" to Symbol.Library, "Albums" to Symbol.Album, "Search" to Symbol.Search)
                     .forEachIndexed { index, (label, icon) ->
                         val active = selected == index
                         val presses = remember { MutableInteractionSource() }

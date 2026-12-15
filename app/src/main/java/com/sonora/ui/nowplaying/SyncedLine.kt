@@ -13,6 +13,8 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.unit.dp
@@ -21,22 +23,19 @@ import com.sonora.data.LyricLine
 @Composable
 internal fun SyncedLine(
     line: LyricLine, next: Long?, reading: String?, synced: Boolean, active: Boolean,
-    browsing: Boolean, blur: List<RenderEffect?>, position: () -> Long, lag: () -> Float, seek: () -> Unit,
+    highlighted: Boolean, blur: RenderEffect?, position: () -> Long, lag: () -> Float, seek: () -> Unit,
 ) {
-    val focus by animateFloatAsState(if (!synced || active) 1f else 0f, tween(220), label="line focus")
-    val softness by animateFloatAsState(if (blur.size > 1 && synced && !active && !browsing) 1f else 0f, tween(240), label="lyric blur")
-    // Keep one bold layout for both states. Only the layer scales, so the words never rewrap.
-    Column(Modifier.fillMaxWidth().clickable(enabled=synced, onClick=seek).wrapContentWidth(androidx.compose.ui.Alignment.Start).graphicsLayer {
-        translationY = lag()
-        transformOrigin = TransformOrigin(0f, .5f)
-        scaleX = .925f + .075f * focus
-        scaleY = scaleX
-        alpha = .82f + .18f * focus - .4f * softness
-        renderEffect = blur[(softness * blur.lastIndex + .5f).toInt()]
+    val reduced = com.sonora.ui.theme.LocalReducedEffects.current
+    val inactive = synced && !highlighted
+    Column(Modifier.fillMaxWidth().clickable(enabled=synced, onClick=seek)
+        .semantics { if (synced) selected = highlighted }
+        .wrapContentWidth(androidx.compose.ui.Alignment.Start).graphicsLayer {
+        translationY = if (reduced) 0f else lag()
+        renderEffect = if (inactive) blur else null
+        alpha = if (inactive && blur == null) .65f else 1f
     }.padding(vertical=6.dp)) {
         if (line.text.isNotBlank()) {
             val style = MaterialTheme.typography.headlineMedium
-            val glow = if (active && blur.size > 1) Shadow(Color.White.copy(alpha=.42f), blurRadius=14f) else null
             var layout by remember(line) { mutableStateOf<TextLayoutResult?>(null) }
             val sweep = if (active && line.marks.isNotEmpty()) {
                 val target = line.sungOffset(position())
@@ -59,7 +58,7 @@ internal fun SyncedLine(
                     drawRect(dim, Offset(0f, bottom), Size(size.width, (size.height-bottom).coerceAtLeast(0f)), blendMode=BlendMode.DstOut)
                 }
             } else Modifier
-            Text(line.text, sweep, style=style.copy(shadow=glow), color=Color.White, onTextLayout={ layout = it })
+            Text(line.text, sweep, style=style, color=Color.White, onTextLayout={ layout = it })
             Crossfade(reading, animationSpec = tween(160), label = "reading mode") { text ->
                 if (text != null) Text(text, style=MaterialTheme.typography.titleMedium, color=Color.White.copy(alpha=.76f))
             }

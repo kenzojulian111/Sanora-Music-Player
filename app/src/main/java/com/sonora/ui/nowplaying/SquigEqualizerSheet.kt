@@ -167,7 +167,7 @@ fun SquigEqualizerSheet(signal:AudioSignalPathDiagnostics, close:()->Unit) {
                                 TextButton({review=null}) { Text("Discard") }
                             }
                         } else {
-                            if(locked && ready) Text("Turn off Application volume lock in Signal Path to use EQ.")
+                            if(locked && ready) Text("Turn off Pure FLAC in Signal Path to use EQ.")
                             Row(verticalAlignment=Alignment.CenterVertically) {
                                 Text("Profile",Modifier.weight(1f))
                                 for(i in 1..3) FilterChip(choice.slot==i,{
@@ -267,11 +267,11 @@ private fun Plot(input:Measurement?,target:Measurement?,response:EqResponse) {
             }
         }
     }
-    val gold=Color(0xFFF5CE83)
+    val prediction=Color(0xFF2059BF)
     val summary=(input?.let { it.file+" · "+it.coverage+" · "+it.points.first().hz.label()+"–"+it.points.last().hz.label()+" Hz" } ?: "Filter response")+
         " · "+response.stages.size+" active bands · effective preamp "+response.trim.label()+" dB"
     Text(summary,style=MaterialTheme.typography.bodySmall)
-    Box(Modifier.fillMaxWidth().height(165.dp).graphicsLayer { clip=true }.background(Color.Black).semantics { contentDescription=summary }.drawWithCache {
+    Box(Modifier.fillMaxWidth().height(208.dp).graphicsLayer { clip=true }.background(Color(0xFFF9FAFC)).semantics { contentDescription=summary }.drawWithCache {
         val curves=mutableListOf<Pair<Path,Color>>()
         fun line(color:Color,point:(Int)->Double?) {
             val path=Path()
@@ -287,28 +287,28 @@ private fun Plot(input:Measurement?,target:Measurement?,response:EqResponse) {
             curves+=path to color
         }
         if(data!=null) {
-            line(Color(0xFF94CCFF)) { data[it]?.left }
-            line(Color(0xFF92EAC4)) { data[it]?.right }
+            line(Color(0xFFE89E42)) { data[it]?.left }
+            line(Color(0xFF008B7B)) { data[it]?.right }
         }
-        line(Color.LightGray) { if(goal==null) 0.0 else goal[it]?.mean() }
+        line(Color(0xFF727781)) { if(goal==null) 0.0 else goal[it]?.mean() }
         frame
-        line(gold) { i -> if(frequencies[i]*2>=response.rate || data!=null && data[i]==null) null else (data?.get(i)?.mean() ?: 0.0)+displayed[i] }
+        line(prediction) { i -> if(frequencies[i]*2>=response.rate || data!=null && data[i]==null) null else (data?.get(i)?.mean() ?: 0.0)+displayed[i] }
         val missing=frequencies.indices.filter { data!=null && data[it]==null || frequencies[it]*2>=response.rate }
         val stroke=Stroke(1.6.dp.toPx())
         onDrawBehind {
             for(i in 0..3) {
                 val x=size.width*i/3
                 val y=size.height*i/3
-                drawLine(Color.DarkGray,Offset(x,0f),Offset(x,size.height))
-                drawLine(Color.DarkGray,Offset(0f,y),Offset(size.width,y))
+                drawLine(Color(0xFFD2D6DE),Offset(x,0f),Offset(x,size.height))
+                drawLine(Color(0xFFD2D6DE),Offset(0f,y),Offset(size.width,y))
             }
             for(i in missing) {
                 val x=size.width*i/511
-                drawLine(Color.DarkGray,Offset(x,0f),Offset(x,size.height),size.width/511)
+                drawLine(Color(0xFFD2D6DE),Offset(x,0f),Offset(x,size.height),size.width/511)
             }
             curves.forEach { (path,color) -> drawPath(path,color,style=stroke) }
         }
     })
     Text("20 Hz      ·      200 Hz      ·      2 kHz      ·      20 kHz     ±15 dB",style=MaterialTheme.typography.labelSmall)
-    Text("Blue L · Mint R · White target · Gold prediction before trim · Log interpolation · Gray gaps unavailable",style=MaterialTheme.typography.bodySmall)
+    Text("Amber L · Teal R · Gray target · Blue prediction before trim · Log interpolation · Gray gaps unavailable",style=MaterialTheme.typography.bodySmall)
 }

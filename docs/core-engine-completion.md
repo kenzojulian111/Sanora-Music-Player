@@ -1,6 +1,6 @@
 ﻿# Core native engine completion
 
-> Historical test. Raw device logs are kept locally. See the [v1.0 results](qa-and-performance-report.md) for the current build.
+> Historical prototype test. See the [v1.0 results](qa-and-performance-report.md) and [current verification status](README.md).
 
 Status: **implemented and verified for this prototype milestone** on Redmi Note 13 Pro 5G (`2312DRA50G`, Android 16/API36). This supersedes the earlier primitives-only status. No `:app` files or Compose components were changed.
 

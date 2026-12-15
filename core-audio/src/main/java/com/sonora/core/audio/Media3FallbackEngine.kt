@@ -7,9 +7,12 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Looper
 import androidx.media3.common.*
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
@@ -26,7 +29,31 @@ class Media3FallbackEngine(context: Context) : SonoraPlaybackEngine {
                 .setAudioProcessors(arrayOf(processor))
                 .build()
     }
-    private val player = ExoPlayer.Builder(context.applicationContext, renderers).setLooper(Looper.getMainLooper()).build().apply {
+    /**
+     * Headers a minted stream URL must be fetched with (the identity of the
+     * client that minted it). The coordinator sets these before [open]; the
+     * map instance itself is handed to the HTTP data source factory, which
+     * reads it when each media source is created at prepare time.
+     */
+    private val streamRequestProperties = mutableMapOf<String, String>()
+    fun setStreamHeaders(headers: Map<String, String>) {
+        streamRequestProperties.clear()
+        streamRequestProperties.putAll(headers)
+    }
+    /** Explicit container mime for the next [open], for extensionless manifest URLs (DASH/HLS). */
+    private var nextMimeType: String? = null
+    fun setNextMimeType(mimeType: String?) {
+        nextMimeType = mimeType
+    }
+    private val mediaSourceFactory = DefaultMediaSourceFactory(context.applicationContext).setDataSourceFactory(
+        DefaultDataSource.Factory(
+            context.applicationContext,
+            DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setDefaultRequestProperties(streamRequestProperties)
+        )
+    )
+    private val player = ExoPlayer.Builder(context.applicationContext, renderers).setLooper(Looper.getMainLooper()).setMediaSourceFactory(mediaSourceFactory).build().apply {
         setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), false)
         setHandleAudioBecomingNoisy(false)
     }
@@ -111,7 +138,10 @@ class Media3FallbackEngine(context: Context) : SonoraPlaybackEngine {
             signal.value = AudioSignalPathDiagnostics()
             state.value = EngineState.Prepared
             player.addListener(listener)
-            player.setMediaItem(MediaItem.fromUri(uri))
+            player.setMediaItem(
+                if (nextMimeType != null) MediaItem.Builder().setUri(uri).setMimeType(nextMimeType).build()
+                else MediaItem.fromUri(uri)
+            )
             player.prepare()
             withTimeout(15_000) { prepared.await() }
             update()

@@ -1,0 +1,284 @@
+package com.sonora.ui.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.sonora.ui.Symbol
+import com.sonora.ui.SymbolButton
+import com.sonora.ytm.YtmAccountSession
+import com.sonora.ytm.YtmAuthStore
+import com.sonora.ytm.YtmChannel
+import com.sonora.ytm.YtmInnerTubeClient
+import com.sonora.ytm.YtmParser
+import com.sonora.ytm.YtmProfile
+import com.sonora.ytm.YtmStreamResolver
+import com.sonora.ytm.YtmWebSessionMode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * YouTube Music account management in Settings: saved logins and channels
+ * (encrypted on this device), sign-in through the in-app Google page, and
+ * channel switching through YouTube Music's own Accounts list.
+ */
+@Composable
+internal fun YtmAccountSettings() {
+    val context = LocalContext.current
+    val store = remember { YtmAuthStore(context) }
+    val client = remember(store) { YtmInnerTubeClient(store) }
+    val scope = rememberCoroutineScope()
+
+    var sessions by remember { mutableStateOf<List<YtmAccountSession>>(emptyList()) }
+    var activeId by remember { mutableStateOf<String?>(null) }
+    var loginMode by remember { mutableStateOf<YtmWebSessionMode?>(null) }
+    var captureRequest by remember { mutableIntStateOf(0) }
+    var pageReady by remember { mutableStateOf(false) }
+    var loginMessage by remember { mutableStateOf<String?>(null) }
+    var channels by remember { mutableStateOf<List<YtmChannel>>(emptyList()) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    suspend fun refresh() {
+        val loaded = withContext(Dispatchers.IO) { store.sessions() to store.activeAccountId() }
+        sessions = loaded.first
+        activeId = loaded.second
+    }
+
+    LaunchedEffect(Unit) {
+        runCatching { refresh() }
+            .onFailure { if (it !is CancellationException) error = "Saved accounts unavailable. Disconnect and sign in again." }
+    }
+
+    fun loadChannels() {
+        busy = true
+        error = null
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    YtmParser.parseAccountChannels(client.accountsList())
+                }
+            }.onSuccess { channels = it }
+                .onFailure { if (it !is CancellationException) error = "Could not load your channels. Check your connection and retry." }
+            busy = false
+        }
+    }
+
+    Text(
+        "Sign in with your Google account to play YouTube Music in SONORA, search its catalogue, and use its recommendations. " +
+            "Your login is encrypted on this device and never included in a backup.",
+        style = MaterialTheme.typography.bodySmall,
+    )
+    error?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+
+    sessions.forEach { session ->
+        val isActive = session.accountId == activeId
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        (session.activeProfile?.name ?: session.name.ifBlank { "Personal" }) +
+                            if (isActive) " · Active" else "",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton({
+                        scope.launch {
+                            withContext(Dispatchers.IO) { store.removeAccount(session.accountId) }
+                            YtmStreamResolver.onSessionChanged()
+                            refresh()
+                        }
+                    }) { Text("Remove") }
+                }
+                session.profiles.forEach { profile ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(
+                            selected = isActive && session.activeProfile?.profileId == profile.profileId,
+                            onClick = {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { store.select(session.accountId, profile.profileId) }
+                                    YtmStreamResolver.onSessionChanged()
+                                    refresh()
+                                }
+                            },
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(profile.name, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                if (profile.isBrandAccount) "Brand channel" else "Personal account",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+            { pageReady = false; loginMessage = null; loginMode = YtmWebSessionMode.SIGN_IN },
+            Modifier.fillMaxWidth(),
+        ) {
+            Text(if (sessions.isEmpty()) "Sign in to YouTube Music" else "Add account")
+        }
+        if (sessions.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    {
+                        pageReady = false
+                        loginMessage = null
+                        loginMode = YtmWebSessionMode.SWITCH_CHANNEL
+                    },
+                    Modifier.weight(1f),
+                ) { Text("Switch channel", maxLines = 1, softWrap = false) }
+                OutlinedButton(::loadChannels, Modifier.weight(1f)) {
+                    Text("My channels", maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
+    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    channels.forEach { channel ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(channel.name, style = MaterialTheme.typography.bodyMedium)
+                if (channel.subtitle.isNotBlank()) {
+                    Text(channel.subtitle, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            TextButton({
+                val account = sessions.firstOrNull { it.accountId == activeId } ?: return@TextButton
+                val profile = YtmProfile(
+                    profileId = channel.pageId ?: channel.dataSyncId ?: "profile:${channel.name}",
+                    name = channel.name,
+                    pageId = channel.pageId,
+                    dataSyncId = channel.dataSyncId,
+                    authUser = account.activeProfile?.authUser,
+                    isBrandAccount = channel.pageId != null,
+                )
+                scope.launch {
+                    withContext(Dispatchers.IO) { store.upsertChannel(account.accountId, profile) }
+                    YtmStreamResolver.onSessionChanged()
+                    refresh()
+                }
+            }) { Text("Use") }
+        }
+    }
+    if (sessions.isNotEmpty()) {
+        TextButton({
+            scope.launch {
+                withContext(Dispatchers.IO) { store.signOutAll() }
+                YtmStreamResolver.onSessionChanged()
+                channels = emptyList()
+                refresh()
+            }
+        }) { Text("Sign out of all accounts") }
+    }
+
+    loginMode?.let { mode ->
+        var signingIn by remember(mode) { mutableStateOf(false) }
+        Dialog(
+            onDismissRequest = { if (!signingIn) loginMode = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        ) {
+            Column(
+                Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().padding(top = 10.dp),
+            ) {
+                Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SymbolButton(Symbol.Back, "Close sign-in", { if (!signingIn) loginMode = null })
+                    Text(
+                        if (mode == YtmWebSessionMode.SIGN_IN) "Sign in to YouTube Music" else "Switch channel",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                    )
+                    Button(
+                        onClick = { captureRequest++ },
+                        enabled = pageReady && !signingIn,
+                    ) { Text("Use this account") }
+                }
+                if (signingIn) LinearProgressIndicator(Modifier.fillMaxWidth())
+                loginMessage?.let {
+                    Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Color.White)
+                }
+                YtmLoginScreen(
+                    mode = mode,
+                    initialCookie = sessions.firstOrNull { it.accountId == activeId }?.cookie,
+                    captureRequest = captureRequest,
+                    onPageReady = { pageReady = it },
+                    onCaptureUnavailable = {
+                        loginMessage =
+                            "Not signed in yet. Finish signing in (or pick your channel), then tap Use this account."
+                    },
+                    onCaptured = { captured ->
+                        signingIn = true
+                        loginMessage = null
+                        scope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) {
+                                    store.upsert(
+                                        captured,
+                                        if (captured.pageId != null) "Channel" else "Personal",
+                                    )
+                                }
+                                // Name the profile from the account itself, now that
+                                // the new cookie is the active one.
+                                val account = withContext(Dispatchers.IO) {
+                                    runCatching { YtmParser.parseAccount(client.accountMenu()) }.getOrNull()
+                                }
+                                val active = withContext(Dispatchers.IO) { store.activeProfileWithSession() }
+                                if (account != null && active != null && active.second != null) {
+                                    withContext(Dispatchers.IO) {
+                                        store.updateProfile(
+                                            active.first.accountId,
+                                            active.second!!.copy(name = account.name),
+                                        )
+                                    }
+                                }
+                            }.onSuccess {
+                                YtmStreamResolver.onSessionChanged()
+                                loginMode = null
+                                refresh()
+                            }.onFailure {
+                                if (it !is CancellationException) {
+                                    loginMessage = "Could not save this sign-in. Try again."
+                                }
+                            }
+                            signingIn = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                )
+            }
+        }
+    }
+}

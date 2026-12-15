@@ -96,7 +96,7 @@ internal val Track.isHiRes get() = isHiResFlac(mimeType, bitDepth, sampleRate)
     }
 }
 
-enum class Symbol { Edit,Download,Share,Home,Wave,Heart,Star,Pin,Album,Chevron,More,Queue,Lyrics,Globe,Route,Library,Search,History,Person,SpeakerLow,SpeakerHigh, Play,Pause,Previous,Next,Close,Plus,Down,Back,Refresh,Info,Shuffle,Repeat,Folder,Sun,Sort }
+enum class Symbol { Edit,Download,Share,Home,Wave,Heart,Star,Pin,Album,Chevron,More,Queue,Lyrics,Globe,Route,Library,Search,History,Person,SpeakerLow,SpeakerHigh, Play,Pause,Previous,Next,Close,Plus,Down,Back,Refresh,Info,Shuffle,Repeat,Folder,Sun,Sort,Grid }
 @Composable fun Glyph(symbol: Symbol,modifier: Modifier=Modifier) {
  val color=LocalContentColor.current
  val morph = if(symbol == Symbol.Play || symbol == Symbol.Pause)
@@ -112,6 +112,7 @@ enum class Symbol { Edit,Download,Share,Home,Wave,Heart,Star,Pin,Album,Chevron,M
    Symbol.Star -> {drawPath(Path().apply {repeat(10) {i -> val a=-Math.PI/2+i*Math.PI/5;val r=if(i%2==0) .41f else .19f;val x=w*(.5f+r*kotlin.math.cos(a).toFloat());val y=h*(.5f+r*kotlin.math.sin(a).toFloat());if(i==0) moveTo(x,y) else lineTo(x,y)};close()},color)}
    Symbol.Pin -> {line(.32f,.2f,.68f,.2f);line(.38f,.2f,.38f,.52f);line(.62f,.2f,.62f,.52f);line(.26f,.6f,.74f,.6f);line(.38f,.52f,.26f,.6f);line(.62f,.52f,.74f,.6f);line(.5f,.6f,.5f,.88f)}
    Symbol.Album -> {drawRect(color,Offset(w*.17f,h*.17f),androidx.compose.ui.geometry.Size(w*.66f,h*.66f),style=Stroke(stroke));drawCircle(color,w*.19f,style=Stroke(stroke));drawCircle(color,w*.035f)}
+   Symbol.Grid -> {val s=w*.28f;val g=w*.12f;val o=w*.18f;listOf(Offset(o,o),Offset(o+s+g,o),Offset(o,o+s+g),Offset(o+s+g,o+s+g)).forEach{drawRect(color,it,androidx.compose.ui.geometry.Size(s,s))}}
    Symbol.Chevron -> {line(.35f,.2f,.65f,.5f);line(.65f,.5f,.35f,.8f)}
    Symbol.Heart -> {drawPath(Path().apply {moveTo(w*.5f,h*.82f);cubicTo(w*-.1f,h*.4f,w*.22f,h*.02f,w*.5f,h*.3f);cubicTo(w*.78f,h*.02f,w*1.1f,h*.4f,w*.5f,h*.82f);close()},color,style=Stroke(stroke))}
    Symbol.More -> {for(x in listOf(.25f,.5f,.75f)) drawCircle(color,stroke,Offset(w*x,h*.5f))}

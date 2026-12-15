@@ -44,12 +44,15 @@ class WaterfallTrackResolverTest {
         assertEquals(listOf("code", "Sunshine Cafe"), calls)
     }
 
-    @Test fun onlyAtvAndStrictUnknownDuration() = runBlocking {
+    @Test fun audioAndVideoWithStrictUnknownDuration() = runBlocking {
+        // OMV is a playable source now (lagu + video), so the music-video
+        // candidate wins the tie against the equally matching ATV one; the
+        // unknown-duration ATV still needs near-perfect title+artist.
         val resolver = WaterfallTrackResolver(ytm = { listOf(
-            YtmCandidate(song, "OMV"),
+            YtmCandidate(song.copy(id = "omv", title = "Sunshin"), "OMV"),
             YtmCandidate(song.copy(title = "Sunshin", durationMs = 0), "ATV"),
             YtmCandidate(song.copy(id = "ok", title = "Sunshin"), "MUSIC_VIDEO_TYPE_ATV")) })
-        assertEquals("ok", resolver.resolve(row, emptyList()).resolvedTargetId)
+        assertEquals("omv", resolver.resolve(row, emptyList()).resolvedTargetId)
     }
 
     @Test fun cacheExpiresAtBoundaryAndRestartsLocally() = runBlocking {

@@ -8,6 +8,7 @@ import kotlin.math.abs
 /** Inject authenticated providers only. Qobuz prefilters exact ISRC results. */
 class WaterfallTrackResolver(
     private val qobuz: (suspend (String, Boolean) -> List<Track>)? = null,
+    private val addon: (suspend (String) -> List<YtmCandidate>)? = null,
     private val ytm: (suspend (String) -> List<YtmCandidate>)? = null,
     private val now: () -> Long = System::currentTimeMillis
 ) {
@@ -17,7 +18,7 @@ class WaterfallTrackResolver(
         val time = now()
         val ttl = when (row.resolvedOrigin) {
             "LOCAL_FLAC" -> 7 * DAY
-            "QOBUZ_FLAC", "YTM_OPUS" -> DAY
+            "QOBUZ_FLAC", "YTM_OPUS", "ADDON" -> DAY
             else -> 0L
         }
         fun matches(t: Track) = (t.mimeType?.contains("flac", true) == true || t.uri.endsWith(".flac", true)) &&
@@ -57,9 +58,17 @@ class WaterfallTrackResolver(
         search("qobuz_title", qobuz != null) {
             best(row, qobuz?.invoke(query, false).orEmpty(), false)
         }?.let { return result("QOBUZ_FLAC", it) }
-        search("ytm_atv", ytm != null) {
+        search("addon", addon != null) {
+            val candidates = addon?.invoke(query).orEmpty()
+            best(row, candidates.map { it.track }, true)
+        }?.let { return result("ADDON", it) }
+        search("ytm", ytm != null) {
+            // Both catalogue songs (ATV) and music videos (OMV) are playable
+            // sources; the strict unknown-duration rule in best() still guards
+            // against a video whose length does not match the row.
             val songs = ytm?.invoke(query).orEmpty().filter {
-                it.videoType == "ATV" || it.videoType == "MUSIC_VIDEO_TYPE_ATV"
+                it.videoType == "ATV" || it.videoType == "MUSIC_VIDEO_TYPE_ATV" ||
+                    it.videoType == "OMV" || it.videoType == "MUSIC_VIDEO_TYPE_OMV"
             }
             best(row, songs.map { it.track }, true)
         }?.let { return result("YTM_OPUS", it) }

@@ -96,9 +96,20 @@ class StreamNegotiatorTest {
         assertFalse(StreamNegotiator.plans(source, p.copy(deviceClass = HardwareDeviceClass.WIRED_ANALOG), OutputBackend.Auto, 34).any { it.perfect })
     }
 
+    @Test fun pureFlacRejectsLossyFallbackEvenWhenOnlyLowerRatesAreAdvertised() {
+        val p = profile.copy(supportedSampleRates = listOf(48000), nativeMixerRateHz = 48000,
+            bitPerfectModes = listOf(MixerMode(48000, 21, 12)))
+        for ((bits, formats) in mapOf(16 to listOf(2, 21, 22), 24 to listOf(21, 22), 32 to listOf(22))) {
+            val plans = StreamNegotiator.plans(source.copy(bitsPerSample = bits), p, OutputBackend.Auto, 34)
+            assertEquals(formats, plans.map { it.encoding }.distinct())
+            assertTrue(plans.all { it.rate == source.sampleRate })
+        }
+        assertTrue(StreamNegotiator.plans(source, p, OutputBackend.Auto, 30).isEmpty())
+    }
+
     @Test fun exactSourceFirstThenHighestLowerRateEvenAcrossClockFamilies() {
         val p = profile.copy(supportedSampleRates = listOf(48000, -1, 88200, 0, 96000, 96000, 192000), nativeMixerRateHz = 44100)
-        val plans = StreamNegotiator.plans(SourceStreamInfo(176400, 24, 2), p, OutputBackend.Auto, 36)
+        val plans = StreamNegotiator.plans(SourceStreamInfo(176400, 24, 2), p, OutputBackend.Auto, 36, lock = false)
         assertEquals(listOf(176400, 96000, 88200, 48000, 44100), plans.map { it.rate }.distinct())
         assertEquals(listOf(21, 22, 4, 2), plans.takeWhile { it.rate == 176400 }.map { it.encoding }.distinct())
         assertEquals(plans.distinct(), plans)
@@ -115,9 +126,22 @@ class StreamNegotiatorTest {
         val plans = StreamNegotiator.plans(low, primary, OutputBackend.AAudio, 36)
         assertTrue(plans.all { it.rate == 44100 && it.backend == OutputBackend.AAudio })
         assertEquals(2, plans.first().encoding)
-        val fallback = StreamNegotiator.plans(source, p.copy(nativeMixerRateHz = 48000), OutputBackend.AAudio, 36)
+        val fallback = StreamNegotiator.plans(source, p.copy(nativeMixerRateHz = 48000), OutputBackend.AAudio, 36, lock = false)
         assertEquals(listOf(96000, 48000), fallback.map { it.rate }.distinct())
         assertTrue(fallback.all { it.backend == OutputBackend.AAudio })
+    }
+
+    @Test fun wiredAutoPrioritizesOnlyLosslessDirectProfilesForTheActiveMediaRoute() {
+        val p = profile.copy(deviceClass = HardwareDeviceClass.WIRED_ANALOG, mediaPolicyMatch = true,
+            directModes = listOf(MixerMode(96000, 22, 12), MixerMode(96000, 21, 4), MixerMode(48000, 21, 12)))
+        fun auto(device: HardwareProfile, api: Int = 34) = StreamNegotiator.plans(source, device, OutputBackend.Auto, api)
+        val plans = auto(p)
+        assertEquals(StreamPlan(2, OutputBackend.DirectPcm, 96000, 22), plans.first())
+        assertEquals(plans.distinct(), plans)
+        assertEquals(OutputBackend.AAudio, plans[1].backend)
+        assertEquals(OutputBackend.AAudio, auto(p.copy(mediaPolicyMatch = false)).first().backend)
+        assertEquals(OutputBackend.AAudio, auto(p, 32).first().backend)
+        assertTrue(StreamNegotiator.plans(source, p, OutputBackend.AAudio, 34).all { it.backend == OutputBackend.AAudio })
     }
 
     @Test fun internalAndWiredAutoPreferOboeWithoutLosingPrecision() {
@@ -127,7 +151,7 @@ class StreamNegotiatorTest {
                 val plans = StreamNegotiator.plans(source.copy(bitsPerSample = bits), p, OutputBackend.Auto, 36)
                 assertEquals(StreamPlan(2, OutputBackend.AAudio, 96000, first), plans.first())
             }
-            val legacy = StreamNegotiator.plans(source, p, OutputBackend.DirectPcm, 30)
+            val legacy = StreamNegotiator.plans(source, p, OutputBackend.DirectPcm, 30, lock = false)
             assertEquals(listOf(4, 2), legacy.map { it.encoding }.distinct())
             assertTrue(legacy.all { it.backend == OutputBackend.DirectPcm })
         }
@@ -137,7 +161,7 @@ class StreamNegotiatorTest {
         val p = profile.copy(supportedSampleRates = listOf(48000),
             directModes = listOf(MixerMode(88200, 21, 12), MixerMode(64000, 21, 4), MixerMode(80000, 6, 12)),
             mixerModes = listOf(MixerMode(32000, 22, 12)))
-        fun rates(api: Int) = StreamNegotiator.plans(source, p, OutputBackend.Auto, api).map { it.rate }.distinct()
+        fun rates(api: Int) = StreamNegotiator.plans(source, p, OutputBackend.Auto, api, lock = false).map { it.rate }.distinct()
         assertEquals(listOf(96000, 48000), rates(32))
         assertEquals(listOf(96000, 88200, 48000), rates(33))
         assertEquals(listOf(96000, 88200, 48000, 32000), rates(34))

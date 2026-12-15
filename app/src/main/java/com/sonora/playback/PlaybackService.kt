@@ -150,7 +150,13 @@ class PlaybackService: MediaSessionService() {
     val id=mediaItem?.mediaId ?: return
     artworkJob=scope.launch {
      val bytes=try { withContext(Dispatchers.IO) {
-      val t=dao.trackById(id)?.track() ?: return@withContext null
+      val t=dao.trackById(id)?.track() ?: mediaItem.localConfiguration?.let { cfg ->
+       // Streamed tracks are not in the local database; their MediaItem
+       // metadata carries the same fields (including the artwork URI).
+       val meta=mediaItem.mediaMetadata
+       com.sonora.data.Track(id, cfg.uri.toString(), meta.title?.toString().orEmpty(), meta.artist?.toString().orEmpty(),
+         meta.albumTitle?.toString().orEmpty(), 0, cfg.mimeType, meta.artworkUri?.toString())
+      } ?: return@withContext null
       val key="${t.uri}:${t.modified}:${t.pictureOffset}:${t.pictureLength}:${t.artworkUri}"
       notificationArt.get(key)?.let { return@withContext it }
       val image=ArtworkLoader.load(contentResolver,applicationContext,t,key,512) ?: return@withContext null

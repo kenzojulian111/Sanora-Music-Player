@@ -22,17 +22,27 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import android.database.ContentObserver
+import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
 import com.sonora.player.PlayerViewModel
 import com.sonora.ui.SonoraAppScaffold
+import com.sonora.ui.theme.SonoraAppMotion
 import com.sonora.ui.theme.SonoraTheme
 
 class MainActivity : ComponentActivity() {
+    private var systemScaleObserver: ContentObserver? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(statusBarStyle=SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),navigationBarStyle=SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         volumeControlStream=android.media.AudioManager.STREAM_MUSIC
         if (savedInstanceState == null) diagnosticIntent(intent)
-        setContent {
+        // The listener's animation-speed choice (and the system animator
+        // scale) reach every Compose animation via the window recomposer.
+        systemScaleObserver = SonoraAppMotion.followSystemScale(this)
+        val motionRecomposer = window.decorView.createLifecycleAwareWindowRecomposer(
+            SonoraAppMotion.durationScale, lifecycle,
+        )
+        setContent(parent = motionRecomposer) {
             val model: PlayerViewModel = viewModel()
             val context = LocalContext.current
             val owner = LocalLifecycleOwner.current
@@ -59,6 +69,7 @@ class MainActivity : ComponentActivity() {
             val signal by model.diagnostics.collectAsStateWithLifecycle(com.sonora.core.audio.AudioSignalPathDiagnostics())
             val backend by model.backend.collectAsStateWithLifecycle()
             val appSettings by model.settings.collectAsStateWithLifecycle()
+            SideEffect { SonoraAppMotion.speed = appSettings.animationSpeed }
             val backupStatus by model.backupStatus.collectAsStateWithLifecycle()
             val query by model.searchQuery.collectAsStateWithLifecycle()
             val searchResults by model.searchResults.collectAsStateWithLifecycle()
@@ -76,11 +87,18 @@ class MainActivity : ComponentActivity() {
                     onQueueSelect=model::selectQueue,onMoveQueue=model::moveQueueItem,onRepeat=model::repeat,onShuffle=model::shuffle,onBackend=model::selectBackend,
                     query=query,onQuery=model::search,searchResults=searchResults,
                     appSettings=appSettings,backupStatus=backupStatus,onAppSettings=model::updateSettings,onFullRescan=model::fullRescan,
-                    onExportBackup={backupExportPicker.launch("sonora-local-backup.json")},onImportBackup={backupImportPicker.launch(arrayOf("application/json","text/json","*/*"))})
+                    onExportBackup={backupExportPicker.launch("sonora-local-backup.json")},onImportBackup={backupImportPicker.launch(arrayOf("application/json","text/json","*/*"))},
+                    ytmSearch=model.ytmSearch,ytmHome=model.ytmHome,ytmBrowse=model.ytmBrowse,ytmLibrary=model.ytmLibrary,ytmExplore=model.ytmExplore,addonSearch=model.addonSearch,
+                    onRefreshYtmHome={model.refreshYtmHome()},onRefreshYtmLibrary={model.refreshYtmLibrary()},onRefreshYtmExplore={model.refreshYtmExplore()},onLoadYtmBrowse=model::loadYtmBrowse,onEnqueueTrack=model::enqueueTrack,onFillSimilarQueue=model::fillQueueWithSimilar)
             }
         }
     }
     override fun onNewIntent(intent: Intent) {super.onNewIntent(intent);setIntent(intent);diagnosticIntent(intent)}
+    override fun onDestroy() {
+        systemScaleObserver?.let { contentResolver.unregisterContentObserver(it) }
+        systemScaleObserver = null
+        super.onDestroy()
+    }
     private fun diagnosticIntent(intent: Intent) {
         if(!BuildConfig.DEBUG || !intent.hasExtra("labCommand")) return
         startService(Intent(this,com.sonora.playback.PlaybackService::class.java).setAction("SONORA_LAB").putExtras(intent.extras!!))

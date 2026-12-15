@@ -6,6 +6,9 @@ import android.net.Uri
 import android.util.Log
 import com.sonora.core.audio.*
 import com.sonora.data.openQobuzDescriptor
+import com.sonora.ytm.YtmStreamResolver
+import com.sonora.addon.AddonStreamResolver
+import java.io.IOException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
@@ -166,18 +169,51 @@ class EngineCoordinator(
             pendingNext = null
             forceFallback = forceMedia3
             currentCoroutineContext().ensureActive()
-            val native = uri.scheme == "qobuz" || (!forceMedia3 && (flacProbe?.invoke(uri) ?: isFlac(uri, trackMime)))
+            // YouTube Music tracks arrive as ytm://watch/<videoId>: mint the
+            // real stream URL (and the headers it must be fetched with) here,
+            // once per open — so a seek/reopen always re-resolves instead of
+            // replaying a URL past its expiry. They always play through Media3.
+            var playbackUri = uri
+            var streamHeaders: Map<String, String> = emptyMap()
+            var streamMime: String? = null
+            val isYtm = uri.scheme == "ytm"
+            val isAddon = uri.scheme == "addon"
+            if (isYtm) {
+                val videoId = uri.pathSegments.singleOrNull()?.takeIf { it.isNotBlank() }
+                    ?: throw IOException("Invalid YouTube Music track")
+                val extracted = YtmStreamResolver.extract(context, videoId)
+                    ?: throw IOException("YouTube Music stream unavailable")
+                playbackUri = Uri.parse(extracted.url)
+                streamHeaders = extracted.headers
+            } else if (isAddon) {
+                // Addon tracks (FLAC/AAC/MP4 from a user-configured addon
+                // server) mint their stream URL per open, like YouTube Music.
+                val configId = uri.authority?.takeIf { it.isNotBlank() }
+                    ?: throw IOException("Invalid addon track")
+                val trackId = uri.pathSegments.singleOrNull()?.let { Uri.decode(it) }?.takeIf { it.isNotBlank() }
+                    ?: throw IOException("Invalid addon track")
+                val extracted = AddonStreamResolver.extract(context, configId, trackId)
+                    ?: throw IOException("Addon stream unavailable")
+                playbackUri = Uri.parse(extracted.url)
+                streamHeaders = extracted.headers
+                streamMime = extracted.mimeType
+            }
+            val native = !isYtm && !isAddon && (uri.scheme == "qobuz" || (!forceMedia3 && (flacProbe?.invoke(uri) ?: isFlac(uri, trackMime))))
             // Construction is synchronous on the service looper; ownership is recorded before open suspends.
             PlaybackRuntime.outputOwner.lock(this)
             PlaybackRuntime.diagnostics.value = AudioSignalPathDiagnostics()
             val selected = createEngine(native)
+            if (selected is Media3FallbackEngine) {
+                selected.setStreamHeaders(streamHeaders)
+                selected.setNextMimeType(streamMime)
+            }
             engine = selected
             engineType.value = if (native) ActiveEngineType.NATIVE_FLAC else ActiveEngineType.MEDIA3_FALLBACK
             if(selected is NativeFlacPlaybackEngine) withContext(Dispatchers.IO) {
                 val audio=context.getSystemService(android.media.AudioManager::class.java)
                 PlaybackRuntime.backend.value=DeviceAudioProfileStore(context).load(com.sonora.audio.HardwareAudioProfiler.inspect(audio)).backend
             }
-            val result = selected.open(uri, preferredNativeBackend.value)
+            val result = selected.open(playbackUri, preferredNativeBackend.value)
             currentCoroutineContext().ensureActive()
             if (result.isSuccess && restore != null) {
                 val head = restore.head
@@ -246,6 +282,10 @@ class EngineCoordinator(
 
     suspend fun setNextTrack(uri: Uri?, trackMime: String? = null): Result<SourceStreamInfo> = mutex.withLock {
         val selected = engine ?: return@withLock Result.failure(IllegalStateException("No open track"))
+        // A ytm:// or addon:// uri cannot be pre-opened: its stream URL is
+        // minted per open in prepareLocked. Failing here makes the session
+        // player fall back to opening the next track on demand at the boundary.
+        if (uri?.scheme == "ytm" || uri?.scheme == "addon") return@withLock Result.failure(IllegalArgumentException("Streamed tracks open on demand"))
         // A different engine always requires a full sequential handoff through openLocked.
         if (uri != null) {
             val native = try {

@@ -1,9 +1,10 @@
-plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose"); id("org.jetbrains.kotlin.kapt") }
+plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose"); id("com.google.devtools.ksp") }
 android {
  sourceSets.getByName("androidTest").assets.srcDir("$projectDir/schemas")
  namespace = "com.sonora"
  buildToolsVersion = "35.0.0"
- compileSdk = 36
+ // InnerTubeX's AAR requires compiling against 37; targetSdk (runtime behaviour) stays 36.
+ compileSdk = 37
  defaultConfig {
   testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   applicationId = "com.sonora"
@@ -18,9 +19,11 @@ android {
   manifestPlaceholders["redirectSchemeName"] = "https"
   minSdk = 26
   targetSdk = 36
-  versionCode = 4
-  versionName = "1.2.1"
+  versionCode = 5
+  versionName = "1.2.2"
   ndk {
+   // Two release variants: ARM64-only (default) and Universal (all ABIs).
+   // build-release.ps1 builds both; -PsonoraUniversal=true selects Universal.
    abiFilters += "arm64-v8a"
    if (providers.gradleProperty("sonoraUniversal").orNull == "true") {
     abiFilters += listOf("armeabi-v7a", "x86", "x86_64")
@@ -38,6 +41,14 @@ dependencies {
  debugImplementation("androidx.room:room-migration:2.8.4")
  testImplementation("org.json:json:20240303")
  implementation("com.squareup.okhttp3:okhttp:5.3.2")
+ // YouTube Music: InnerTubeX extraction (same pin as the BitChord reference) + Ktor/serialization at its versions.
+ implementation("io.ktor:ktor-client-core:3.5.2")
+ implementation("io.ktor:ktor-client-okhttp:3.5.2")
+ implementation("io.ktor:ktor-client-content-negotiation:3.5.2")
+ implementation("io.ktor:ktor-serialization-kotlinx-json:3.5.2")
+ implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
+ implementation("com.github.MetrolistGroup.innertubex:innertubex-android:v0.7.0")
+ implementation("io.github.dokar3:quickjs-kt-android:1.0.14")
  implementation("androidx.security:security-crypto:1.1.0")
  implementation("com.spotify.android:app-remote:0.8.0@aar")
  implementation("com.spotify.android:auth:2.1.0")
@@ -55,7 +66,7 @@ dependencies {
  implementation("androidx.room:room-runtime:2.8.4")
  implementation("androidx.room:room-ktx:2.8.4")
  implementation("androidx.work:work-runtime-ktx:2.12.0")
- kapt("androidx.room:room-compiler:2.8.4")
+ ksp("androidx.room:room-compiler:2.8.4")
  implementation(platform("androidx.compose:compose-bom:2025.11.01"))
  implementation("androidx.activity:activity-compose:1.12.0")
  implementation("androidx.compose.material3:material3")
@@ -67,7 +78,8 @@ dependencies {
  testImplementation("junit:junit:4.13.2")
  testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
  testImplementation("org.mockito:mockito-core:5.18.0")
+ testImplementation("com.squareup.okhttp3:mockwebserver:5.3.2")
 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
-kapt { arguments { arg("room.schemaLocation", "$projectDir/schemas") } }
+ksp { arg("room.schemaLocation", "$projectDir/schemas") }

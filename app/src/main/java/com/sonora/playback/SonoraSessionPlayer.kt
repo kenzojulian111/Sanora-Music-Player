@@ -49,7 +49,7 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
   scope.launch {coordinator.transitions.collect {event -> controls.withLock {
    val next=queuedIndex
    if(next!=null && items.getOrNull(next)?.localConfiguration?.uri==event.uri) {
-    android.util.Log.i("SonoraSessionPlayer", "session-item-transition index=$next uri=${event.uri} seamless=${event.seamless}")
+    android.util.Log.i("SonoraSessionPlayer", "session-item-transition index=$next seamless=${event.seamless}")
     index=next;queuedIndex=null;nextAttempted=false;invalidateState()
    }
   }}}
@@ -70,7 +70,7 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
    }
    if(ready && !nextAttempted && !opening) controls.withLock { preopenNext() }
    val now=android.os.SystemClock.elapsedRealtime()
-   val id=items.getOrNull(index)?.mediaId
+   val id=items.getOrNull(index)?.mediaId?.takeUnless { it.startsWith("fixture:") }
    val currentPosition=coordinator.progress.value.positionMs
    if(id!=historyId) {
     if(historyId!=null && historyAccumulated>0) recordListening(historyId!!,0,historyAccumulated)
@@ -94,6 +94,9 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
   val next=items.getOrNull(candidate) ?: return
   if ((next.mediaMetadata.extras?.getLong("startMs",0) ?: 0)!=0L || (items[index].mediaMetadata.extras?.getLong("endMs",-1) ?: -1)>=0) return
   val config=next.localConfiguration ?: return
+  // YouTube Music streams are minted per open in the coordinator; there is
+  // no URL to pre-open. The next track opens on demand at the boundary.
+  if(config.uri.scheme=="ytm" || config.uri.scheme=="addon" || items[index].localConfiguration?.uri?.scheme=="ytm" || items[index].localConfiguration?.uri?.scheme=="addon") return
   val result=coordinator.setNextTrack(config.uri,config.mimeType)
   if(result.isSuccess) queuedIndex=candidate
   android.util.Log.i("SonoraSessionPlayer", "queue-next index=$candidate success=${result.isSuccess} reason=${result.exceptionOrNull()?.message}")

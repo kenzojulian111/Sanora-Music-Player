@@ -1,9 +1,12 @@
 # SONORA — Hybrid Streaming & Pure Source-Rate Bypass Specification (v2, Engineering-Hardened)
 
+> Design proposal. See [connected services](STREAMING_INTEGRATIONS.md) for implemented search behavior. The phase reports named below are proposed deliverables for this plan. Its numbering is independent of the [1.2 engineering phases](UPDATE_1.2_ROADMAP.md).
+
 **Project:** SONORA  
 **Application ID:** `com.sonora`  
 **Target Device:** Redmi Note 13 Pro 5G (`2312DRA50G`) — Android 16 / API 36  
-**Min SDK:** 34 (Android 14 — required for `AudioMixerAttributes` bit-perfect negotiation)  
+The [app minimum](../app/build.gradle.kts) is API 26. The proposed `AudioMixerAttributes` negotiation requires API 34 or later.
+
 **Primary Modules:** `:core-audio`, `:app`  
 **Stack:** Kotlin 2.x, Jetpack Compose (BOM 2025.x), Room 2.6+, OkHttp 5.x, Media3/ExoPlayer 1.5+, Native C++20 (`libFLAC 1.5.0`, `Oboe 1.11.2`, `libsamplerate` **excluded by policy**)  
 **Scope:** Pure Source-Rate Bypass, Dual-Engine Routing, Qobuz FLAC Streaming, YouTube Music WebView Cookie Streaming, Stateless Spotify Playlist Import, Unified Source Catalog (`LOCAL`, `QOBUZ`, `YTM`).
@@ -358,7 +361,7 @@ During import, if the user enables **"Resolve ISRCs (MusicBrainz)"**, the import
 **Migration policy (hard):**
 - Explicit `Migration(oldVersion, newVersion)` for every version bump. `fallbackToDestructiveMigration()` is **forbidden**.
 - Migration tests: use `MigrationTestHelper` with a **copy of the Phase 0 DB** (`~481` tracks / `~189` albums) checked into `app/src/androidTest/assets/phase0-db/`. Every migration must be tested against that fixture and asserted to preserve all rows.
-- Before running migration on device, the app performs an automatic `adb`-accessible backup? No — that's the user's job. Instead, the app **exports a schema JSON** (`schemas/com.sonora.data.SonoraDb/<version>.json`) checked into VCS; CI verifies schema diffs.
+- Follow the [backup procedure](baseline/storage.md) before device migration. Room exports schema definitions under `app/schemas/com.sonora.data.LibraryDatabase/`. Review the [v8 schema](../app/schemas/com.sonora.data.LibraryDatabase/8.json) alongside migration changes. Schema exports contain no library rows.
 
 **Entities:**
 
@@ -682,4 +685,4 @@ adb shell dumpsys media_session
 
 ---
 
-**Next step:** Confirm whether to proceed with Phase 0 in a fresh thread. The first action in Phase 0 is the audit (`docs/phase-0-audit.md`) — no code changes until the audit is reviewed.
+For current implementation evidence, start with the [documentation index](README.md).

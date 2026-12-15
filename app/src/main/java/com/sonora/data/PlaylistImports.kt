@@ -1,7 +1,12 @@
 package com.sonora.data
 
 import android.content.Context
+import android.net.Uri
+import com.sonora.addon.AddonStreamResolver
 import com.sonora.qobuz.*
+import com.sonora.ytm.YtmAuthStore
+import com.sonora.ytm.YtmInnerTubeClient
+import com.sonora.ytm.YtmParser
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 
@@ -10,9 +15,22 @@ internal class PlaylistImports(context: Context) {
     private val db = LibraryDatabase.get(app)
     private val dao = db.imports()
     private suspend fun library() = db.library().observeTracks().first().map { it.track() }
+    private val ytmStore = YtmAuthStore(app)
+    private val ytmClient = YtmInnerTubeClient(ytmStore)
     private val resolver = WaterfallTrackResolver(qobuz = { query, exact ->
         val client = QobuzApiClient.get(app)
         if (client.account.state.value == QobuzAuthState.ACTIVE) client.search(query, exact) else emptyList()
+    }, addon = { query ->
+        AddonStreamResolver.searchAll(app, query).map {
+            WaterfallTrackResolver.YtmCandidate(it.toTrack(), it.formatHint)
+        }
+    }, ytm = { query ->
+        // Signed-out is recorded as UNAUTH by the resolver's trace, exactly
+        // like a Qobuz account that is not active.
+        if (!ytmStore.isSignedIn) throw SecurityException("YouTube Music is not signed in")
+        YtmParser.songsDeep(ytmClient.search(query)).map {
+            WaterfallTrackResolver.YtmCandidate(it.toTrack(), it.videoType)
+        }
     })
 
     suspend fun importPlaylist(url: String, enrich: Boolean, progress: (String) -> Unit): String {
@@ -42,6 +60,17 @@ internal class PlaylistImports(context: Context) {
             "QOBUZ_FLAC" -> target.removePrefix("qobuz:").toLongOrNull()?.let { id ->
                 Track("qobuz:$id", "qobuz://track/$id", row.title, row.artist, row.album.orEmpty(),
                     row.durationMs, "audio/flac", row.artworkUrl)
+            }
+            "YTM_OPUS" -> target.removePrefix("ytm:").takeIf { it.isNotBlank() }?.let { videoId ->
+                Track("ytm:$videoId", "ytm://watch/$videoId", row.title, row.artist, row.album.orEmpty(),
+                    row.durationMs, null, row.artworkUrl)
+            }
+            "ADDON" -> target.removePrefix("addon:").let { rest ->
+                val configId = rest.substringBefore(":")
+                val trackId = rest.substringAfter(":", "")
+                if (configId.isBlank() || trackId.isBlank()) null
+                else Track(target, "addon://$configId/${Uri.encode(trackId)}", row.title, row.artist,
+                    row.album.orEmpty(), row.durationMs, null, row.artworkUrl)
             }
             else -> null
         }

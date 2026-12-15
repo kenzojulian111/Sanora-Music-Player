@@ -4,6 +4,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.asAndroidBitmap
 import com.sonora.player.ReplayState
 import kotlinx.coroutines.flow.MutableStateFlow
 import com.sonora.player.LibraryState
@@ -32,6 +33,22 @@ class PlaybackUiTest {
                 false,{},{},rememberPlayerMotion(true) { if (!it) close() },{},seek,{},{},{},{},{},{},emptyList())
         } }
     }
+    @Test fun youtubeMusicLiveCompanion() {
+        Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("liveMusic") == "true")
+        ui.setContent { SonoraTheme { androidx.compose.foundation.layout.Column {
+            com.sonora.ui.settings.ConnectedServices(com.sonora.player.PlayerTheme.Poster)
+        } } }
+        val row = ui.onNodeWithText("YouTube Music").fetchSemanticsNode().boundsInRoot.center.y
+        ui.onNode(hasText("Connect") and SemanticsMatcher("same row") { row in it.boundsInRoot.top..it.boundsInRoot.bottom }).performClick()
+        ui.onNodeWithText("Connected · YouTube Music").assertExists()
+        ui.onNodeWithContentDescription("Play YouTube Music").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        ui.waitUntil(12000) { ui.onAllNodesWithContentDescription("Pause YouTube Music").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("Pause YouTube Music").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        ui.waitUntil(5000) { ui.onAllNodesWithContentDescription("Play YouTube Music").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("Disconnect").performClick()
+        ui.onNodeWithText("Connected · YouTube Music").assertDoesNotExist()
+    }
+
     @Test fun companionHandoffAndAccessAreExplicit() {
         ui.setContent { SonoraTheme { androidx.compose.foundation.layout.Column {
             com.sonora.ui.settings.ConnectedServices(com.sonora.player.PlayerTheme.Default)
@@ -64,18 +81,37 @@ class PlaybackUiTest {
 
     @OptIn(ExperimentalTestApi::class)
     @Test fun themePreviewAndWidePlayer() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val cover = android.graphics.Bitmap.createBitmap(512,512,android.graphics.Bitmap.Config.ARGB_8888)
+        context.getDrawable(R.drawable.sonora_mark)!!.apply { setBounds(0,0,512,512); draw(android.graphics.Canvas(cover)) }
+        fun snapshot(name: String) {
+            if (InstrumentationRegistry.getArguments().getString("screenshots") != "true") return
+            val bitmap = ui.onRoot().captureToImage().asAndroidBitmap()
+            context.cacheDir.resolve("$name.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) }
+        }
         val theme = mutableStateOf(com.sonora.player.PlayerTheme.Default)
         val wide = mutableStateOf(false)
         ui.setContent { SonoraTheme {
             val size = if (wide.value) androidx.compose.ui.unit.DpSize(760.dp, 360.dp) else androidx.compose.ui.unit.DpSize(360.dp, 760.dp)
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(size)) {
-                NowPlayingScreen(PlaybackState(currentId=song.id, title=song.title, durationMs=60000), song,
-                    AudioSignalPathDiagnostics(), OutputBackend.Auto, false, {}, {}, rememberPlayerMotion(true) {},
-                    {}, {}, {}, {}, {}, {}, {}, {}, emptyList(), theme=theme.value, onTheme={theme.value=it})
+                NowPlayingScreen(PlaybackState(currentId=song.id, title="Piano in the Dark", artist="Nina", album="Local Music", positionMs=80000,durationMs=242000), song,
+                    AudioSignalPathDiagnostics(source=SourceStreamInfo(96000,24,2,23232000,"audio/flac")), OutputBackend.Auto, false, {}, {}, rememberPlayerMotion(true) {},
+                    {}, {}, {}, {}, {}, {}, {}, {}, emptyList(), thumbnail=cover, theme=theme.value, onTheme={theme.value=it})
             }
         } }
         val style = ui.onNodeWithContentDescription("Now Playing style")
         val art = ui.onNodeWithContentDescription("Now Playing artwork")
+        fun checkDisc() {
+            ui.onNodeWithText("Hi-Res").assertIsDisplayed()
+            val disc = ui.onNodeWithTag("vinyl-disc", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val panel = art.fetchSemanticsNode().boundsInRoot
+            val hub = ui.onNodeWithTag("vinyl-spindle", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.center
+            val expected = if (wide.value) .245f else .17f
+            Assert.assertEquals(expected, (hub.x - panel.left) / panel.width, .02f)
+            Assert.assertTrue(disc.height > panel.height * .76f && disc.bottom <= panel.bottom)
+            Assert.assertTrue(disc.right < panel.right && disc.right > panel.left + panel.width * .64f)
+            Assert.assertEquals(panel.left, disc.left, 1f)
+        }
         fun openPicker() {
             style.performClick()
             ui.waitUntilExactlyOneExists(hasText("Now Playing layout"), 5000)
@@ -89,12 +125,42 @@ class PlaybackUiTest {
             ui.onNodeWithText(choice.name).performClick()
             ui.onNodeWithText("Apply").performClick()
             art.assertIsDisplayed().assert(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, choice.name))
+            if (choice == com.sonora.player.PlayerTheme.Vinyl) {
+                checkDisc()
+                val buttons = listOf("Previous track", "Start playback", "Next track").map {
+                    ui.onNodeWithContentDescription(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                }
+                Assert.assertTrue(buttons.last().bottom <= ui.onNodeWithContentDescription("Playback position").fetchSemanticsNode().boundsInRoot.top)
+                Assert.assertTrue(buttons.zipWithNext().all { (a, b) -> a.center.x == b.center.x && a.bottom <= b.top })
+            }
+            snapshot(choice.name)
             ui.runOnIdle { wide.value = true }
+            if (choice == com.sonora.player.PlayerTheme.Vinyl) checkDisc()
             val close = ui.onNodeWithContentDescription("Close Now Playing").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
             val picker = style.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-            Assert.assertTrue(close.top >= 0 && close.right <= picker.left && picker.right <= art.fetchSemanticsNode().boundsInRoot.right)
-            val seek = ui.onNodeWithContentDescription("Playback position").performScrollTo().assertIsDisplayed()
-            Assert.assertTrue(art.fetchSemanticsNode().boundsInRoot.right <= seek.fetchSemanticsNode().boundsInRoot.left)
+            if (choice == com.sonora.player.PlayerTheme.Vinyl) {
+                ui.onNodeWithContentDescription("Up Next queue").assertIsDisplayed()
+                snapshot("Wide")
+            }
+            Assert.assertTrue(close.top >= 0 && close.right <= picker.left)
+            if (choice == com.sonora.player.PlayerTheme.Vinyl) {
+                Assert.assertTrue(close.left >= art.fetchSemanticsNode().boundsInRoot.right)
+                Assert.assertTrue(picker.bottom <= ui.onNodeWithText("Piano in the Dark").fetchSemanticsNode().boundsInRoot.top)
+            } else Assert.assertTrue(picker.right <= art.fetchSemanticsNode().boundsInRoot.right)
+            val seek = ui.onNodeWithContentDescription("Playback position")
+            val artwork = art.fetchSemanticsNode().boundsInRoot
+            if (choice == com.sonora.player.PlayerTheme.Poster) {
+                val bar = seek.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                Assert.assertTrue(bar.center in artwork && bar.center.y > artwork.center.y)
+                val buttons = listOf("Previous track", "Start playback", "Next track").map {
+                    ui.onNodeWithContentDescription(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                }
+                Assert.assertTrue(buttons.first().left > artwork.right)
+                Assert.assertTrue(buttons.zipWithNext().all { (a, b) -> a.center.x == b.center.x && a.bottom <= b.top })
+            } else {
+                Assert.assertTrue(artwork.right <= seek.performScrollTo().assertIsDisplayed().fetchSemanticsNode().boundsInRoot.left)
+            }
+            if (choice != com.sonora.player.PlayerTheme.Vinyl) snapshot("Wide${choice.name}")
             ui.onNodeWithContentDescription("Up Next queue").performScrollTo().assertIsDisplayed()
             ui.runOnIdle { wide.value = false }
         }
@@ -263,6 +329,19 @@ class PlaybackUiTest {
         slider.performTouchInput { moveTo(center.copy(x = width * 1.05f), 90); up() }
         ui.runOnIdle { Assert.assertEquals(listOf(60000L), seeks) }
     }
+    @Test fun vinylFollowsArtwork() {
+        fun art(color: Int) = android.graphics.Bitmap.createBitmap(64,64,android.graphics.Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
+        val cover = mutableStateOf(art(android.graphics.Color.RED))
+        ui.setContent { SonoraTheme {
+            NowPlayingScreen(PlaybackState(currentId=song.id, title="Colour test", durationMs=242000), song,
+                AudioSignalPathDiagnostics(), OutputBackend.Auto, false, {}, {}, rememberPlayerMotion(true) {},
+                {}, {}, {}, {}, {}, {}, {}, {}, emptyList(), thumbnail=cover.value, theme=com.sonora.player.PlayerTheme.Vinyl)
+        } }
+        fun background() = ui.onRoot().captureToImage().asAndroidBitmap().let { it.getPixel(it.width*3/4, it.height*3/4) }
+        ui.waitUntil(5000) { val c=background(); android.graphics.Color.red(c)>android.graphics.Color.blue(c)+15 }
+        ui.runOnIdle { cover.value=art(android.graphics.Color.BLUE) }
+        ui.waitUntil(5000) { val c=background(); android.graphics.Color.blue(c)>android.graphics.Color.red(c)+15 }
+    }
     @Test fun artworkContrastAndNeutralFallback() {
         val cover = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
         cover.eraseColor(android.graphics.Color.WHITE)
@@ -334,10 +413,10 @@ class PlaybackUiTest {
         ui.waitUntil(10000) { ui.onAllNodesWithText("Verse 2").fetchSemanticsNodes().isNotEmpty() }
         ui.mainClock.autoAdvance = false
         try {
-            ui.mainClock.advanceTimeBy(4000)
+            ui.mainClock.advanceTimeBy(2000)
             ui.onNodeWithContentDescription("Media volume").assertIsDisplayed()
             ui.onRoot().performTouchInput { click(center.copy(y = height * .1f)) }
-            ui.mainClock.advanceTimeBy(4800)
+            ui.mainClock.advanceTimeBy(2800)
             ui.onNodeWithContentDescription("Lyrics provider").assertIsDisplayed()
             ui.mainClock.advanceTimeBy(1100)
             ui.onNodeWithContentDescription("Media volume").assertDoesNotExist()
@@ -373,7 +452,16 @@ class PlaybackUiTest {
         } }
         ui.onNodeWithContentDescription("Synchronized lyrics").performScrollTo().performClick()
         ui.waitUntil(10000) { ui.onAllNodesWithText("Line 1").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithText("Line 1").performClick()
+        ui.onNodeWithText("Line 1").assertIsNotSelected()
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.onNodeWithText("Line 1").performClick()
+            ui.mainClock.advanceTimeBy(64)
+            ui.onNodeWithText("Line 1").assertIsSelected()
+            // The fake seek callback never advances playback.
+            ui.mainClock.advanceTimeBy(800)
+            ui.onNodeWithText("Line 1").assertIsNotSelected()
+        } finally { ui.mainClock.autoAdvance = true }
         ui.runOnIdle { Assert.assertEquals(listOf(2000L),seeks) }
         val toggle = ui.onNodeWithContentDescription("Japanese reading mode")
         fun mode() = toggle.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription]
@@ -437,9 +525,12 @@ class PlaybackUiTest {
     @Test fun signalStages() {
         player()
         ui.onNodeWithText("Hi-Res Lossless").performScrollTo().performClick()
+        ui.onNodeWithText("Audio Pipeline").assertIsDisplayed()
         for (stage in listOf("TRACK INFO", "DECODER", "DSP / RESAMPLER", "OUTPUT / TRANSPORT")) {
             ui.onNodeWithText(stage).performScrollTo().assertIsDisplayed()
         }
+        ui.onNodeWithText("Done").assertIsDisplayed().performClick()
+        ui.onNodeWithText("Audio Pipeline").assertDoesNotExist()
     }
     @Test fun providerSheet() {
         player()

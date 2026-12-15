@@ -76,8 +76,9 @@ class PlaybackConnection(context: Context) {
         keys = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).entryKey(it) }
         queue = (0 until p.mediaItemCount).map { index ->
             val item = p.getMediaItemAt(index)
-            Track(item.mediaId, "", item.mediaMetadata.title?.toString() ?: "Untitled",
-                item.mediaMetadata.artist?.toString() ?: "", item.mediaMetadata.albumTitle?.toString() ?: "", 0, null, null)
+            Track(item.mediaId, item.localConfiguration?.uri?.toString().orEmpty(), item.mediaMetadata.title?.toString() ?: "Untitled",
+                item.mediaMetadata.artist?.toString() ?: "", item.mediaMetadata.albumTitle?.toString() ?: "", 0,
+                item.localConfiguration?.mimeType, item.mediaMetadata.artworkUri?.toString())
         }
     }
     private fun publish() {
@@ -109,6 +110,13 @@ class PlaybackConnection(context: Context) {
         val p=controller ?: return
         if(p.mediaItemCount==0) {play(listOf(track),track.id);return}
         p.addMediaItem(if(next) (p.currentMediaItemIndex+1).coerceAtMost(p.mediaItemCount) else p.mediaItemCount,mediaItem(track))
+    }
+    /** Appends a whole batch at the end of the queue (similar-track autoplay fill). */
+    fun enqueueAll(tracks: List<Track>) {
+        val p=controller ?: return
+        if(tracks.isEmpty()) return
+        if(p.mediaItemCount==0) {play(tracks,tracks.first().id);return}
+        p.addMediaItems(tracks.map(::mediaItem))
     }
     fun toggle() { controller?.let { if (it.playWhenReady) it.pause() else { if (it.playbackState == Player.STATE_IDLE) it.prepare(); it.play() } } }
     fun seek(position: Long) { controller?.let { it.seekTo(QueueRules.seekPosition(position, it.duration)) } }

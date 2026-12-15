@@ -11,41 +11,121 @@ import com.sonora.core.audio.FlacMetadataReader
 import com.sonora.data.Track
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 /** Limits concurrent compressed buffers as well as decoded pixels. Eviction must not recycle UI-owned images. */
 internal object ArtworkLoader {
     private const val MAX_DISK_BYTES = 256L * 1024 * 1024
     private val permits = Semaphore(2)
+    private val http: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** Reads a stream fully, refusing anything past the same 16 MiB artwork cap. */
+    private fun readCapped(input: InputStream): ByteArray {
+        val out = ByteArrayOutputStream()
+        val chunk = ByteArray(8192)
+        while (true) {
+            val count = input.read(chunk)
+            if (count < 0) break
+            require(out.size().toLong() + count <= 16 * 1024 * 1024) { "Oversized artwork" }
+            out.write(chunk, 0, count)
+        }
+        return out.toByteArray()
+    }
     private val cache = object : LruCache<String, Bitmap>(32 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
 
     fun cached(key: String, size: Int): Bitmap? = cache.get("$key:$size")
 
+    /**
+     * The same artwork at a size worth displaying. YouTube Music serves
+     * search thumbnails at 60–120px; Google-hosted image URLs carry that size
+     * in the path (`=w60-h60`, `=s60`) and i.ytimg serves named renditions, so
+     * both can simply be asked for more. Anything unrecognized is left alone.
+     */
+    internal fun upscaledArtworkUrl(url: String, size: Int): String {
+        val target = size.coerceIn(60, 1280)
+        val ytimg = Regex("""^(.*i\.ytimg\.com/vi/[^/]+/)[^/?]+\.jpg([?#].*)?$""")
+        ytimg.matchEntire(url)?.let { match ->
+            val rendition = when {
+                target >= 720 -> "maxresdefault"
+                target >= 480 -> "sddefault"
+                target >= 320 -> "hqdefault"
+                target >= 180 -> "mqdefault"
+                else -> return url
+            }
+            return match.groupValues[1] + rendition + ".jpg" + match.groupValues[2]
+        }
+        val wh = Regex("""=w(\d+)(?:-h(\d+))?""")
+        wh.find(url)?.let { match ->
+            val currentW = match.groupValues[1].toIntOrNull() ?: return url
+            val currentH = match.groupValues[2].toIntOrNull() ?: currentW
+            val factor = target.toFloat() / maxOf(currentW, currentH)
+            if (factor <= 1f) return url
+            val newW = (currentW * factor).toInt().coerceAtLeast(1)
+            val newH = (currentH * factor).toInt().coerceAtLeast(1)
+            return url.replaceRange(match.range, "=w$newW-h$newH")
+        }
+        val s = Regex("""=s(\d+)""")
+        s.find(url)?.let { match ->
+            val current = match.groupValues[1].toIntOrNull() ?: return url
+            if (target <= current) return url
+            return url.replaceRange(match.range, "=s$target")
+        }
+        return url
+    }
+
+    private fun fetchHttp(url: String): ByteArray? = try {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36")
+            .build()
+        http.newCall(request).execute().use { response ->
+            if (response.isSuccessful) response.body?.byteStream()?.use { readCapped(it) } else null
+        }
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
     suspend fun load(resolver: ContentResolver, context: Context, track: Track, key: String, size: Int = 600): Bitmap? {
         val memoryKey = "$key:$size"
         cached(key, size)?.let { return it }
         return permits.withPermit {
             cache.get(memoryKey) ?: try {
-                val diskFile = cacheFile(context, key)
+                // v2: remote covers are now fetched upscaled, so the small
+                // thumbnails cached by earlier builds must not be reused.
+                val diskFile = cacheFile(context, "v2:$key")
                 val cachedBytes = diskFile.takeIf { it.isFile && it.length() <= 16L * 1024 * 1024 }?.let { runCatching { it.readBytes() }.getOrNull() }
                 val bytes = cachedBytes ?: when {
                     track.pictureOffset != null -> resolver.openInputStream(track.uri.toUri())?.use {
                         FlacMetadataReader.artwork(it, track.pictureOffset, track.pictureLength)
                     }
-                    track.artworkUri != null -> resolver.openInputStream(track.artworkUri.toUri())?.use { input ->
-                        val out = ByteArrayOutputStream()
-                        val chunk = ByteArray(8192)
-                        while (true) {
-                            val count = input.read(chunk)
-                            if (count < 0) break
-                            require(out.size().toLong() + count <= 16 * 1024 * 1024) { "Oversized artwork" }
-                            out.write(chunk, 0, count)
+                    track.artworkUri != null -> {
+                        val rawUri = track.artworkUri!!
+                        if (rawUri.startsWith("http://") || rawUri.startsWith("https://")) {
+                            // Remote covers (YouTube Music, Qobuz): ContentResolver
+                            // cannot open http(s) URIs, so download them here.
+                            // The disk cache above keyed by track identity makes
+                            // each cover a one-time fetch. Ask for a display-sized
+                            // rendition first, fall back to the URL as served.
+                            val upscaled = upscaledArtworkUrl(rawUri, size)
+                            (if (upscaled != rawUri) fetchHttp(upscaled) else null) ?: fetchHttp(rawUri)
+                        } else {
+                            resolver.openInputStream(rawUri.toUri())?.use { readCapped(it) }
                         }
-                        out.toByteArray()
                     }
                     else -> null
                 } ?: return@withPermit null

@@ -31,12 +31,12 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Color.Transparent, contentColor = Color.White, dragHandle = null,
         scrimColor = Color.Black.copy(alpha = .45f), tonalElevation = 0.dp) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(.82f).padding(horizontal = 14.dp, vertical = 8.dp)
-            .liquidGlass(RoundedCornerShape(28.dp), Color(0xEB16161A)).padding(horizontal = 18.dp, vertical = 12.dp),
+        Column(Modifier.fillMaxWidth().fillMaxHeight(.86f).padding(horizontal = 22.dp, vertical = 8.dp)
+            .liquidGlass(RoundedCornerShape(28.dp), Color(0xEF242427)).padding(horizontal = 18.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.width(36.dp).height(4.dp).background(Color.White.copy(.35f), CircleShape))
             Text("Audio Pipeline", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleLarge)
-            Text("Live signal path for current audio", Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Live signal path, decoder to output", Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             val stream = signal.clientStream
             Row(Modifier.fillMaxWidth().background(Color.White.copy(.065f), RoundedCornerShape(20.dp)).padding(14.dp),
@@ -104,9 +104,12 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
                     store.save(value.copy(backend=backend))
                     com.sonora.playback.PlaybackRuntime.coordinator?.routeChanged()
                 }
-                if (s.locked) Text("Digital gain locked at 100% · ReplayGain bypassed", style = MaterialTheme.typography.bodySmall)
-                Row { Text("Application volume lock",Modifier.weight(1f)); Switch(s.locked,{save(s.copy(locked=it))}) }
-                Text("Use device volume for listening level. The lock keeps app gain at unity.", style = MaterialTheme.typography.bodySmall)
+                Row { Text("Pure FLAC",Modifier.weight(1f)); Switch(s.locked,{save(s.copy(locked=it))}) }
+                Text(if (s.locked) "Original rate and precision only. EQ, ReplayGain and dither are off. Use device volume. Android may still resample."
+                    else "Follows the source rate first. Allows downsampling and reduced precision if needed.", style = MaterialTheme.typography.bodySmall)
+                if (s.locked && signal.negotiation?.phase == RoutePhase.FAILED) {
+                    Text("Could not open Pure FLAC output. Try another device or turn off Pure FLAC for compatibility.")
+                }
                 Row {
                     Text("TPDF dither on bit-depth reduction", Modifier.weight(1f))
                     Switch(s.dither && !s.locked, {save(s.copy(dither=it))}, enabled = !s.locked)
@@ -140,10 +143,10 @@ private fun SignalStage(number: String, label: String, title: String, detail: St
                 scaleY = (2f * reveal.value - 1f).coerceAtLeast(0f)
             }.background(MaterialTheme.colorScheme.primary.copy(alpha=.4f)))
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(label.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(title, style = MaterialTheme.typography.titleMedium)
-            if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"), color = androidx.compose.ui.graphics.Color(0xFFBDBAC4), textAlign = TextAlign.Start)
+            if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"), color = androidx.compose.ui.graphics.Color(0xFFE1E1E6), textAlign = TextAlign.Start)
         }
     }
 }

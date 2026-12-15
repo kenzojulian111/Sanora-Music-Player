@@ -24,6 +24,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sonora.data.Track
 import com.sonora.player.LibraryState
+import com.sonora.player.YtmLibraryUiState
+import com.sonora.ytm.YtmHomeSection
+import com.sonora.ytm.YtmParser
+import com.sonora.ytm.YtmShelfItem
+import com.sonora.ytm.YtmSong
 import com.sonora.ui.*
 import com.sonora.ui.library.*
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
@@ -37,6 +42,11 @@ fun HomeScreen(
     onPlay: (List<Track>) -> Unit, onTrack: (String) -> Unit, onAlbum: (String) -> Unit,
     onEnqueue: (String, Boolean) -> Unit, onInfo: (Track) -> Unit, onAddFolder: () -> Unit,
     profileAvatar: String?, currentId: String?, playing: Boolean, onAlbums: () -> Unit,
+    ytmSections: List<YtmHomeSection> = emptyList(),
+    ytmLibrary: YtmLibraryUiState = YtmLibraryUiState(),
+    onPlayYtmSong: (YtmSong) -> Unit = {},
+    onEnqueueYtm: (Track, Boolean) -> Unit = { _, _ -> },
+    onYtmBrowse: (String) -> Unit = {},
 ) {
     val recent = remember(library.history, library.tracks) { recentTracks(library) }
     val mostPlayed = remember(library.history, library.tracks) { mostPlayedTracks(library) }
@@ -52,10 +62,19 @@ fun HomeScreen(
                 Image(androidx.compose.ui.res.painterResource(com.sonora.R.drawable.sonora_logo), null, Modifier.size(34.dp))
                 Text("SONORA", Modifier.padding(start = 7.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.weight(1f))
-                Surface(onClick = onWrapped, shape = CircleShape, color = Color(0xFF282318), border = BorderStroke(1.dp, Color(0xFF6B5833))) {
+                Surface(
+                    onClick = onWrapped,
+                    shape = CircleShape,
+                    color = Color.Transparent,
+                    contentColor = Color.White,
+                    modifier = Modifier.background(
+                        Brush.horizontalGradient(listOf(Color(0xFFE5488F), Color(0xFFB03A8F))),
+                        CircleShape,
+                    ),
+                ) {
                     Row(Modifier.padding(horizontal = 12.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("WRAPPED '${Year.now().value.toString().takeLast(2)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                        Glyph(Symbol.Chevron, Modifier.padding(start = 4.dp).size(12.dp))
+                        Text("REPLAY'${Year.now().value.toString().takeLast(2)}", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = Color.White)
+                        Glyph(Symbol.Play, Modifier.padding(start = 4.dp).size(12.dp))
                     }
                 }
                 Spacer(Modifier.width(8.dp))
@@ -79,30 +98,157 @@ fun HomeScreen(
         item {
             ImportedPlaylists { onPlay(listOf(it)) }
         }
+        // YouTube Music home feed (signed-in only; sections simply do not
+        // render with no data, so a signed-out or offline Home is unchanged).
+        // Layout follows the shelf's own shape, like the real thing: wide
+        // 16:9 cards for videos, a vertical list for songs, square covers
+        // for albums/playlists. Playable items play in SONORA's engine;
+        // browsable cards open through the shared YTM browse page.
+        ytmSections.forEachIndexed { sectionIndex, section ->
+            item(key = "ytm-section:" + section.title) {
+                Column(Modifier.padding(horizontal = 24.dp)) {
+                    Text(section.title, style = MaterialTheme.typography.titleLarge)
+                    if (section.strapline.isNotBlank()) {
+                        Text(section.strapline, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+                val playable = section.items.filter { it.videoId != null }
+                val wide = playable.isNotEmpty() && section.items.any { it.isVideo }
+                // The first signed-in shelf leads the feed as the reference
+                // app's Top Picks do: big portrait cards, cover full-bleed
+                // with the words over a bottom gradient.
+                val topPicks = sectionIndex == 0
+                when {
+                    topPicks -> LazyRow(
+                        contentPadding = PaddingValues(horizontal = 24.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        items(section.items, key = { "picks:" + (it.videoId ?: it.browseId ?: it.title) + it.title }) { shelfItem ->
+                            YtmBigCard(shelfItem, section.strapline) {
+                                when {
+                                    shelfItem.videoId != null -> onPlayYtmSong(shelfItem.toYtmSong())
+                                    shelfItem.browseId != null -> onYtmBrowse(shelfItem.browseId)
+                                }
+                            }
+                        }
+                    }
+                    wide -> LazyRow(
+                        contentPadding = PaddingValues(horizontal = 24.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        items(playable, key = { it.videoId + it.title }) { shelfItem ->
+                            YtmWideCard(shelfItem) { onPlayYtmSong(shelfItem.toYtmSong()) }
+                        }
+                    }
+                    playable.isNotEmpty() -> Column(Modifier.padding(horizontal = 24.dp)) {
+                        section.items.take(6).forEach { shelfItem ->
+                            YtmListRow(
+                                item = shelfItem,
+                                onTap = {
+                                    when {
+                                        shelfItem.videoId != null -> onPlayYtmSong(shelfItem.toYtmSong())
+                                        shelfItem.browseId != null -> onYtmBrowse(shelfItem.browseId)
+                                    }
+                                },
+                                onEnqueue = { next -> onEnqueueYtm(shelfItem.toYtmSong().toTrack(), next) },
+                            )
+                        }
+                    }
+                    else -> LazyRow(
+                        contentPadding = PaddingValues(horizontal = 24.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        items(section.items, key = { (it.browseId ?: it.title) + it.title }) { shelfItem ->
+                            YtmSquareCard(shelfItem) { shelfItem.browseId?.let(onYtmBrowse) }
+                        }
+                    }
+                }
+            }
+        }
+        if (ytmLibrary.liked.isNotEmpty() || ytmLibrary.playlists.isNotEmpty()) {
+            item(key = "ytm-library") {
+                SectionTitle("Your YouTube Music")
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    if (ytmLibrary.liked.isNotEmpty()) item(key = "ytm-liked") {
+                        // 2x2 mosaic of the liked songs' own covers, like the
+                        // reference home's "From your library" cards.
+                        val likedTracks = ytmLibrary.liked.take(4).map { it.toTrack() }
+                        Column(Modifier.width(156.dp).clickable { onYtmBrowse("FEmusic_liked_songs") }, verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp))) {
+                                if (likedTracks.size < 4) {
+                                    CoverArt(likedTracks.firstOrNull(), Modifier.fillMaxSize(), cornerRadius = 0.dp, pixels = 600)
+                                } else Column(Modifier.fillMaxSize()) {
+                                    repeat(2) { row ->
+                                        Row(Modifier.weight(1f)) {
+                                            repeat(2) { col ->
+                                                CoverArt(likedTracks[row * 2 + col], Modifier.weight(1f).fillMaxHeight(), cornerRadius = 0.dp, pixels = 400)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Text("Liked songs", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${ytmLibrary.liked.size} tracks", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    items(ytmLibrary.playlists, key = { "ytm-playlist:" + (it.browseId ?: it.title) }) { playlist ->
+                        YtmLibraryCard(playlist.title, playlist.subtitle, playlist.artworkUrl) {
+                            playlist.browseId?.let(onYtmBrowse)
+                        }
+                    }
+                }
+            }
+        }
         item {
             SectionTitle("Recents")
             if (recent.isEmpty()) Text("Tracks you listen to appear here.", Modifier.padding(horizontal = 24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             else {
-                val columns = remember(recent) { recent.chunked(4) }
+                // Two tracks per row, like the reference home's Recents: the
+                // next page peeks in from the right edge.
+                val columns = remember(recent) { recent.chunked(8) }
                 val pager = rememberPagerState(pageCount = { columns.size })
-                HorizontalPager(pager, contentPadding = PaddingValues(horizontal = 24.dp), pageSpacing = 16.dp, modifier = Modifier.fillMaxWidth().height((64 * minOf(4, recent.size) - 8).dp)) { page ->
+                HorizontalPager(pager, contentPadding = PaddingValues(horizontal = 24.dp), pageSpacing = 16.dp, modifier = Modifier.fillMaxWidth().height((64 * minOf(4, (recent.size + 1) / 2) - 8).dp)) { page ->
                     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        columns[page].forEach { t -> key(t.id) { RecentRow(t, currentId == t.id, playing, { onTrack(t.id) }, { next -> onEnqueue(t.id, next) }, { onInfo(t) }) } }
+                        columns[page].chunked(2).forEach { pair ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                pair.forEach { t -> key(t.id) { Box(Modifier.weight(1f)) { RecentRow(t, currentId == t.id, playing, { onTrack(t.id) }, { next -> onEnqueue(t.id, next) }, { onInfo(t) }) } } }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
                     }
                 }
                 if (columns.size > 1) Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.Center) { repeat(columns.size) { i -> Box(Modifier.padding(horizontal = 3.dp).size(4.dp).clip(CircleShape).background(if (pager.currentPage == i) Color.White else Color(0xFF45454C))) } }
             }
         }
         item {
-            SectionTitle("Find your mood")
-            LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(LocalMoods, key = { it.name }) { mood ->
-                    val matches = remember(library.tracks, library.playlists, library.playlistTracks, library.favorites, library.history, mood) { moodTracks(library, mood) }
-                    Surface(onClick = { if (matches.isEmpty()) moodMessage = "Add local music to build your " + mood.name.lowercase() + " mix." else onPlay(matches) },
-                        modifier = Modifier.size(140.dp), color = Color(mood.color), shape = RoundedCornerShape(22.dp)) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                            MoodArt(mood.name, Modifier.size(45.dp))
-                            Column { Text(mood.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White); Text(if (matches.isNotEmpty()) matches.size.toString() + " tracks" else mood.description, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = .8f), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+            var moodExpanded by remember { mutableStateOf(false) }
+            Row(Modifier.padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Find your mood", Modifier.weight(1f).padding(start = 24.dp), style = MaterialTheme.typography.titleLarge)
+                TextButton({ moodExpanded = !moodExpanded }) { Text(if (moodExpanded) "Show less" else "Show all") }
+            }
+            if (moodExpanded) {
+                Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    LocalMoods.chunked(3).forEach { rowMoods ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            rowMoods.forEach { mood ->
+                                val matches = remember(library.tracks, library.playlists, library.playlistTracks, library.favorites, library.history, mood) { moodTracks(library, mood) }
+                                MoodTile(mood, matches.size) {
+                                    if (matches.isEmpty()) moodMessage = "Add local music to build your " + mood.name.lowercase() + " mix." else onPlay(matches)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(LocalMoods, key = { it.name }) { mood ->
+                        val matches = remember(library.tracks, library.playlists, library.playlistTracks, library.favorites, library.history, mood) { moodTracks(library, mood) }
+                        MoodTile(mood, matches.size) {
+                            if (matches.isEmpty()) moodMessage = "Add local music to build your " + mood.name.lowercase() + " mix." else onPlay(matches)
                         }
                     }
                 }
@@ -159,6 +305,124 @@ fun HomeScreen(
                 DropdownMenuItem(text = { Text("Add to Queue") }, onClick = { onEnqueue(false); menu = false })
                 DropdownMenuItem(text = { Text("View Signal Info") }, onClick = { onInfo(); menu = false })
             }
+        }
+    }
+}
+
+private fun YtmShelfItem.toYtmSong(): YtmSong = YtmSong(
+    videoId = checkNotNull(videoId), title = title,
+    artist = YtmParser.artistFromSubtitle(subtitle),
+    artworkUrl = artworkUrl, isVideo = isVideo,
+)
+
+private fun YtmShelfItem.coverTrack(): Track =
+    toTrack() ?: Track("", "", title, subtitle, "", 0, null, artworkUrl)
+
+/** Big portrait card for the lead signed-in shelf: cover full-bleed, words over a bottom gradient. */
+@Composable private fun YtmBigCard(item: YtmShelfItem, strapline: String, onClick: () -> Unit) {
+    val artist = YtmParser.artistFromSubtitle(item.subtitle)
+    val eyebrow = strapline.ifBlank { artist.takeIf { it.isNotBlank() && it != item.subtitle } }.orEmpty()
+    Surface(onClick = onClick, modifier = Modifier.width(220.dp).height(300.dp), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+        Box(Modifier.fillMaxSize()) {
+            CoverArt(item.coverTrack(), Modifier.fillMaxSize(), cornerRadius = 0.dp, pixels = 800)
+            Box(
+                Modifier.align(Alignment.BottomStart).fillMaxWidth().height(150.dp)
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .82f)))),
+            )
+            Column(Modifier.align(Alignment.BottomStart).padding(14.dp)) {
+                if (eyebrow.isNotBlank()) {
+                    Text(eyebrow, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = .75f))
+                }
+                Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold), color = Color.White)
+                if (item.subtitle.isNotBlank() && item.subtitle != eyebrow) {
+                    Text(item.subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = .75f))
+                }
+            }
+        }
+    }
+}
+
+/** Wide 16:9 card for a music video shelf item, title and views below. */
+@Composable private fun YtmWideCard(item: YtmShelfItem, onClick: () -> Unit) {
+    Column(Modifier.width(280.dp).clickable(onClick = onClick), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        CoverArt(item.coverTrack(), Modifier.width(280.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)), cornerRadius = 0.dp, pixels = 800)
+        Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+        if (item.subtitle.isNotBlank()) {
+            Text(item.subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** One vertical song/video row: widescreen thumb for videos, square cover for songs. */
+@Composable private fun YtmListRow(item: YtmShelfItem, onTap: () -> Unit, onEnqueue: (Boolean) -> Unit) {
+    var menu by remember(item.videoId, item.browseId, item.title) { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onTap).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (item.isVideo) {
+            CoverArt(item.coverTrack(), Modifier.width(112.dp).height(63.dp).clip(RoundedCornerShape(10.dp)), cornerRadius = 0.dp, pixels = 480)
+        } else {
+            CoverArt(item.coverTrack(), Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)), cornerRadius = 0.dp, pixels = 320)
+        }
+        Column(Modifier.weight(1f)) {
+            Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+            Text(
+                if (item.videoId != null) YtmParser.artistFromSubtitle(item.subtitle) else item.subtitle,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (item.videoId != null) {
+            Box {
+                SymbolButton(Symbol.More, "More options for ${item.title}", { menu = true })
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem(text = { Text("Play next") }, onClick = { onEnqueue(true); menu = false })
+                    DropdownMenuItem(text = { Text("Add to queue") }, onClick = { onEnqueue(false); menu = false })
+                }
+            }
+        }
+    }
+}
+
+/** Square cover card for an album/playlist/artist browse item, labels below. */
+@Composable private fun YtmSquareCard(item: YtmShelfItem, onClick: () -> Unit) {
+    Column(Modifier.width(156.dp).clickable(onClick = onClick), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        CoverArt(item.coverTrack(), Modifier.size(156.dp).clip(RoundedCornerShape(12.dp)), cornerRadius = 0.dp, pixels = 600)
+        Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+        if (item.subtitle.isNotBlank()) {
+            Text(item.subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable private fun YtmLibraryCard(title: String, subtitle: String, artworkUrl: String?, onClick: () -> Unit) {
+    val coverTrack = remember(title, artworkUrl) { Track("", "", title, subtitle, "", 0, null, artworkUrl) }
+    Surface(onClick = onClick, modifier = Modifier.width(156.dp), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+        Column {
+            CoverArt(coverTrack, Modifier.width(156.dp).height(156.dp), cornerRadius = 16.dp, pixels = 600)
+            Column(Modifier.padding(10.dp)) {
+                Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                if (subtitle.isNotBlank()) Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+/** Coloured mood tile with its label below the artwork, like the reference home. */
+@Composable private fun MoodTile(mood: LocalMood, matchCount: Int, onClick: () -> Unit) {
+    Column(Modifier.width(140.dp).clickable(onClick = onClick), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Surface(color = Color(mood.color), shape = RoundedCornerShape(22.dp), modifier = Modifier.size(140.dp)) {
+            Box(Modifier.padding(16.dp)) { MoodArt(mood.name, Modifier.size(45.dp)) }
+        }
+        Column {
+            Text(mood.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                if (matchCount > 0) "$matchCount tracks" else mood.description,
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

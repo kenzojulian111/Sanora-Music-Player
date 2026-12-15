@@ -12,6 +12,9 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.sonora.data.*
 import com.sonora.data.history.*
+import com.sonora.qobuz.QobuzApiClient
+import com.sonora.qobuz.QobuzAuthState
+import com.sonora.ytm.*
 import com.sonora.playback.*
 import com.sonora.core.audio.OutputBackend
 import kotlinx.coroutines.*
@@ -19,8 +22,16 @@ import kotlinx.coroutines.flow.*
 import org.json.JSONArray
 import org.json.JSONObject
 
+private const val SIMILAR_QUEUE_TARGET = 25
+
 data class LibraryState(val history: List<PlayHistoryEntity> = emptyList(),val favorites: Set<String> = emptySet(),val playlists: List<PlaylistEntity> = emptyList(),val playlistTracks: List<PlaylistTrackEntity> = emptyList(),val tracks: List<Track> = emptyList(),val folders: List<ScannedFolderEntity> = emptyList(),val loading: Boolean=false,val scanMessage: String="",val error: String?=null)
 data class ReplayState(val range: ReplayRange = ReplayRange.Yearly, val summary: ReplaySummary = ReplaySummary())
+data class YtmSearchUiState(val loading: Boolean=false,val songs: List<YtmSong> = emptyList(),val error: String?=null)
+data class YtmHomeUiState(val sections: List<com.sonora.ytm.YtmHomeSection> = emptyList(),val loading: Boolean=false,val error: String?=null)
+data class YtmBrowseUiState(val browseId: String?=null,val title: String="",val songs: List<YtmSong> = emptyList(),val loading: Boolean=false,val error: String?=null)
+data class YtmLibraryUiState(val liked: List<YtmSong> = emptyList(),val playlists: List<com.sonora.ytm.YtmShelfItem> = emptyList(),val loading: Boolean=false)
+data class YtmExploreUiState(val sections: List<com.sonora.ytm.YtmMoodSection> = emptyList(),val loading: Boolean=false)
+data class AddonSearchUiState(val loading: Boolean=false,val songs: List<com.sonora.addon.AddonSong> = emptyList(),val error: String?=null)
 
 class PlayerViewModel(application: Application): AndroidViewModel(application) {
  private val scanner=FlacLibraryScanner(application)
@@ -35,6 +46,189 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
   if(query.isBlank()) flowOf(emptyList()) else dao.search(query.trim()).map {rows -> rows.map {it.track()}}
  }.stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyList())
  fun search(query: String) {searchQuery.value=query}
+ private val ytmStore=YtmAuthStore(getApplication())
+ private val ytmClient=YtmInnerTubeClient(ytmStore)
+ val ytmSignedIn=MutableStateFlow(false)
+ fun refreshYtmAccountState() {ytmSignedIn.value=ytmStore.isSignedIn}
+ // The same search box drives catalogue search: debounced, cancellable, and
+ // a pasted watch link resolves to that one track first.
+ @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+ val ytmSearch=searchQuery.debounce(400).flatMapLatest {query ->
+  val q=query.trim()
+  if(q.isBlank()) flowOf(YtmSearchUiState()) else flow {
+   emit(YtmSearchUiState(loading=true))
+   try {
+    val directId=Regex("https://(?:(?:music[.]|www[.])?youtube[.]com/watch[?]v=|youtu[.]be/)([a-zA-Z0-9_-]{11})(?:[?&].*)?").matchEntire(q)?.groupValues?.get(1)
+    val songs=mutableListOf<com.sonora.ytm.YtmSong>()
+    if(directId!=null) runCatching {YtmParser.parseWatchQueue(ytmClient.next(directId))}.getOrDefault(emptyList()).firstOrNull()?.let {songs+=it}
+    if(directId==null) songs+=YtmParser.songsDeep(ytmClient.search(q))
+    emit(YtmSearchUiState(songs=songs.distinctBy {it.videoId}))
+   } catch(e: CancellationException) {throw e}
+   catch(e: Exception) {emit(YtmSearchUiState(error="YouTube Music search unavailable. Check your connection."))}
+  }
+ }.flowOn(Dispatchers.IO).stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),YtmSearchUiState())
+ // Addon catalogues (FLAC/AAC from user-configured addon servers), searched
+ // alongside YouTube Music on the same debounced query.
+ @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+ val addonSearch=searchQuery.debounce(500).flatMapLatest {query ->
+  val q=query.trim()
+  if(q.isBlank()) flowOf(AddonSearchUiState()) else flow {
+   emit(AddonSearchUiState(loading=true))
+   try {
+    emit(AddonSearchUiState(songs=com.sonora.addon.AddonStreamResolver.searchAll(getApplication(),q)))
+   } catch(e: CancellationException) {throw e}
+   catch(e: Exception) {emit(AddonSearchUiState(error="Addon search unavailable."))}
+  }
+ }.flowOn(Dispatchers.IO).stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),AddonSearchUiState())
+ private val mutableYtmHome=MutableStateFlow(YtmHomeUiState())
+ val ytmHome=mutableYtmHome.asStateFlow()
+ private var ytmHomeLoadedAt=0L
+ private var ytmHomeKey: String?=null
+ fun refreshYtmHome(force: Boolean=false) {
+  val key=ytmStore.activeSession()?.let {"${it.accountId}:${it.activeProfileId}"}
+  val now=System.currentTimeMillis()
+  if(!force && mutableYtmHome.value.sections.isNotEmpty() && key==ytmHomeKey && now-ytmHomeLoadedAt<10*60*1000) return
+  viewModelScope.launch(Dispatchers.IO) {
+   refreshYtmAccountState()
+   if(!ytmStore.isSignedIn) {mutableYtmHome.value=YtmHomeUiState();ytmHomeKey=null;return@launch}
+   mutableYtmHome.update {it.copy(loading=true,error=null)}
+   runCatching {YtmParser.homeSections(ytmClient.browse("FEmusic_home"))}
+    .onSuccess {mutableYtmHome.value=YtmHomeUiState(sections=it);ytmHomeKey=key;ytmHomeLoadedAt=System.currentTimeMillis()}
+    .onFailure {if(it is CancellationException) throw it; mutableYtmHome.value=YtmHomeUiState(error="YouTube Music home unavailable.")}
+  }
+ }
+ private val ytmBrowseTarget=MutableStateFlow<Pair<String,String?>?>(null)
+ @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+ val ytmBrowse=ytmBrowseTarget.flatMapLatest {target ->
+  if(target==null) flowOf(YtmBrowseUiState()) else flow {
+   val (id,params)=target
+   emit(YtmBrowseUiState(browseId=id,loading=true))
+   try {
+    val response=ytmClient.browse(id,params)
+    // Category and shelf pages are not playlist shelves; when no shelf tracks
+    // are found, every song row on the page is the page's content.
+    val songs=YtmParser.parsePlaylistPage(response).songs.ifEmpty {YtmParser.songsDeep(response)}
+    emit(YtmBrowseUiState(browseId=id,title=YtmParser.browseTitle(response),songs=songs))
+   } catch(e: CancellationException) {throw e}
+   catch(e: Exception) {emit(YtmBrowseUiState(browseId=id,error="Could not load this YouTube Music page."))}
+  }
+ }.flowOn(Dispatchers.IO).stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),YtmBrowseUiState())
+ fun loadYtmBrowse(browseId: String, params: String?=null) {ytmBrowseTarget.value=browseId to params}
+ private val mutableYtmExplore=MutableStateFlow(YtmExploreUiState())
+ val ytmExplore=mutableYtmExplore.asStateFlow()
+ private var ytmExploreKey: String?=null
+ fun refreshYtmExplore() {
+  val key=ytmStore.activeSession()?.let {"${it.accountId}:${it.activeProfileId}"}
+  if(mutableYtmExplore.value.sections.isNotEmpty() && key==ytmExploreKey) return
+  viewModelScope.launch(Dispatchers.IO) {
+   // Explore browsing works signed-out too (the moods catalogue is public);
+   // the key only separates caches per account.
+   mutableYtmExplore.update {it.copy(loading=true)}
+   runCatching {YtmParser.parseMoodAndGenres(ytmClient.browse("FEmusic_moods_and_genres"))}
+    .onSuccess {sections ->
+     // Tile artwork: the first shelf item's cover inside each mood category
+     // (first section only, fetched in parallel; genres stay colour tiles).
+     val enriched=sections.mapIndexed {index,section ->
+      if(index!=0) section else section.copy(items=coroutineScope {
+       section.items.map {item -> async(Dispatchers.IO) {
+        val artwork=runCatching {
+         YtmParser.homeSections(ytmClient.browse(item.browseId,item.params))
+          .flatMap {it.items}.firstOrNull {it.artworkUrl!=null}?.artworkUrl
+        }.getOrNull()
+        item.copy(artworkUrl=artwork)
+       }}.awaitAll()
+      })
+     }
+     mutableYtmExplore.value=YtmExploreUiState(sections=enriched);ytmExploreKey=key
+    }
+    .onFailure {if(it is CancellationException) throw it; mutableYtmExplore.value=YtmExploreUiState()}
+  }
+ }
+ fun enqueueTrack(track: Track, next: Boolean) {connection.enqueue(track,next)}
+ fun enqueueTracks(tracks: List<Track>) {connection.enqueueAll(tracks)}
+
+ /**
+  * Fills the queue with songs like the one now playing: same genre (and
+  * artist/album neighbours) from the local library first, the YouTube Music
+  * radio for streamed tracks, then addon/Qobuz catalogue searches as
+  * supplements. Duplicates against the current queue are skipped.
+  */
+ fun fillQueueWithSimilar() {
+  viewModelScope.launch(Dispatchers.IO) {
+   val state = playback.value
+   val currentId = state.currentId ?: return@launch
+   val current = state.queue.firstOrNull { it.id == currentId }
+    ?: library.value.tracks.firstOrNull { it.id == currentId } ?: return@launch
+   val queuedIds = state.queue.map { it.id }.toSet()
+   val candidates = linkedMapOf<String, Track>()
+   fun offer(track: Track) {
+    if (track.id != currentId && track.id !in queuedIds) candidates.putIfAbsent(track.id, track)
+   }
+   fun offerLocalByGenreAndArtist() {
+    val genre = current.genre.trim()
+    if (genre.isNotBlank()) {
+     library.value.tracks
+      .filter { it.genre.equals(genre, ignoreCase = true) }
+      .sortedBy { if (it.artist.equals(current.artist, ignoreCase = true)) 0 else 1 }
+      .forEach(::offer)
+    }
+    library.value.tracks.filter {
+     it.artist.equals(current.artist, ignoreCase = true) ||
+      (current.album.isNotBlank() && it.album.equals(current.album, ignoreCase = true))
+    }.forEach(::offer)
+   }
+   suspend fun offerYtmRadio() {
+    val seedId = current.id.removePrefix("ytm:").takeIf { Regex("""[A-Za-z0-9_-]{11}""").matches(it) }
+     ?: current.uri.substringAfterLast('/').takeIf { Regex("""[A-Za-z0-9_-]{11}""").matches(it) }
+     ?: YtmParser.songsDeep(ytmClient.search("${current.title} ${current.artist}"))
+      .firstOrNull { it.title.equals(current.title, ignoreCase = true) }?.videoId
+    if (seedId != null) {
+     YtmParser.parseWatchQueue(ytmClient.next(seedId)).forEach { offer(it.toTrack()) }
+    }
+   }
+   try {
+    if (current.id.startsWith("ytm:")) {
+     runCatching { offerYtmRadio() }
+     offerLocalByGenreAndArtist()
+    } else {
+     offerLocalByGenreAndArtist()
+     if (candidates.size < SIMILAR_QUEUE_TARGET) runCatching { offerYtmRadio() }
+    }
+    if (candidates.size < SIMILAR_QUEUE_TARGET) {
+     runCatching {
+      com.sonora.addon.AddonStreamResolver.searchAll(
+       getApplication(),
+       listOf(current.genre.trim(), current.artist).filter { it.isNotBlank() }.joinToString(" "),
+      ).forEach { offer(it.toTrack()) }
+     }
+    }
+    if (candidates.size < SIMILAR_QUEUE_TARGET) {
+     runCatching {
+      val qobuz = QobuzApiClient.get(getApplication())
+      if (qobuz.account.state.value == QobuzAuthState.ACTIVE) {
+       qobuz.search(current.genre.ifBlank { current.artist }, false).forEach(::offer)
+      }
+     }
+    }
+   } catch (cancelled: CancellationException) {
+    throw cancelled
+   }
+   val batch = candidates.values.take(SIMILAR_QUEUE_TARGET).toList()
+   if (batch.isNotEmpty()) withContext(Dispatchers.Main) { enqueueTracks(batch) }
+  }
+ }
+ private val mutableYtmLibrary=MutableStateFlow(YtmLibraryUiState())
+ val ytmLibrary=mutableYtmLibrary.asStateFlow()
+ fun refreshYtmLibrary() {
+  viewModelScope.launch(Dispatchers.IO) {
+   refreshYtmAccountState()
+   if(!ytmStore.isSignedIn) {mutableYtmLibrary.value=YtmLibraryUiState();return@launch}
+   mutableYtmLibrary.update {it.copy(loading=true)}
+   val liked=runCatching {YtmParser.parsePlaylistPage(ytmClient.browse("FEmusic_liked_songs")).songs}.getOrDefault(emptyList())
+   val playlists=runCatching {YtmParser.libraryCards(ytmClient.browse("FEmusic_library_landing")).filter {it.browseId!=null}}.getOrDefault(emptyList())
+   mutableYtmLibrary.value=YtmLibraryUiState(liked=liked,playlists=playlists)
+  }
+ }
  val playback=connection.state
  // The lab detail includes the playback head on every tick. Only structured fields drive the UI.
  val diagnostics=PlaybackRuntime.diagnostics.map { it.copy(detail = "") }.distinctUntilChanged()
@@ -79,6 +273,10 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
    }
   }
   scheduleInitialScanIfNeeded()
+  viewModelScope.launch(Dispatchers.IO) {refreshYtmAccountState()}
+  refreshYtmHome()
+  refreshYtmLibrary()
+  refreshYtmExplore()
  }
  private fun scheduleInitialScanIfNeeded() {
   viewModelScope.launch(Dispatchers.IO) {
@@ -137,6 +335,7 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
    .putBoolean("reducedEffects",value.reducedEffects)
    .putBoolean("dynamicArtworkTint",value.dynamicArtworkTint)
    .putBoolean("showTechnicalSpecs",value.showTechnicalSpecs)
+   .putFloat("animationSpeed",value.animationSpeed)
   }
   PlaybackRuntime.gaplessPreopen.value=value.gaplessPreopen
   PlaybackRuntime.pauseOnNoisy.value=value.pauseOnHeadsetDisconnect
@@ -147,10 +346,11 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
   gaplessPreopen=preferenceStore.getBoolean("gaplessPreopen",true),
   pauseOnHeadsetDisconnect=preferenceStore.getBoolean("pauseOnHeadsetDisconnect",true),
   showReplayGainInfo=preferenceStore.getBoolean("showReplayGainInfo",false),
-  playerTheme=PlayerTheme.entries.find { it.name == preferenceStore.getString("playerTheme",null) } ?: PlayerTheme.Default,
+  playerTheme=PlayerTheme.entries.find { it.name == preferenceStore.getString("playerTheme",null) } ?: PlayerTheme.Vinyl,
   reducedEffects=preferenceStore.getBoolean("reducedEffects",false),
   dynamicArtworkTint=preferenceStore.getBoolean("dynamicArtworkTint",true),
   showTechnicalSpecs=preferenceStore.getBoolean("showTechnicalSpecs",true),
+  animationSpeed=preferenceStore.getFloat("animationSpeed",1f).takeIf { it in listOf(0.5f,0.75f,1f,1.25f,1.5f,2f) } ?: 1f,
  )
  fun exportBackup(uri: Uri) {viewModelScope.launch {
   runCatching {withContext(Dispatchers.IO) {
