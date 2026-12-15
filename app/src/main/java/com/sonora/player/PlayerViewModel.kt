@@ -32,7 +32,7 @@ data class YtmBrowseUiState(val browseId: String?=null,val title: String="",val 
 data class YtmLibraryUiState(val liked: List<YtmSong> = emptyList(),val playlists: List<com.sonora.ytm.YtmShelfItem> = emptyList(),val loading: Boolean=false)
 data class YtmExploreUiState(val sections: List<com.sonora.ytm.YtmMoodSection> = emptyList(),val loading: Boolean=false)
 data class AddonSearchUiState(val loading: Boolean=false,val songs: List<com.sonora.addon.AddonSong> = emptyList(),val error: String?=null)
-data class DriveSearchUiState(val driveId: String?=null)
+data class DriveSearchUiState(val driveId: String?=null,val folderId: String?=null,val folderFiles: List<com.sonora.playback.DriveFile> = emptyList(),val folderLoading: Boolean=false,val folderError: String?=null)
 
 class PlayerViewModel(application: Application): AndroidViewModel(application) {
  private val scanner=FlacLibraryScanner(application)
@@ -92,9 +92,20 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
    catch(e: Exception) {emit(AddonSearchUiState(error="Addon search unavailable."))}
   }
  }.flowOn(Dispatchers.IO).stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),AddonSearchUiState())
- // A pasted Google Drive shared-file link surfaces as one playable row.
- val driveSearch=searchQuery.map {query -> DriveSearchUiState(com.sonora.playback.DriveLink.parseId(query))}
-  .stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),DriveSearchUiState())
+ // A pasted Google Drive shared-file link surfaces as one playable row;
+ // a folder link lists its audio files (best effort, no API key).
+ val driveSearch=searchQuery.debounce(300).flatMapLatest {query ->
+  val text=query.trim()
+  val folder=com.sonora.playback.DriveLink.parseFolderId(text)
+  if(folder!=null) flow {
+   emit(DriveSearchUiState(folderId=folder,folderLoading=true))
+   try {
+    val files=com.sonora.playback.DriveFolder.list(folder)
+    emit(DriveSearchUiState(folderId=folder,folderFiles=files))
+   } catch(e: CancellationException) {throw e}
+   catch(_: Exception) {emit(DriveSearchUiState(folderId=folder,folderError="Couldn't list this folder. Check the link sharing."))}
+  } else flowOf(DriveSearchUiState(driveId=com.sonora.playback.DriveLink.parseId(text)))
+ }.flowOn(Dispatchers.IO).stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),DriveSearchUiState())
  private val mutableYtmHome=MutableStateFlow(YtmHomeUiState())
  val ytmHome=mutableYtmHome.asStateFlow()
  private var ytmHomeLoadedAt=0L

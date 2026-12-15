@@ -20,6 +20,12 @@ object DriveLink {
         return BARE_ID.matchEntire(text)?.groupValues?.get(1)
     }
 
+    private val FOLDER_ID = Regex("/drive/folders/([A-Za-z0-9_-]{10,})")
+
+    /** Folder id from a `/drive/folders/<id>` link, or null for file links/text. */
+    fun parseFolderId(input: String): String? =
+        FOLDER_ID.find(input.trim())?.groupValues?.get(1)
+
     fun downloadUrl(id: String): String =
         "https://drive.usercontent.google.com/download?id=$id&export=download&confirm=t"
 

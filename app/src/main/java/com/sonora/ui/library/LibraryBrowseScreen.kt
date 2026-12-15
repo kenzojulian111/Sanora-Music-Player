@@ -164,7 +164,9 @@ fun LibraryBrowseScreen(
             }
             "search" -> key(query) {
                 LazyColumn(Modifier.fillMaxSize()) {
-                    item(key = "drive-import") { DriveImportSection(onPlayDrive) }
+                    item(key = "drive-import") {
+                        DriveImportSection(onPlayDrive) { folderId -> onQuery("https://drive.google.com/drive/folders/$folderId") }
+                    }
                     searchResultsItems(
                         query.trim(), displayed, library, searchAlbumGroups, currentId, playing, onOpen, onPlay,
                         searchFilter, { searchFilter = it },

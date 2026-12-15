@@ -37,6 +37,51 @@ internal fun LazyListScope.streamingSearchItems(
     onPlayDrive: (String) -> Unit = {},
 ) {
     if (query.isBlank()) return
+    driveState.folderId?.let {
+        item(key = "drive-folder-heading") {
+            Text(
+                "Google Drive folder",
+                Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 6.dp),
+                style = MaterialTheme.typography.titleMedium,
+            )
+        }
+        when {
+            driveState.folderLoading -> item(key = "drive-folder-loading") {
+                LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp))
+            }
+            driveState.folderError != null -> item(key = "drive-folder-error") {
+                Text(driveState.folderError, Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.bodySmall)
+            }
+            driveState.folderFiles.isEmpty() -> item(key = "drive-folder-empty") {
+                Text(
+                    "No audio files found in this folder.",
+                    Modifier.padding(horizontal = 24.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            else -> items(driveState.folderFiles, key = { "drive-file:" + it.id }) { file ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { pauseLocal(); onPlayDrive(file.id) }
+                        .padding(horizontal = 24.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Spacer(Modifier.size(48.dp))
+                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Shared folder",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    SourcePill("DRIVE")
+                }
+            }
+        }
+    }
     driveState.driveId?.let { driveId ->
         item(key = "drive-heading") {
             Text(
@@ -160,7 +205,7 @@ internal fun LazyListScope.streamingSearchItems(
 
 /** Card at the top of Search that opens the Drive link import dialog. */
 @androidx.compose.runtime.Composable
-internal fun DriveImportSection(onPlayDrive: (String) -> Unit) {
+internal fun DriveImportSection(onPlayDrive: (String) -> Unit, onOpenFolder: (String) -> Unit = {}) {
     var open by rememberSaveable { mutableStateOf(false) }
     GlassSurface(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -173,12 +218,12 @@ internal fun DriveImportSection(onPlayDrive: (String) -> Unit) {
             OutlinedButton({ open = true }, Modifier.fillMaxWidth()) { Text("Import Drive link") }
         }
     }
-    if (open) DriveImportDialog({ open = false }, onPlayDrive)
+    if (open) DriveImportDialog({ open = false }, onPlayDrive, onOpenFolder)
 }
 
 /** Paste-a-link import for a shared Google Drive audio file, like Import Spotify. */
 @androidx.compose.runtime.Composable
-internal fun DriveImportDialog(onDismiss: () -> Unit, onPlayDrive: (String) -> Unit) {
+internal fun DriveImportDialog(onDismiss: () -> Unit, onPlayDrive: (String) -> Unit, onOpenFolder: (String) -> Unit = {}) {
     var link by rememberSaveable { mutableStateOf("") }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     AlertDialog(
@@ -203,9 +248,13 @@ internal fun DriveImportDialog(onDismiss: () -> Unit, onPlayDrive: (String) -> U
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
         confirmButton = {
             TextButton({
+                val folder = DriveLink.parseFolderId(link)
                 val id = DriveLink.parseId(link)
-                if (id == null) error = "That does not look like a Google Drive shared-file link."
-                else { onPlayDrive(id); onDismiss() }
+                when {
+                    folder != null -> { onOpenFolder(folder); onDismiss() }
+                    id != null -> { onPlayDrive(id); onDismiss() }
+                    else -> error = "That does not look like a Google Drive shared-file or folder link."
+                }
             }) { Text("Import") }
         },
     )
