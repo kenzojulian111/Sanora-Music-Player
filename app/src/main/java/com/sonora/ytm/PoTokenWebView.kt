@@ -371,7 +371,9 @@ class PoTokenWebView private constructor(
 
     companion object {
         private const val TAG = "SonoraPoToken"
-        private const val GOOGLE_API_KEY = "AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw"
+        // Supplied via BuildConfig from the gitignored local.properties
+        // (youtubeBotguardApiKey) or -PYOUTUBE_BOTGUARD_API_KEY; see app/build.gradle.kts.
+        private val GOOGLE_API_KEY = BuildConfig.YOUTUBE_BOTGUARD_API_KEY
         private const val REQUEST_KEY = "O43z0dpjhgX20SCx4KAo"
         private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
             "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.3"

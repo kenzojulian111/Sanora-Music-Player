@@ -15,6 +15,20 @@ android {
   for (key in listOf("SPOTIFY_CLIENT_ID", "GOOGLE_WEB_CLIENT_ID", "SPOTIFY_REDIRECT_HOST")) {
       buildConfigField("String", key, "\"${publicId(key)}\"")
   }
+  // BotGuard (PoToken) API key: public client key, but kept out of source so
+  // secret scanners stay quiet. Set youtubeBotguardApiKey in the gitignored
+  // local.properties (or -PYOUTUBE_BOTGUARD_API_KEY=...); empty disables PoToken minting.
+  val localProps = mutableMapOf<String, String>()
+  rootProject.file("local.properties").takeIf { it.exists() }?.useLines { lines ->
+      lines.forEach { line ->
+          val parts = line.split("=", limit = 2)
+          if (parts.size == 2) localProps[parts[0].trim()] = parts[1].trim()
+      }
+  }
+  val botguardKey = localProps["youtubeBotguardApiKey"]
+      ?: providers.gradleProperty("YOUTUBE_BOTGUARD_API_KEY").orNull.orEmpty()
+  require(botguardKey.matches(Regex("[a-zA-Z0-9._-]*"))) { "Invalid YOUTUBE_BOTGUARD_API_KEY" }
+  buildConfigField("String", "YOUTUBE_BOTGUARD_API_KEY", "\"$botguardKey\"")
   manifestPlaceholders["redirectHostName"] = publicId("SPOTIFY_REDIRECT_HOST").ifBlank { "disabled.invalid" }
   manifestPlaceholders["redirectSchemeName"] = "https"
   minSdk = 26
