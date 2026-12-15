@@ -220,7 +220,7 @@ fun SonoraAppScaffold(
                                     route.destination ?: if (route.root == 2) "albums" else "search", route.selection, library, playback.currentId, query, onQuery, searchResults,
                                     { back() }, { page, id -> open(page, id) }, onPlaySelection, onPlayGroup, onRefresh, onAddFolder,
                                     { removeFolder = it }, { create = true }, onPinPlaylist, hasPermission, onPermission, onSettings,
-                                    playing = playback.playing && !now,
+                                    playing = playback.playing && !now, pauseLocal = { if (playback.playing) onToggle() },
                                     showBack = !(route.destination == null && route.root in 2..3),
                                 )
                                 route.root == 0 -> HomeScreen(library, { openWrapped() }, { profile = true }, { onPlayGroup(it, false) }, onPlay, { open("album", it) }, onEnqueue, { signalInfo = it }, onAddFolder, profileAvatar, playback.currentId, playback.playing && !now, { root = 2 })

@@ -106,6 +106,11 @@ fun ProfilePopoverSheet(
                 ProfileAction("Wrapped '" + Year.now().value.toString().takeLast(2), "Your year in local listening", Symbol.History, onWrapped)
                 ProfileAction("Rescan Local Folders", if (scanning) scanMessage.ifBlank { "Scanning local music…" } else "Check saved SAF folders for changes", Symbol.Refresh, onRescan, enabled = !scanning)
                 if (scanning) LinearProgressIndicator(Modifier.fillMaxWidth())
+                ProfileAction("YouTube Music", "Open the app to sign in or switch accounts", Symbol.Route, {
+                    com.sonora.ui.library.openMusicTab(context, com.sonora.ui.library.StreamingSite.Youtube)?.let {
+                        android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                })
                 ProfileAction("Settings", "Audio, library, and local backup", Symbol.Route, onSettings)
             }
         }

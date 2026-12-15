@@ -10,7 +10,12 @@ android {
     defaultConfig {
         minSdk = 26
         consumerProguardFiles("consumer-rules.pro")
-        ndk { abiFilters += "arm64-v8a" }
+        ndk {
+            abiFilters += "arm64-v8a"
+            if (providers.gradleProperty("sonoraUniversal").orNull == "true") {
+                abiFilters += listOf("armeabi-v7a", "x86", "x86_64")
+            }
+        }
         externalNativeBuild {
             cmake {
                 cppFlags += "-std=c++17"

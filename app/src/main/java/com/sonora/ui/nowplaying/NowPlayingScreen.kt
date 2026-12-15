@@ -58,6 +58,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -210,7 +211,7 @@ import kotlinx.coroutines.withContext
  val active by remember(lyrics, lyricOffset, positionMs) {
   derivedStateOf { if (lyrics.synced) LrcParser.activeIndex(lines, positionMs() + lyricOffset) else -1 }
  }
- val white=Color(0xFFF9F8FC);val muted=white.copy(alpha=.65f)
+ val white=if (theme == PlayerTheme.Vinyl && section == 0 && dynamicArtworkTint) palette.accent else Color(0xFFF9F8FC);val muted=white.copy(alpha=if (theme == PlayerTheme.Vinyl) .84f else .65f)
  val reducedMotion = com.sonora.ui.theme.LocalReducedEffects.current
  val artworkScale by animateFloatAsState(if(p.playing || reducedMotion) 1f else .98f, tween(320), label="artwork scale")
  val dismiss = motion::close
@@ -272,8 +273,10 @@ import kotlinx.coroutines.withContext
     .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))) {
    val wide = maxWidth > maxHeight && maxWidth >= 540.dp
    val poster = layout == PlayerTheme.Poster
-   val pane = if (wide) minOf(maxWidth * .46f, maxWidth - 320.dp) else maxWidth
-   val hero = if (wide) maxHeight else if (layout == PlayerTheme.Vinyl) minOf(maxWidth, maxHeight * .52f) + 96.dp else (maxHeight - 416.dp).coerceIn(220.dp, maxOf(220.dp, maxWidth * 1.16f))
+   val rail = !wide && layout != PlayerTheme.Default && maxWidth >= 300.dp && maxHeight >= 550.dp
+   val curved = poster && rail
+   val pane = if (wide) minOf(maxWidth * (if (layout == PlayerTheme.Vinyl) .48f else .46f), maxWidth - 320.dp) else maxWidth
+   val hero = if (wide) maxHeight else if (curved) maxHeight * .55f else if (layout == PlayerTheme.Vinyl) minOf(maxWidth + 64.dp, maxHeight * .63f) else (maxHeight - 416.dp).coerceIn(220.dp, maxOf(220.dp, maxWidth * 1.16f))
    val deck = if (wide) 0.dp else maxHeight - hero
    val side = maxOf(hero, pane)
    val widthFraction = pane / side
@@ -284,9 +287,31 @@ import kotlinx.coroutines.withContext
     translationY = (1f - alpha) * 12.dp.toPx()
    }
    val cover: @Composable () -> Unit = {
-    if (poster && !wide) Spacer(Modifier.width(pane).height(hero)) else Box(Modifier.width(pane).height(hero)) {
+    if (curved) Column(Modifier.width(pane).height(hero)) {
+     Box(Modifier.fillMaxWidth().height(hero - 128.dp).semantics { contentDescription = "Now Playing artwork"; stateDescription = layout.name }) {
+      PlayerCover(bitmap, Modifier.matchParentSize().drawWithCache {
+       val edge = size.height - 26.4.dp.toPx()
+       val curve = androidx.compose.ui.graphics.Path().apply {
+        lineTo(0f, edge)
+        quadraticTo(size.width / 2, edge, size.width, edge - 51.2.dp.toPx())
+        lineTo(size.width, 0f)
+        close()
+       }
+       onDrawWithContent { clipPath(curve) { this@onDrawWithContent.drawContent() } }
+      })
+      Box(Modifier.align(Alignment.BottomCenter)) { PlayerProgress(p.currentId, p.durationMs, positionMs, onSeek, curved = true) }
+     }
+     val index = active.coerceAtLeast(0)
+     val current = lines.getOrNull(index)?.text
+     Column(Modifier.fillMaxWidth().padding(start=22.dp, end=76.dp, top=12.dp).clickable { section=1 }) {
+      Crossfade(current, animationSpec=tween(if (reducedMotion) 0 else 220), label="poster lyric") { text ->
+       Text(text ?: p.album, color=palette.onContainer, style=MaterialTheme.typography.headlineMedium, maxLines=2, overflow=TextOverflow.Ellipsis)
+      }
+      if (mode != "Original") lyrics.romanized[index]?.let { Text(it, color=muted, maxLines=1, overflow=TextOverflow.Ellipsis) }
+     }
+    } else if (poster && !wide) Spacer(Modifier.width(pane).height(hero)) else Box(Modifier.width(pane).height(hero)) {
      Box(Modifier.matchParentSize()
-      .then(if (reducedMotion) Modifier else Modifier.dockedCover(motion, if (wide) null else scroll))
+      .then(if (reducedMotion) Modifier else Modifier.dockedCover(motion, if (wide) null else scroll, layout == PlayerTheme.Default))
       .semantics { contentDescription = "Now Playing artwork"; stateDescription = layout.name }
       .drawWithCache {
        val mask = if (wide) Brush.horizontalGradient(.78f to Color.Transparent, 1f to Color.Black)
@@ -297,11 +322,14 @@ import kotlinx.coroutines.withContext
         drawContent()
         val fade = ((motion.progress - .35f) / .65f).coerceIn(0f, 1f)
         if (layout == PlayerTheme.Default) drawRect(mask, alpha = fade, blendMode = BlendMode.DstOut)
-        drawRect(shade, alpha = fade)
+        if (layout != PlayerTheme.Vinyl) drawRect(shade, alpha = fade)
        }
       }) {
       if (layout == PlayerTheme.Vinyl) {
-       VinylDeck(bitmap, p.playing, Modifier.fillMaxSize().topChromeInsets().padding(top=64.dp), p.currentId, p.buffering || styles || section != 0)
+       val clearance = if (wide) Modifier.padding(vertical = hero * .05f)
+        else Modifier.topChromeInsets().padding(top = 64.dp, end = if (rail) 54.dp else 0.dp)
+       VinylDeck(bitmap, p.playing, Modifier.fillMaxSize().then(clearance), p.currentId, p.buffering || styles || section != 0, wide,
+        if (dynamicArtworkTint) androidx.compose.ui.graphics.lerp(palette.container,palette.accent,.32f).copy(alpha=.78f) else Color.Transparent)
       } else
       // Keep the image square while the visible crop morphs from the dock into the hero.
       PlayerCover(bitmap, Modifier.matchParentSize().wrapContentSize(unbounded = true).size(side).graphicsLayer {
@@ -333,16 +361,22 @@ import kotlinx.coroutines.withContext
       containerColor=if(liked) MaterialTheme.colorScheme.primary else white.copy(alpha=.13f),
       contentColor=if(liked) Color.Black else white),
       modifier=Modifier.semantics { contentDescription=if(liked) "Remove from liked music" else "Like track" }) {
-      Glyph(if (wide) Symbol.Heart else Symbol.Star,Modifier.size(21.dp).graphicsLayer { scaleX=heartScale.value;scaleY=scaleX })
+      Glyph(if (wide || rail) Symbol.Heart else Symbol.Star,Modifier.size(21.dp).graphicsLayer { scaleX=heartScale.value;scaleY=scaleX })
      }
    }
    val more: @Composable () -> Unit = {
      FilledIconButton(onMore,colors=IconButtonDefaults.filledIconButtonColors(containerColor=white.copy(alpha=.13f),contentColor=white),
       modifier=Modifier.semantics { contentDescription="Track options" }) { Glyph(Symbol.More,Modifier.size(21.dp)) }
    }
+   val transport: @Composable () -> Unit = {
+      val colors = IconButtonDefaults.filledIconButtonColors(containerColor=white.copy(alpha=.15f),contentColor=white)
+      FilledIconButton(onPrevious, Modifier.semantics { contentDescription="Previous track" }, colors=colors) { Glyph(Symbol.Previous) }
+      FilledIconButton(onToggle, Modifier.semantics { contentDescription=if(p.playing) "Pause playback" else "Start playback" }, colors=colors) { Glyph(if(p.playing) Symbol.Pause else Symbol.Play) }
+      FilledIconButton(onNext, Modifier.semantics { contentDescription="Next track" }, colors=colors) { Glyph(Symbol.Next) }
+   }
    val panel: @Composable () -> Unit = {
    Column(Modifier.fillMaxWidth().heightIn(min=deck.coerceAtLeast(0.dp)).then(controls)
-    .padding(horizontal=if (wide) 16.dp else 28.dp).padding(bottom=8.dp),verticalArrangement=Arrangement.SpaceBetween) {
+    .padding(horizontal=if (wide || layout == PlayerTheme.Vinyl) 16.dp else 28.dp).padding(bottom=8.dp),verticalArrangement=Arrangement.SpaceBetween) {
     val source=signal.source
     val format=if(source!=null && source.sampleRate>0) buildList {
      add(source.mimeType?.substringAfter('/')?.uppercase() ?: "Audio");source.bitsPerSample?.let {add("$it-bit")};add(rateLabel(source.sampleRate) + if (source.sampleRate % 1000 == 0) ".0 kHz" else " kHz")
@@ -353,60 +387,62 @@ import kotlinx.coroutines.withContext
      .clip(CircleShape).background(palette.container).clickable { section=2 }.padding(horizontal=12.dp,vertical=5.dp),
      style=MaterialTheme.typography.labelSmall,color=palette.onContainer, textAlign=TextAlign.Center)
     }
-    if (!wide) specs()
+    if (!wide && !rail) specs()
     if(showReplayGainInfo) {
      val replayGain=track?.let {listOfNotNull(it.replayGainTrack?.let {gain -> "Track $gain"},it.replayGainAlbum?.let {gain -> "Album $gain"})}.orEmpty()
      if(replayGain.isNotEmpty()) Text("ReplayGain tags · ${replayGain.joinToString(" · ")}",Modifier.align(Alignment.CenterHorizontally),style=MaterialTheme.typography.labelSmall,color=muted)
     }
-    Row(Modifier.fillMaxWidth().padding(vertical=6.dp), verticalAlignment=Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(end=if (rail) 52.dp else 0.dp).padding(vertical=6.dp), verticalAlignment=Alignment.CenterVertically) {
      AnimatedContent(p.title to p.artist, Modifier.weight(1f).padding(end=8.dp), transitionSpec = {
       if (reducedMotion) fadeIn(tween(120)) togetherWith fadeOut(tween(90))
       else (fadeIn(tween(190, 30)) + slideInVertically(tween(220)) { it / if (poster) 4 else 7 }) togetherWith
        (fadeOut(tween(110)) + slideOutVertically(tween(130)) { -it / 10 })
      }, label="player credits") { (title, artist) ->
       Column {
-       Text(title, Modifier.basicMarquee(), style=if (poster) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleLarge, fontSize=if (poster) 30.sp else 20.sp, maxLines=1, color=white)
+       Text(title, Modifier.basicMarquee(), style=if (poster) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleLarge, fontWeight=FontWeight.Bold, fontSize=if (poster) 30.sp else 20.sp, maxLines=1, color=white)
        Text(artist, Modifier.basicMarquee(initialDelayMillis=2400), style=MaterialTheme.typography.titleMedium,
-        fontSize=18.sp, fontWeight=FontWeight.Medium, maxLines=1, color=muted)
+        fontSize=if (layout == PlayerTheme.Vinyl) 14.sp else 18.sp, fontWeight=FontWeight.Medium, maxLines=1, color=muted)
       }
      }
-     if (!wide) { favorite(); more() }
+     if (!wide && !rail) { favorite(); more() }
     }
-    Column {
-     if (wide) Text("Playing from ${p.album.ifBlank {"Local collection"}}", style=MaterialTheme.typography.labelSmall, maxLines=1, color=muted)
-     if(lines.isNotEmpty()) Text("\u266a  " + (lines.getOrNull(active)?.text?.takeIf { it.isNotBlank() } ?: "Lyrics") + "  \u203a",
-      Modifier.fillMaxWidth().clickable { section=1 }, maxLines=1, overflow=TextOverflow.Ellipsis, style=MaterialTheme.typography.bodyMedium,color=muted)
+    Column(Modifier.padding(end = if (curved) 54.dp else 0.dp)) {
+     if (rail || (wide && layout != PlayerTheme.Vinyl)) Text("Playing from ${p.album.ifBlank {"Local collection"}}", Modifier.padding(end=if (rail) 52.dp else 0.dp), style=MaterialTheme.typography.labelSmall, maxLines=1, color=muted)
+     if(!curved && lines.isNotEmpty()) Text("\u266a  " + (lines.getOrNull(active)?.text?.takeIf { it.isNotBlank() } ?: "Lyrics") + "  \u203a",
+      Modifier.fillMaxWidth().padding(end=if (rail) 52.dp else 0.dp).clickable { section=1 }, maxLines=1, overflow=TextOverflow.Ellipsis, style=MaterialTheme.typography.bodyMedium,color=muted)
      if (wide) {
       Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.SpaceEvenly) {
-       val colors = IconButtonDefaults.filledIconButtonColors(containerColor=white.copy(alpha=.13f),contentColor=white)
-       FilledIconButton(onPrevious, Modifier.semantics { contentDescription="Previous track" }, colors=colors) { Glyph(Symbol.Previous) }
-       FilledIconButton(onToggle, Modifier.semantics { contentDescription=if(p.playing) "Pause playback" else "Start playback" }, colors=colors) { Glyph(if(p.playing) Symbol.Pause else Symbol.Play) }
-       FilledIconButton(onNext, Modifier.semantics { contentDescription="Next track" }, colors=colors) { Glyph(Symbol.Next) }
+       transport()
        favorite(); more(); rotateButton()
       }
-      specs()
      }
-     PlayerProgress(p.currentId, p.durationMs, positionMs, onSeek) {
-      TextButton({section=2}) {
+     if (layout == PlayerTheme.Vinyl && (rail || wide)) {
+      Text(format, Modifier.fillMaxWidth().padding(horizontal=if (rail) 48.dp else 0.dp), color=muted, style=MaterialTheme.typography.labelSmall, maxLines=1, overflow=TextOverflow.Ellipsis, textAlign=TextAlign.Center)
+     } else if (wide || rail) specs()
+     val badge: @Composable () -> Unit = {
+      TextButton({section=2}, colors=ButtonDefaults.textButtonColors(contentColor=white)) {
        Glyph(Symbol.Wave,Modifier.size(16.dp))
        Spacer(Modifier.width(5.dp))
        Text(if(hiRes) "Hi-Res Lossless" else "Signal Path",
         style=MaterialTheme.typography.labelMedium,color=white)
       }
      }
+     if (curved) Box(Modifier.fillMaxWidth(), contentAlignment=Alignment.Center) { badge() }
+     else PlayerProgress(p.currentId, p.durationMs, positionMs, onSeek, tint=white, badge=badge)
     }
-    if (!wide) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically) {
+    if (!wide && !rail) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically) {
      IconButton(onPrevious,Modifier.size(58.dp).semantics {contentDescription="Previous track"}) {Glyph(Symbol.Previous,Modifier.size(41.dp))}
      IconButton(onToggle,Modifier.size(80.dp).semantics {contentDescription=if(p.playing) "Pause playback" else "Start playback"}) {Glyph(if(p.playing) Symbol.Pause else Symbol.Play,Modifier.size(62.dp))}
      IconButton(onNext,Modifier.size(58.dp).semantics {contentDescription="Next track"}) {Glyph(Symbol.Next,Modifier.size(41.dp))}
     }
-    HardwareVolume()
+    if (layout != PlayerTheme.Vinyl) Box(Modifier.padding(end = if (curved) 54.dp else 0.dp)) { HardwareVolume() }
     Row(Modifier.fillMaxWidth().padding(top=4.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
      SymbolButton(Symbol.Lyrics,"Synchronized lyrics",{section=1})
      SymbolButton(Symbol.Route,"Output route and signal path",{section=2})
      SymbolButton(Symbol.Queue,"Up Next queue",{section=3})
     }
-    if (!wide) Text(signal.outputName()+" · "+signal.fidelityLabel(),Modifier.align(Alignment.CenterHorizontally),style=MaterialTheme.typography.labelSmall,color=muted,textAlign=TextAlign.Center)
+    if (!wide && layout == PlayerTheme.Vinyl) Text(signal.outputName(),Modifier.align(Alignment.CenterHorizontally),style=MaterialTheme.typography.labelSmall,color=muted)
+    else if (!wide) Text(signal.outputName()+" · "+signal.fidelityLabel(),Modifier.align(Alignment.CenterHorizontally),style=MaterialTheme.typography.labelSmall,color=muted,textAlign=TextAlign.Center)
     if(p.buffering) LinearProgressIndicator(Modifier.fillMaxWidth())
     p.error?.let {Text(it,color=Color(0xFFFFA4A4))}
    }
@@ -414,24 +450,32 @@ import kotlinx.coroutines.withContext
    if (wide) {
     Row(Modifier.fillMaxSize()) {
      cover()
-     Column(Modifier.weight(1f).fillMaxHeight().topChromeInsets().verticalScroll(scroll), verticalArrangement=Arrangement.Center) { panel() }
+     Column(Modifier.weight(1f).fillMaxHeight().then(if (layout == PlayerTheme.Vinyl) Modifier.statusBarsPadding().padding(top=10.dp) else Modifier.topChromeInsets()).verticalScroll(scroll), verticalArrangement=Arrangement.Center) { panel() }
     }
    } else {
-    if (poster) Box(Modifier.matchParentSize().then(if (reducedMotion) Modifier else Modifier.dockedCover(motion, null)).semantics { contentDescription = "Now Playing artwork"; stateDescription = layout.name }) {
+    if (poster && !curved) Box(Modifier.matchParentSize().then(if (reducedMotion) Modifier else Modifier.dockedCover(motion, null)).semantics { contentDescription = "Now Playing artwork"; stateDescription = layout.name }) {
      PlayerCover(bitmap, Modifier.matchParentSize())
      Box(Modifier.matchParentSize().background(Brush.verticalGradient(.1f to Color.Black.copy(.24f), .28f to Color.Transparent, .48f to Color.Black.copy(.79f), 1f to Color.Black.copy(.94f))))
     }
-    Column(Modifier.fillMaxSize().verticalScroll(scroll)) { cover(); panel() }
+    Box(Modifier.fillMaxSize().verticalScroll(scroll)) {
+     Column { cover(); panel() }
+     if (rail) Column(Modifier.align(Alignment.TopEnd).padding(top = if (curved) hero - 128.dp else hero - 192.dp, end = 12.dp).then(controls),
+      horizontalAlignment = Alignment.CenterHorizontally) {
+      Box(Modifier.background(white.copy(.13f), CircleShape)) { rotateButton() }
+      more(); favorite(); transport()
+     }
+    }
    }
     Column(Modifier.width(pane).then(controls)
-     .then(if (wide && layout == PlayerTheme.Vinyl) Modifier else Modifier.background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.55f),Color.Transparent))))
+     .then(if (layout == PlayerTheme.Vinyl) Modifier else Modifier.background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.55f),Color.Transparent))))
      .topChromeInsets().then(dragHandle),horizontalAlignment=Alignment.CenterHorizontally) {
      Box(Modifier.width(36.dp).height(4.dp).clip(CircleShape).background(white.copy(alpha=.45f)).clickable(onClick=dismiss))
      Row(Modifier.fillMaxWidth().padding(horizontal=if (wide) 8.dp else 16.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
       SymbolButton(Symbol.Down,"Close Now Playing",dismiss)
-      if (wide) Text(signal.outputName(), color=muted, style=MaterialTheme.typography.labelSmall, maxLines=1, overflow=TextOverflow.Ellipsis, modifier=Modifier.weight(1f)) else Text("Playing from ${p.album.ifBlank {"Local collection"}}",Modifier.weight(1f),style=MaterialTheme.typography.labelMedium,maxLines=1,overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center,color=white)
+      if (rail || layout == PlayerTheme.Vinyl) Spacer(Modifier.weight(1f))
+      else if (wide) Text(signal.outputName(), color=muted, style=MaterialTheme.typography.labelSmall, maxLines=1, overflow=TextOverflow.Ellipsis, modifier=Modifier.weight(1f)) else Text("Playing from ${p.album.ifBlank {"Local collection"}}",Modifier.weight(1f),style=MaterialTheme.typography.labelMedium,maxLines=1,overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center,color=white)
       if (hiRes) HiResMark()
-      if (!wide) rotateButton()
+      if (!wide && !rail) rotateButton()
       SymbolButton(Symbol.Album,"Now Playing style",{ styles=true })
      }
     }
@@ -439,12 +483,12 @@ import kotlinx.coroutines.withContext
   }
   }
  }
- if(styles) PlayerThemeSheet(theme, bitmap, { styles=false }) { styles=false; onTheme(it) }
+ if(styles) PlayerThemeSheet(theme, bitmap, p.title, p.artist, { styles=false }) { styles=false; onTheme(it) }
  if(section==2) SignalPathSheet(signal,backend,onBackend,track?.bitrate) { section=0 }
 }
 
 // The hero and mask keep fixed constraints. Only their layer moves with the finger.
-private fun Modifier.dockedCover(motion: PlayerSheetMotion, scroll: ScrollState?) = graphicsLayer {
+private fun Modifier.dockedCover(motion: PlayerSheetMotion, scroll: ScrollState?, masked: Boolean = false) = graphicsLayer {
  val mini = motion.miniCover
  val t = if (mini.isEmpty) 1f else motion.progress
  transformOrigin = TransformOrigin(0f, 0f)
@@ -454,7 +498,7 @@ private fun Modifier.dockedCover(motion: PlayerSheetMotion, scroll: ScrollState?
  scaleY = lerp(mini.height / size.height.coerceAtLeast(1f), 1f, t)
  shape = RoundedCornerShape((10f * (1f - t) / minOf(scaleX, scaleY).coerceAtLeast(.001f)).dp)
  clip = true
- compositingStrategy = CompositingStrategy.Offscreen
+ if (masked) compositingStrategy = CompositingStrategy.Offscreen
 }
 
 private data class QueueRowEntry(val key: String, val track: Track)

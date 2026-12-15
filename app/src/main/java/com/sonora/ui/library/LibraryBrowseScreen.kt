@@ -32,7 +32,7 @@ fun LibraryBrowseScreen(
     onPlay: (List<Track>, String) -> Unit, onPlayGroup: (List<Track>, Boolean) -> Unit,
     onRefresh: () -> Unit, onAddFolder: () -> Unit, onRemoveFolder: (String) -> Unit,
     onCreate: () -> Unit, onPin: (String) -> Unit, hasPermission: Boolean,
-    onPermission: () -> Unit, onSettings: () -> Unit, showBack: Boolean = true, playing: Boolean,
+    onPermission: () -> Unit, onSettings: () -> Unit, showBack: Boolean = true, playing: Boolean, pauseLocal: () -> Unit,
 ) {
     val title = when (destination) {
         "tracks" -> "All tracks"; "albums" -> "Albums"; "artists" -> "Artists"
@@ -87,17 +87,14 @@ fun LibraryBrowseScreen(
                 SymbolButton(Symbol.Pin, if (pinned) "Unpin playlist" else "Pin playlist", { selection?.let(onPin) })
             } else SymbolButton(Symbol.Refresh, "Rescan local library", onRefresh)
         }
-        val focus = LocalFocusManager.current
-        if (destination == "search") TextField(
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
-            colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant),
-            value=query, onValueChange=onQuery, modifier=Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
-            placeholder = { Text("Search library and imports") }, singleLine = true,
-            leadingIcon = { Glyph(Symbol.Search) }, shape = RoundedCornerShape(22.dp),
-            trailingIcon = { if (query.isNotEmpty()) SymbolButton(Symbol.Close, "Clear search", { onQuery("") }) },
+        if (destination == "search") com.sonora.ui.components.SearchField(
+            query = query,
+            onQueryChange = onQuery,
+            onSubmit = {},
+            placeholder = "Search library or paste a track link",
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
         )
+        if (destination == "search") StreamingSearch(query, pauseLocal)
         if (destination in listOf("tracks", "liked", "album", "cueAlbum", "artist", "folder", "playlist")) {
             Text("${displayed.size} tracks · On your device", Modifier.padding(start = 24.dp, top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.padding(horizontal = 24.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

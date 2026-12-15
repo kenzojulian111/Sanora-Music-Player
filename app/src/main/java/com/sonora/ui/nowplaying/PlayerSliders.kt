@@ -36,7 +36,7 @@ import kotlin.math.roundToInt
 @Composable
 internal fun PlayerProgress(
     id: String?, duration: Long, position: () -> Long, seek: (Long) -> Unit,
-    badge: (@Composable () -> Unit)? = null,
+    curved: Boolean = false, tint: Color = Color.White, badge: (@Composable () -> Unit)? = null,
 ) = key(id, duration) {
     val end = duration.coerceAtLeast(1)
     var preview by remember { mutableStateOf<Long?>(null) }
@@ -52,10 +52,10 @@ internal fun PlayerProgress(
         }
     }
     Column {
-        ElasticSlider("Playback position", shown.toFloat() / end, duration > 0,
+        ElasticSlider("Playback position", shown.toFloat() / end, duration > 0, curved = curved, tint = tint,
             onChange = { preview = (it.toDouble() * end).toLong() },
             onFinish = { preview?.let { pending = it; seek(it) }; preview = null })
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(if (curved) Modifier.fillMaxWidth().height(20.dp).padding(horizontal=10.dp) else Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val style = MaterialTheme.typography.labelMedium
             val color = Color.White.copy(alpha = .8f)
             Text(remember(shown / 1000) { time(shown) }, Modifier, style = style, color = color)
@@ -101,7 +101,7 @@ internal fun HardwareVolume() {
 @Composable
 private fun ElasticSlider(
     label: String, value: Float, enabled: Boolean, modifier: Modifier = Modifier,
-    onChange: (Float) -> Unit, onFinish: () -> Unit,
+    curved: Boolean = false, tint: Color = Color.White, onChange: (Float) -> Unit, onFinish: () -> Unit,
 ) {
     val touch = remember { MutableInteractionSource() }
     val dragged by touch.collectIsDraggedAsState()
@@ -128,21 +128,32 @@ private fun ElasticSlider(
         },
         thumb = {},
         track = {
-            Canvas(Modifier.fillMaxWidth().height(12.dp).graphicsLayer {
+            Canvas(Modifier.fillMaxWidth().height(if (curved) 64.dp else 12.dp).graphicsLayer {
                 transformOrigin = TransformOrigin(if (stretch > 0f) 0f else 1f, .5f)
                 scaleX = 1f + abs(stretch) / size.width.coerceAtLeast(1f)
                 scaleY = 1f - .18f * abs(stretch) / 20.dp.toPx()
             }) {
-                val thickness = 4.dp.toPx() * (1f + 1.25f * expand)
+                val thickness = (if (curved) 2.dp else 4.dp).toPx() * (1f + 1.25f * expand)
+                val fraction = if (pressed || dragged) value else fill
+                if (curved) {
+                    fun arc(t: Float, color: Color) {
+                        val path = androidx.compose.ui.graphics.Path()
+                        path.moveTo(0f, size.height * .9f)
+                        path.quadraticTo(size.width * t / 2, size.height * .9f, size.width * t, size.height * (.9f - .8f * t * t))
+                        drawPath(path, color, style = androidx.compose.ui.graphics.drawscope.Stroke(thickness))
+                    }
+                    arc(1f, Color.White.copy(.35f))
+                    arc(fraction, Color.White)
+                    return@Canvas
+                }
                 val start = thickness / 2
                 val end = size.width - start
                 val rtl = layoutDirection == LayoutDirection.Rtl
                 val from = Offset(if (rtl) end else start, center.y)
                 val to = Offset(if (rtl) start else end, center.y)
-                drawLine(Color.White.copy(alpha = .28f), from, to, thickness, StrokeCap.Round)
-                val fraction = if (pressed || dragged) value else fill
+                drawLine(tint.copy(alpha = .28f), from, to, thickness, StrokeCap.Round)
                 val thumb = from + (to - from) * fraction
-                if (fraction > 0f) drawLine(Color.White, from, thumb, thickness, StrokeCap.Round)
+                if (fraction > 0f) drawLine(tint, from, thumb, thickness, StrokeCap.Round)
                 if (expand > 0f) drawCircle(Color.White, 6.dp.toPx() * expand, thumb)
             }
         })

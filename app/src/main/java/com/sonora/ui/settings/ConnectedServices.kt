@@ -46,7 +46,7 @@ internal fun ConnectedServices(theme: PlayerTheme) {
     val access = remember(context) { ComponentName(context, SessionAccess::class.java) }
     val manager = context.getSystemService(MediaSessionManager::class.java)
     val notifications = context.getSystemService(NotificationManager::class.java)
-    var selected by remember { mutableStateOf<String?>(null) }
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var granted by remember { mutableStateOf(false) }
     var controller by remember { mutableStateOf<MediaController?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -84,7 +84,7 @@ internal fun ConnectedServices(theme: PlayerTheme) {
                 Text(if (open == null) "Get app" else "Open")
             }
             if (open != null && granted) TextButton({ selected = if (target == pkg) null else pkg }) {
-                Text(if (target == pkg) "Disconnect" else "Control")
+                Text(if (target == pkg) "Disconnect" else "Connect")
             }
         }
         ProviderAccount(pkg, name, open != null, { selected = it }, target == REMOTE)
@@ -101,7 +101,10 @@ internal fun ConnectedServices(theme: PlayerTheme) {
         val active = controller?.takeIf { it.packageName == target }
         val name = providers.getValue(target)
         if (active == null) Text("No active session. Start playback in $name.")
-        else key(active.sessionToken) { RemotePlayer(active, name, theme) }
+        else key(active.sessionToken) {
+            Text("Connected · $name", style = MaterialTheme.typography.titleMedium)
+            RemotePlayer(active, name, theme)
+        }
     }
 }
 

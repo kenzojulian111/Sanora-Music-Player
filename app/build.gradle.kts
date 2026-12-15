@@ -18,9 +18,14 @@ android {
   manifestPlaceholders["redirectSchemeName"] = "https"
   minSdk = 26
   targetSdk = 36
-  versionCode = 3
-  versionName = "1.2.0"
-  ndk { abiFilters += "arm64-v8a" }
+  versionCode = 4
+  versionName = "1.2.1"
+  ndk {
+   abiFilters += "arm64-v8a"
+   if (providers.gradleProperty("sonoraUniversal").orNull == "true") {
+    abiFilters += listOf("armeabi-v7a", "x86", "x86_64")
+   }
+  }
  }
  packaging.resources.merges += setOf("META-INF/CONTRIBUTORS.md", "META-INF/LICENSE.md")
  buildFeatures { compose = true; buildConfig = true }
@@ -28,6 +33,7 @@ android {
 
 }
 dependencies {
+ implementation("androidx.browser:browser:1.10.0")
  // Keep Room's generated serializers and their default interface methods in the same DEX.
  debugImplementation("androidx.room:room-migration:2.8.4")
  testImplementation("org.json:json:20240303")

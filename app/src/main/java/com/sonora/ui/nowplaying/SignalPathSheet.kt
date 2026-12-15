@@ -11,6 +11,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Color
+import com.sonora.ui.components.liquidGlass
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -27,23 +29,40 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
         return
     }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = androidx.compose.ui.graphics.Color(0xF0151519), contentColor = androidx.compose.ui.graphics.Color.White,
-        scrimColor = androidx.compose.ui.graphics.Color.Black.copy(alpha = .45f),
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp), tonalElevation = 0.dp) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 30.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Signal Path", style = MaterialTheme.typography.headlineMedium)
-                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary.copy(alpha=.14f)) {
-                    Text(signal.fidelityLabel(), Modifier.padding(horizontal=14.dp,vertical=6.dp), color=MaterialTheme.colorScheme.primary, style=MaterialTheme.typography.labelMedium)
+        containerColor = Color.Transparent, contentColor = Color.White, dragHandle = null,
+        scrimColor = Color.Black.copy(alpha = .45f), tonalElevation = 0.dp) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(.82f).padding(horizontal = 14.dp, vertical = 8.dp)
+            .liquidGlass(RoundedCornerShape(28.dp), Color(0xEB16161A)).padding(horizontal = 18.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Spacer(Modifier.width(36.dp).height(4.dp).background(Color.White.copy(.35f), CircleShape))
+            Text("Audio Pipeline", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleLarge)
+            Text("Live signal path for current audio", Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            val stream = signal.clientStream
+            Row(Modifier.fillMaxWidth().background(Color.White.copy(.065f), RoundedCornerShape(20.dp)).padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                val accent = MaterialTheme.colorScheme.primary
+                Box(Modifier.size(72.dp).background(accent.copy(.07f), CircleShape), contentAlignment = Alignment.Center) {
+                    val rate = stream.actualRate?.takeIf { it > 0 && stream.streamState != "Closed" }
+                    androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                        drawArc(if (rate == null) Color.Gray else accent, 130f, 280f, false,
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(rate?.let { rateLabel(it) } ?: "--", style = MaterialTheme.typography.titleMedium)
+                        Text("kHz", style = MaterialTheme.typography.labelSmall, color = accent)
+                    }
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("STREAM RATE", style = MaterialTheme.typography.labelSmall, color = accent)
+                    Text(signal.fidelityLabel(), style = MaterialTheme.typography.titleMedium)
+                    Text(signal.outputName(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            val native = signal.pipeline != null
             val report = remember(signal,bitrate) { signal.report(bitrate) }
             report.stages.forEachIndexed { i, stage ->
                 SignalStage("0"+(i+1), stage.label, stage.title, stage.facts)
             }
-            Text(signal.outputName(), style=MaterialTheme.typography.titleMedium)
-            val stream = signal.clientStream
             Text("Route ID " + (stream.routedDeviceId ?: "unknown") + " / Session " + (stream.sessionId ?: "unknown"), style=MaterialTheme.typography.bodySmall)
             GlassSurface {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -72,7 +91,7 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
                 }
                 if (expanded.value) {
                     Text("Follow Source · ${trace.phase.name.lowercase().replace('_', ' ')}", style = MaterialTheme.typography.titleSmall)
-                    if (native || stream.backend.contains("Media3")) Text(signal.detail, style = MaterialTheme.typography.bodySmall)
+                    if (signal.pipeline != null) Text(signal.detail, style = MaterialTheme.typography.bodySmall)
                     for (attempt in trace.attempts) {
                         Text(attempt.description(), style = MaterialTheme.typography.bodySmall)
                     }
@@ -95,6 +114,8 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
                 Row { ReplayGainMode.entries.forEach { mode -> FilterChip(s.mode==mode,{save(s.copy(mode=mode))},label={Text(mode.name)},enabled=!s.locked) } }
             }
 
+        }
+            TextButton(onDismiss, Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Done", color = Color.White) }
         }
     }
 }
