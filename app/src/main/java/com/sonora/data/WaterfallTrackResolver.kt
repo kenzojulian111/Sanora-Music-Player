@@ -81,7 +81,10 @@ class WaterfallTrackResolver(
         val artist = fold(row.artist.substringBefore(','))
         return tracks.mapNotNull { track ->
             val unknown = youtube && track.durationMs <= 0
-            if (!unknown && abs(track.durationMs - row.durationMs) > 3000) return@mapNotNull null
+            // YouTube durations routinely differ by a few seconds (intros,
+            // fades); only reject beyond that when the duration is known.
+            val tolerance = if (youtube) 5000L else 3000L
+            if (!unknown && abs(track.durationMs - row.durationMs) > tolerance) return@mapNotNull null
             val t = similarity(title, fold(track.title))
             val a = similarity(artist, fold(track.artist.substringBefore(',')))
             val eligible = when {

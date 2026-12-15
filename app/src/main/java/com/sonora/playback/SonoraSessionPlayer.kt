@@ -8,6 +8,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import com.sonora.core.audio.EngineState
+import com.sonora.data.Track
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.sync.Mutex
@@ -15,7 +16,7 @@ import kotlinx.coroutines.sync.withLock
 
 /** Media3 session facade; this class never decodes or renders PCM. */
 class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val scope: CoroutineScope,
- private val requestFocus: ()->Boolean, private val recordListening: (String,Long,Long)->Unit = {_,_,_->},
+ private val requestFocus: ()->Boolean, private val recordListening: (Track?,Long,Long)->Unit = {_,_,_->},
  private val abandonFocus: ()->Unit = {}): SimpleBasePlayer(Looper.getMainLooper()) {
  private val controls=Mutex()
  private var items=emptyList<MediaItem>()
@@ -32,6 +33,16 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
  private var lastHistoryPosition=0L
  private var historyCounted=false
  private var historyAccumulated=0L
+ private var historyTrack: Track?=null
+ /** Title/artist/album snapshot of a queue item, carried into history writes. */
+ private fun snapshotOf(item: MediaItem?, id: String?): Track? {
+  if (item == null || id == null) return null
+  val meta = item.mediaMetadata
+  val cfg = item.localConfiguration
+  return Track(id, cfg?.uri?.toString().orEmpty(), meta.title?.toString().orEmpty(),
+   meta.artist?.toString().orEmpty(), meta.albumTitle?.toString().orEmpty(),
+   coordinator.progress.value.durationMs, cfg?.mimeType, meta.artworkUri?.toString(), folder = "Streamed")
+ }
  private var playVersion=0L
  private var sourceVersion=0L
  private var seekVersion=0L
@@ -73,12 +84,12 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
    val id=items.getOrNull(index)?.mediaId?.takeUnless { it.startsWith("fixture:") }
    val currentPosition=coordinator.progress.value.positionMs
    if(id!=historyId) {
-    if(historyId!=null && historyAccumulated>0) recordListening(historyId!!,0,historyAccumulated)
-    historyAccumulated=0;historyId=id;historyCounted=false
+    if(historyId!=null && historyAccumulated>0) recordListening(historyTrack,0,historyAccumulated)
+    historyAccumulated=0;historyId=id;historyCounted=false;historyTrack=snapshotOf(items.getOrNull(index),id)
    } else if(ready && coordinator.state.value in listOf(EngineState.Playing,EngineState.Draining) && currentPosition>lastHistoryPosition) {
-    if(!historyCounted && id!=null) {recordListening(id,1,0);historyCounted=true}
+    if(!historyCounted && id!=null) {recordListening(historyTrack,1,0);historyCounted=true}
     historyAccumulated+=minOf((now-historyAt).coerceAtLeast(0),currentPosition-lastHistoryPosition)
-    if(historyAccumulated>=1000) {id?.let {recordListening(it,0,historyAccumulated)};historyAccumulated=0}
+    if(historyAccumulated>=1000) {id?.let {recordListening(historyTrack,0,historyAccumulated)};historyAccumulated=0}
    }
    historyAt=now;lastHistoryPosition=currentPosition
    if (atEnd()) controls.withLock { if (atEnd()) advance() }

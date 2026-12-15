@@ -14,7 +14,10 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-enum class ActiveEngineType { NATIVE_FLAC, MEDIA3_FALLBACK }
+enum class ActiveEngineType { NATIVE_FLAC, MEDIA3_FALLBACK, PCM_BRIDGE }
+
+/** A muted video stream belonging to the current track, for blurred player backgrounds. */
+data class VideoBackgroundSource(val url: String, val headers: Map<String, String>, val mimeType: String?)
 
 /** Process bus only; playback policy and engine construction belong to PlaybackService. */
 object PlaybackRuntime {
@@ -45,6 +48,7 @@ class EngineCoordinator(
         ) else Media3FallbackEngine(context)
     },
     private val flacProbe: (suspend (Uri) -> Boolean)? = null,
+    private val createBridgeEngine: () -> SonoraPlaybackEngine = { MediaCodecPcmEngine(context) },
 ) {
     private val mutex = Mutex()
     private var engine: SonoraPlaybackEngine? = null
@@ -77,6 +81,8 @@ class EngineCoordinator(
     val error = mutableError.asStateFlow()
     private val engineType = MutableStateFlow<ActiveEngineType?>(null)
     val activeEngineType = engineType.asStateFlow()
+    private val mutableVideoBackground = MutableStateFlow<VideoBackgroundSource?>(null)
+    val videoBackground = mutableVideoBackground.asStateFlow()
     val diagnostics = PlaybackRuntime.diagnostics.asStateFlow()
     val preferredNativeBackend = PlaybackRuntime.backend.asStateFlow()
 
@@ -88,11 +94,12 @@ class EngineCoordinator(
         engine = null
         // NonCancellable prevents an interrupted handoff from leaving either renderer alive.
         try {
-            if (old is NativeFlacPlaybackEngine) withContext(Dispatchers.IO) { old.close() }
+            if (old is NativeFlacPlaybackEngine || old is MediaCodecPcmEngine) withContext(Dispatchers.IO) { old.close() }
             else withContext(Dispatchers.Main.immediate) { old?.close() }
         } finally {
             if (old != null) publishDiagnostics(old.diagnostics.value)
             engineType.value = null
+            mutableVideoBackground.value = null
             val ownership = PlaybackRuntime.outputOwner
             if (ownership.holdsLock(this@EngineCoordinator)) ownership.unlock(this@EngineCoordinator)
         }
@@ -178,6 +185,7 @@ class EngineCoordinator(
             var streamMime: String? = null
             val isYtm = uri.scheme == "ytm"
             val isAddon = uri.scheme == "addon"
+            val isDrive = uri.scheme == "drive"
             if (isYtm) {
                 val videoId = uri.pathSegments.singleOrNull()?.takeIf { it.isNotBlank() }
                     ?: throw IOException("Invalid YouTube Music track")
@@ -185,6 +193,19 @@ class EngineCoordinator(
                     ?: throw IOException("YouTube Music stream unavailable")
                 playbackUri = Uri.parse(extracted.url)
                 streamHeaders = extracted.headers
+                streamMime = extracted.mimeType
+                // Video is fetched on the side (its own extraction) so asking
+                // for it can never break or delay the audio stream.
+                scope.launch {
+                    val video = YtmStreamResolver.extractVideo(context, videoId)
+                    val url = video?.videoUrl
+                    if (url != null && current == uri) {
+                        mutableVideoBackground.value = VideoBackgroundSource(url, video.headers, video.videoMimeType)
+                        Log.i("SonoraCoordinator", "video background ready for $videoId")
+                    } else {
+                        Log.i("SonoraCoordinator", "no video background for $videoId")
+                    }
+                }
             } else if (isAddon) {
                 // Addon tracks (FLAC/AAC/MP4 from a user-configured addon
                 // server) mint their stream URL per open, like YouTube Music.
@@ -197,24 +218,61 @@ class EngineCoordinator(
                 playbackUri = Uri.parse(extracted.url)
                 streamHeaders = extracted.headers
                 streamMime = extracted.mimeType
+            } else if (isDrive) {
+                // Shared Google Drive file: stream the direct-download URL
+                // through Media3 (no expiry minting; the link stays valid).
+                val id = uri.authority?.takeIf { it.isNotBlank() }
+                    ?: throw IOException("Invalid Google Drive track")
+                playbackUri = Uri.parse(DriveLink.downloadUrl(id))
             }
             val native = !isYtm && !isAddon && (uri.scheme == "qobuz" || (!forceMedia3 && (flacProbe?.invoke(uri) ?: isFlac(uri, trackMime))))
+            // Streamed AAC/Opus (YTM, non-FLAC addons) can be decoded by
+            // MediaCodec into the native output engine instead of Media3's
+            // AudioTrack. FLAC addons stay excluded: the bridge is PCM16.
+            val bridgeMime = streamMime.orEmpty()
+            val useBridge = !forceMedia3 && !isDrive && (isYtm || isAddon) &&
+                "flac" !in bridgeMime && listOf("aac", "mp4", "opus", "webm", "mp3", "mpeg", "ogg").any { it in bridgeMime }
             // Construction is synchronous on the service looper; ownership is recorded before open suspends.
             PlaybackRuntime.outputOwner.lock(this)
             PlaybackRuntime.diagnostics.value = AudioSignalPathDiagnostics()
-            val selected = createEngine(native)
+            var selected: SonoraPlaybackEngine = if (useBridge) createBridgeEngine() else createEngine(native)
             if (selected is Media3FallbackEngine) {
                 selected.setStreamHeaders(streamHeaders)
                 selected.setNextMimeType(streamMime)
             }
+            if (selected is MediaCodecPcmEngine) {
+                selected.setStreamHeaders(streamHeaders)
+                selected.setNextMimeType(streamMime)
+            }
             engine = selected
-            engineType.value = if (native) ActiveEngineType.NATIVE_FLAC else ActiveEngineType.MEDIA3_FALLBACK
+            engineType.value = when {
+                useBridge -> ActiveEngineType.PCM_BRIDGE
+                native -> ActiveEngineType.NATIVE_FLAC
+                else -> ActiveEngineType.MEDIA3_FALLBACK
+            }
             if(selected is NativeFlacPlaybackEngine) withContext(Dispatchers.IO) {
                 val audio=context.getSystemService(android.media.AudioManager::class.java)
                 PlaybackRuntime.backend.value=DeviceAudioProfileStore(context).load(com.sonora.audio.HardwareAudioProfiler.inspect(audio)).backend
             }
-            val result = selected.open(playbackUri, preferredNativeBackend.value)
+            var result = selected.open(playbackUri, preferredNativeBackend.value)
             currentCoroutineContext().ensureActive()
+            if (result.isFailure && useBridge) {
+                // The bridge is progressive hardening, not a requirement: if
+                // MediaCodec/native PCM ingress cannot open this stream, fall
+                // back to the proven Media3 path for the same track.
+                Log.i("SonoraCoordinator", "PCM bridge open failed (${result.exceptionOrNull()?.message}); falling back to Media3")
+                disposeLocked()
+                val fallbackEngine = createEngine(false)
+                if (fallbackEngine is Media3FallbackEngine) {
+                    fallbackEngine.setStreamHeaders(streamHeaders)
+                    fallbackEngine.setNextMimeType(streamMime)
+                }
+                selected = fallbackEngine
+                engine = selected
+                engineType.value = ActiveEngineType.MEDIA3_FALLBACK
+                result = selected.open(playbackUri, preferredNativeBackend.value)
+                currentCoroutineContext().ensureActive()
+            }
             if (result.isSuccess && restore != null) {
                 val head = restore.head
                 val info = result.getOrThrow()
@@ -418,7 +476,7 @@ class EngineCoordinator(
                 store.save(store.load(profile).copy(backend=value))
             }
             PlaybackRuntime.backend.value = value
-            if (engineType.value == ActiveEngineType.NATIVE_FLAC) reopenLocked()
+            if (engineType.value == ActiveEngineType.NATIVE_FLAC || engineType.value == ActiveEngineType.PCM_BRIDGE) reopenLocked()
         }
     } } }
     fun selectFallback(value: Boolean) { scope.launch { mutex.withLock {

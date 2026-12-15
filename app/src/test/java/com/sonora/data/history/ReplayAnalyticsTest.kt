@@ -30,4 +30,12 @@ class ReplayAnalyticsTest {
   assertEquals(10000L,a.add("a",10000,26000)!!.second)
  }
  @Test fun durationLabels() {assertEquals("3h 2m",durationLabel(3*60*60*1000L+2*60*1000));assertEquals("15m",durationLabel(15*60*1000L))}
+ @Test fun streamedTracksCountFromSnapshotWithoutLibraryTrack() {
+  val streamed=PlaybackHistoryEntity("e1","ytm:abc",1,120000,21,"2026-01-03",title="Streamed Song",artist="Streamer",album="Cloud Album")
+  val result=ReplayAnalytics.calculate(listOf(streamed,event("a",2,60000,20,"2026-01-03")),tracks)
+  assertEquals(180000,result.listenedMs);assertEquals(2,result.plays)
+  assertEquals("Streamed Song",result.songs.first().name);assertEquals("Streamer",result.songs.first().subtitle)
+  assertEquals("Streamer",result.artists.first().name);assertEquals("Cloud Album",result.albums.first().name)
+  assertEquals(2,result.distinctSongs)
+ }
 }

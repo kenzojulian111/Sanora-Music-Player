@@ -125,6 +125,7 @@ fun SonoraAppScaffold(
     ytmLibrary: StateFlow<YtmLibraryUiState> = MutableStateFlow(YtmLibraryUiState()),
     ytmExplore: StateFlow<YtmExploreUiState> = MutableStateFlow(YtmExploreUiState()),
     addonSearch: StateFlow<AddonSearchUiState> = MutableStateFlow(AddonSearchUiState()),
+    driveSearch: StateFlow<com.sonora.player.DriveSearchUiState> = MutableStateFlow(com.sonora.player.DriveSearchUiState()),
     onRefreshYtmHome: () -> Unit = {}, onRefreshYtmLibrary: () -> Unit = {}, onRefreshYtmExplore: () -> Unit = {},
     onLoadYtmBrowse: (String, String?) -> Unit = { _, _ -> },
     onEnqueueTrack: (Track, Boolean) -> Unit = { _, _ -> },
@@ -191,6 +192,7 @@ fun SonoraAppScaffold(
     val ytmLibraryState by ytmLibrary.collectAsStateWithLifecycle()
     val ytmExploreState by ytmExplore.collectAsStateWithLifecycle()
     val addonSearchState by addonSearch.collectAsStateWithLifecycle()
+    val driveSearchState by driveSearch.collectAsStateWithLifecycle()
     // Returning Home re-checks the YouTube Music account (sign-in may have
     // just happened in Settings) and tops up its feeds within their caches.
     LaunchedEffect(current.root, current.destination) {
@@ -217,6 +219,11 @@ fun SonoraAppScaffold(
     }
     fun playAddonSong(song: com.sonora.addon.AddonSong) {
         val track = song.toTrack()
+        onPlaySelection(listOf(track), track.id)
+    }
+    fun playDrive(id: String) {
+        val uri = com.sonora.playback.DriveLink.trackUri(id)
+        val track = Track(uri, uri, "Google Drive audio", "Google Drive", "Shared link", 0, null, null)
         onPlaySelection(listOf(track), track.id)
     }
     val motion = rememberPlayerMotion(now) { now = it }
@@ -290,6 +297,7 @@ fun SonoraAppScaffold(
                                     ytmSearchState = ytmSearchState, ytmBrowseState = ytmBrowseState,
                                     onPlayYtmSong = { playYtmSong(it) },
                                     addonSearchState = addonSearchState, onPlayAddonSong = { playAddonSong(it) },
+                                    driveSearchState = driveSearchState, onPlayDrive = { playDrive(it) },
                                 )
                                 route.root == 1 -> ExploreScreen(
                                     ytmExplore = ytmExploreState,

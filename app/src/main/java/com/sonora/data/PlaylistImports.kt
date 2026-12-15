@@ -28,9 +28,21 @@ internal class PlaylistImports(context: Context) {
         // Signed-out is recorded as UNAUTH by the resolver's trace, exactly
         // like a Qobuz account that is not active.
         if (!ytmStore.isSignedIn) throw SecurityException("YouTube Music is not signed in")
-        YtmParser.songsDeep(ytmClient.search(query)).map {
-            WaterfallTrackResolver.YtmCandidate(it.toTrack(), it.videoType)
+        // Search every catalogue shelf, not just the mixed first page: the
+        // ALL page alone often misses the actual song/video match.
+        val byId = LinkedHashMap<String, WaterfallTrackResolver.YtmCandidate>()
+        val all = YtmParser.songsDeep(ytmClient.search(query))
+        all.forEach { byId.putIfAbsent(it.videoId, WaterfallTrackResolver.YtmCandidate(it.toTrack(), it.videoType)) }
+        for (filter in listOf(com.sonora.ytm.YtmSearchFilter.SONG, com.sonora.ytm.YtmSearchFilter.VIDEO)) {
+            try {
+                YtmParser.songsDeep(ytmClient.search(query, filter)).forEach {
+                    byId.putIfAbsent(it.videoId, WaterfallTrackResolver.YtmCandidate(it.toTrack(), it.videoType))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) { /* the ALL results still count */ }
         }
+        byId.values.toList()
     })
 
     suspend fun importPlaylist(url: String, enrich: Boolean, progress: (String) -> Unit): String {

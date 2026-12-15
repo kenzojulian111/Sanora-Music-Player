@@ -13,7 +13,7 @@ import com.sonora.R
 @OptIn(ExperimentalTextApi::class)
 private val sonoraSans = FontFamily(
     listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold, FontWeight.ExtraBold).map { weight ->
-        Font(R.font.sonora_roboto, weight = weight, variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)))
+        Font(R.font.plus_jakarta_sans, weight = weight, variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)))
     },
 )
 
@@ -32,12 +32,12 @@ val SonoraTypography = Typography(
     headlineMedium = sonoraType(28, 34, FontWeight.Bold, -0.35f),
     headlineSmall = sonoraType(24, 30, FontWeight.Bold, -0.25f),
     titleLarge = sonoraType(21, 28, FontWeight.Bold, -0.2f),
-    titleMedium = sonoraType(16, 22, FontWeight.SemiBold),
-    titleSmall = sonoraType(14, 20, FontWeight.Medium),
-    bodyLarge = sonoraType(16, 24),
-    bodyMedium = sonoraType(14, 21),
-    bodySmall = sonoraType(12, 18),
-    labelLarge = sonoraType(14, 20, FontWeight.Medium),
-    labelMedium = sonoraType(12, 18, FontWeight.Medium),
-    labelSmall = sonoraType(11, 16, FontWeight.Medium),
+    titleMedium = sonoraType(17, 23, FontWeight.SemiBold),
+    titleSmall = sonoraType(15, 21, FontWeight.SemiBold),
+    bodyLarge = sonoraType(17, 25, FontWeight.Medium),
+    bodyMedium = sonoraType(15, 22, FontWeight.Medium),
+    bodySmall = sonoraType(13, 19, FontWeight.Medium),
+    labelLarge = sonoraType(15, 21, FontWeight.SemiBold),
+    labelMedium = sonoraType(13, 19, FontWeight.SemiBold),
+    labelSmall = sonoraType(12, 17, FontWeight.SemiBold),
 )

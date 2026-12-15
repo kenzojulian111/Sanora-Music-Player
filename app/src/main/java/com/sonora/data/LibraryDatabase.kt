@@ -70,7 +70,7 @@ data class ReadingOverride(val trackId:String,val token:String,val kana:String)
  @Query("DELETE FROM folders WHERE uri=:uri") suspend fun removeFolder(uri: String)
  @Query("DELETE FROM tracks WHERE id IN (:ids)") suspend fun remove(ids: List<String>)
 }
-@Database(entities=[TrackEntity::class,ScannedFolderEntity::class,PlayHistoryEntity::class,FavoriteEntity::class,PlaylistEntity::class,PlaylistTrackEntity::class,com.sonora.data.history.PlaybackHistoryEntity::class,CachedLyricsEntity::class,ReadingOverride::class,ImportedPlaylistEntity::class,ImportedPlaylistTrackEntity::class],views=[AlbumEntity::class,ArtistEntity::class],version=8,exportSchema=true)
+@Database(entities=[TrackEntity::class,ScannedFolderEntity::class,PlayHistoryEntity::class,FavoriteEntity::class,PlaylistEntity::class,PlaylistTrackEntity::class,com.sonora.data.history.PlaybackHistoryEntity::class,CachedLyricsEntity::class,ReadingOverride::class,ImportedPlaylistEntity::class,ImportedPlaylistTrackEntity::class],views=[AlbumEntity::class,ArtistEntity::class],version=9,exportSchema=true)
 abstract class LibraryDatabase: RoomDatabase() {
  abstract fun imports(): ImportDao
  abstract fun library(): LibraryDao
@@ -145,6 +145,15 @@ abstract class LibraryDatabase: RoomDatabase() {
     db.execSQL("""CREATE UNIQUE INDEX IF NOT EXISTS idx_playlist_position ON imported_playlist_tracks(playlist_id, position_index)""")
     db.execSQL("""CREATE INDEX IF NOT EXISTS idx_normalized_key ON imported_playlist_tracks(normalized_key)""")
     db.execSQL("""CREATE INDEX IF NOT EXISTS idx_playlist_id ON imported_playlist_tracks(playlist_id)""")
+   }
+  },object: androidx.room.migration.Migration(8,9) {
+   override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+    // Streamed-track snapshots so Replay can count songs that never enter
+    // the local library (YouTube Music, addons, Drive links).
+    db.execSQL("ALTER TABLE playback_events ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+    db.execSQL("ALTER TABLE playback_events ADD COLUMN artist TEXT NOT NULL DEFAULT ''")
+    db.execSQL("ALTER TABLE playback_events ADD COLUMN album TEXT NOT NULL DEFAULT ''")
+    db.execSQL("ALTER TABLE playback_events ADD COLUMN artworkUri TEXT")
    }
   })
  }

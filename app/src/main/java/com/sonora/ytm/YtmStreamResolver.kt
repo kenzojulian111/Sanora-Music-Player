@@ -19,6 +19,7 @@ import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -53,6 +54,9 @@ object YtmStreamResolver {
         val clientName: String,
         val profileId: String,
         val headers: Map<String, String>,
+        /** Separate video stream for the same track, when the extractor found one. */
+        val videoUrl: String? = null,
+        val videoMimeType: String? = null,
     )
 
     @Volatile private var initialized = false
@@ -204,7 +208,7 @@ object YtmStreamResolver {
      * @throws com.metrolist.innertubex.extraction.StreamResolveException when
      *   InnerTubeX exhausted its catalog.
      */
-    suspend fun extract(context: Context, videoId: String, maxKbps: Int = Int.MAX_VALUE): Extracted? {
+    suspend fun extract(context: Context, videoId: String, maxKbps: Int = Int.MAX_VALUE, wantVideo: Boolean = false): Extracted? {
         ensureInit(context)
         val activeStore = checkNotNull(store) { "YtmStreamResolver not initialized" }
         val activeClient = checkNotNull(client) { "YtmStreamResolver not initialized" }
@@ -216,7 +220,8 @@ object YtmStreamResolver {
         )
         val stream = extractor.extract(
             videoId = videoId,
-            hints = ContentHints().withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true),
+            hints = (if (wantVideo) ContentHints().copy(wantVideo = true, maxVideoHeight = 720) else ContentHints())
+                .withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true),
             excludedClients = excludedFor(videoId),
             audioQuality = if (maxKbps <= LOW_KBPS) AudioQuality.LOW else AudioQuality.AUTO,
             clientPlaybackNonce = generateClientPlaybackNonce(),
@@ -231,11 +236,31 @@ object YtmStreamResolver {
             clientName = stream.clientName,
             profileId = stream.profileId,
             headers = stream.headers,
+            videoUrl = stream.videoUrl?.takeIf { it.isNotBlank() },
+            videoMimeType = stream.videoMimeType,
         )
         if (minted.size >= MAX_REMEMBERED) minted.clear()
         minted[extracted.url] = extracted
+        extracted.videoUrl?.let { minted[it] = extracted }
+        Log.i(TAG, "extract ${stream.videoId}: audio=${extracted.kbps}kbps hasVideo=${extracted.videoUrl != null} videoHeight=${stream.videoHeight}")
         return extracted
     }
+
+    /**
+     * Best-effort second extraction for the track's video stream, used for
+     * blurred player backgrounds. Kept separate from the audio extraction:
+     * asking for video makes some clients discard their audio, so a video
+     * failure must never break playback.
+     */
+    suspend fun extractVideo(context: Context, videoId: String): Extracted? =
+        try {
+            extract(context, videoId, wantVideo = true)?.takeIf { it.videoUrl != null }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.i(TAG, "video extraction unavailable for $videoId: ${e.message}")
+            null
+        }
 
     /** Headers the media fetch for [url] must carry, when InnerTubeX minted it. */
     fun headersFor(url: String): Map<String, String>? = minted[url]?.headers

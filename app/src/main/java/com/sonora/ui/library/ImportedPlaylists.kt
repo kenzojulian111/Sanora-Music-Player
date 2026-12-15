@@ -88,6 +88,7 @@ internal fun ImportedPlaylists(
             "LOCAL" -> "LOCAL"
             "QOBUZ" -> "QOBUZ"
             "YTM", "YOUTUBE" -> "YTM"
+            "ADDON" -> "ADDON"
             else -> "NO_SOURCE"
         }
         val retry = origin == "NO_SOURCE" || failed == row.id

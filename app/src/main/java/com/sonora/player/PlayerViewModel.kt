@@ -32,6 +32,7 @@ data class YtmBrowseUiState(val browseId: String?=null,val title: String="",val 
 data class YtmLibraryUiState(val liked: List<YtmSong> = emptyList(),val playlists: List<com.sonora.ytm.YtmShelfItem> = emptyList(),val loading: Boolean=false)
 data class YtmExploreUiState(val sections: List<com.sonora.ytm.YtmMoodSection> = emptyList(),val loading: Boolean=false)
 data class AddonSearchUiState(val loading: Boolean=false,val songs: List<com.sonora.addon.AddonSong> = emptyList(),val error: String?=null)
+data class DriveSearchUiState(val driveId: String?=null)
 
 class PlayerViewModel(application: Application): AndroidViewModel(application) {
  private val scanner=FlacLibraryScanner(application)
@@ -61,7 +62,18 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
     val directId=Regex("https://(?:(?:music[.]|www[.])?youtube[.]com/watch[?]v=|youtu[.]be/)([a-zA-Z0-9_-]{11})(?:[?&].*)?").matchEntire(q)?.groupValues?.get(1)
     val songs=mutableListOf<com.sonora.ytm.YtmSong>()
     if(directId!=null) runCatching {YtmParser.parseWatchQueue(ytmClient.next(directId))}.getOrDefault(emptyList()).firstOrNull()?.let {songs+=it}
-    if(directId==null) songs+=YtmParser.songsDeep(ytmClient.search(q))
+    if(directId==null) {
+     songs+=YtmParser.songsDeep(ytmClient.search(q))
+     // The ALL response is one mixed page (top results, videos, albums...);
+     // the dedicated Songs filter returns a much longer song shelf. Merge
+     // both, ALL order first, deduped when emitted below.
+     try { songs+=YtmParser.songsDeep(ytmClient.search(q,com.sonora.ytm.YtmSearchFilter.SONG)) }
+     catch(e: CancellationException) {throw e}
+     catch(_: Exception) { /* keep the ALL results */ }
+     try { songs+=YtmParser.songsDeep(ytmClient.search(q,com.sonora.ytm.YtmSearchFilter.VIDEO)) }
+     catch(e: CancellationException) {throw e}
+     catch(_: Exception) { /* keep songs from ALL + SONG */ }
+    }
     emit(YtmSearchUiState(songs=songs.distinctBy {it.videoId}))
    } catch(e: CancellationException) {throw e}
    catch(e: Exception) {emit(YtmSearchUiState(error="YouTube Music search unavailable. Check your connection."))}
@@ -80,6 +92,9 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
    catch(e: Exception) {emit(AddonSearchUiState(error="Addon search unavailable."))}
   }
  }.flowOn(Dispatchers.IO).stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),AddonSearchUiState())
+ // A pasted Google Drive shared-file link surfaces as one playable row.
+ val driveSearch=searchQuery.map {query -> DriveSearchUiState(com.sonora.playback.DriveLink.parseId(query))}
+  .stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),DriveSearchUiState())
  private val mutableYtmHome=MutableStateFlow(YtmHomeUiState())
  val ytmHome=mutableYtmHome.asStateFlow()
  private var ytmHomeLoadedAt=0L

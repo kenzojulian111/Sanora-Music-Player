@@ -76,7 +76,7 @@ class PlaybackService: MediaSessionService() {
   }
  }
  private val plays=com.sonora.data.history.MeaningfulPlayAccumulator()
- private val historyWrites= kotlinx.coroutines.channels.Channel<Triple<String,Long,Long>>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+ private val historyWrites= kotlinx.coroutines.channels.Channel<Triple<com.sonora.data.Track?,Long,Long>>(kotlinx.coroutines.channels.Channel.UNLIMITED)
  private var focusHeld=false
  private lateinit var focus: AudioFocusRequest
  private fun abandonFocus() {
@@ -114,11 +114,12 @@ class PlaybackService: MediaSessionService() {
    .setWillPauseWhenDucked(true).setAcceptsDelayedFocusGain(false).setOnAudioFocusChangeListener(focusListener).build()
   scope.launch(Dispatchers.IO) {
    val db=com.sonora.data.LibraryDatabase.get(this@PlaybackService)
-   for((id,count,ms) in historyWrites) {
+   for((snap,count,ms) in historyWrites) {
+     val id = snap?.id ?: continue
     val now=System.currentTimeMillis()
     if(count>0) plays.begin(id,now)
     plays.add(id,ms,now)?.let {(event,delta) ->
-     db.withTransaction {db.history().put(event);db.library().record(id,if(event.listenedDurationMs==delta) 1 else 0,delta,now)}
+     db.withTransaction {db.history().put(event.copy(title = snap?.title.orEmpty(), artist = snap?.artist.orEmpty(), album = snap?.album.orEmpty(), artworkUri = snap?.artworkUri));db.library().record(id,if(event.listenedDurationMs==delta) 1 else 0,delta,now)}
     }
    }
   }

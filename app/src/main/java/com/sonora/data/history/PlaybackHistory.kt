@@ -7,7 +7,10 @@ import java.time.*
 
 @Entity(tableName="playback_events",indices=[Index("playedAtEpochMs"),Index("trackId")])
 data class PlaybackHistoryEntity(@PrimaryKey val eventId: String,val trackId: String,val playedAtEpochMs: Long,
- val listenedDurationMs: Long,val hourOfDay: Int,val dateKey: String)
+ val listenedDurationMs: Long,val hourOfDay: Int,val dateKey: String,
+ // Snapshot of the played track, so streamed songs (YouTube Music, addons,
+ // Drive) count in Replay even though they are not in the local library.
+ val title: String="",val artist: String="",val album: String="",val artworkUri: String?=null)
 @Dao interface PlaybackHistoryDao {
  @Query("SELECT * FROM playback_events WHERE playedAtEpochMs >= :since ORDER BY playedAtEpochMs DESC")
  fun observe(since: Long): Flow<List<PlaybackHistoryEntity>>
@@ -40,7 +43,7 @@ data class ReplaySummary(val listenedMs: Long=0,val plays: Int=0,val songs: List
 object ReplayAnalytics {
  fun calculate(events: List<PlaybackHistoryEntity>,tracks: List<Track>): ReplaySummary {
   val byId=tracks.associateBy {it.id}
-  val known=events.mapNotNull {e -> byId[e.trackId]?.let {e to it}}
+  val known=events.mapNotNull {e -> (byId[e.trackId] ?: e.streamedTrack())?.let {e to it}}
   fun ranks(key: (Track)->String,subtitle: (Track)->String): List<ReplayRank> = known.groupBy {key(it.second)}.map { (name,items) ->
    ReplayRank(name,subtitle(items.first().second),items.sumOf {it.first.listenedDurationMs},items.size,items.first().second)
   }.sortedWith(compareByDescending<ReplayRank> {it.plays}.thenByDescending {it.listenedMs}.thenBy {it.name}).take(5)
@@ -55,6 +58,11 @@ object ReplayAnalytics {
    hours.maxByOrNull {it.value}?.key,peakDay?.key,peakDay?.value ?: 0)
  }
 }
+/** Rebuilds the played track from the event snapshot when it is not in the local library. */
+fun PlaybackHistoryEntity.streamedTrack(): Track? =
+ if (title.isBlank()) null
+ else Track(trackId, "", title, artist.ifBlank { "Unknown artist" }, album, 0, null, artworkUri, folder = "Streamed")
+
 /** One event per meaningful listening session. No event for skipped tracks under 15 seconds. */
 class MeaningfulPlayAccumulator(private val thresholdMs: Long=15000) {
  var trackId: String?=null;private set

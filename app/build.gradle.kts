@@ -117,6 +117,7 @@ dependencies {
  implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
  implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
  implementation("androidx.media3:media3-exoplayer:1.8.0")
+    implementation("androidx.media3:media3-ui:1.8.0")
  implementation("androidx.media3:media3-session:1.8.0")
  implementation("dev.chrisbanes.haze:haze:1.3.1")
  testImplementation("junit:junit:4.13.2")
