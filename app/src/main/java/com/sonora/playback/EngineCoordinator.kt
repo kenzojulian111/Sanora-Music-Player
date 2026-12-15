@@ -230,7 +230,12 @@ class EngineCoordinator(
             // MediaCodec into the native output engine instead of Media3's
             // AudioTrack. FLAC addons stay excluded: the bridge is PCM16.
             val bridgeMime = streamMime.orEmpty()
-            val useBridge = !forceMedia3 && !isDrive && (isYtm || isAddon) &&
+            // DISABLED on-device: MediaExtractor stalls reading bounded-range
+            // googlevideo streams (decode thread blocked in readSampleData),
+            // and the shared minted URL then also 404s through Media3 fallback.
+            // Re-enable only after feeding the extractor from a Media3-style
+            // data source is proven on device. Native PCM ingress stays dormant.
+            val useBridge = false && !forceMedia3 && !isDrive && (isYtm || isAddon) &&
                 "flac" !in bridgeMime && listOf("aac", "mp4", "opus", "webm", "mp3", "mpeg", "ogg").any { it in bridgeMime }
             // Construction is synchronous on the service looper; ownership is recorded before open suspends.
             PlaybackRuntime.outputOwner.lock(this)
