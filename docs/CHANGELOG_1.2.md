@@ -4,7 +4,7 @@
 
 The [motion specification](SONORA-Motion-Design-Specification.md) guides the UI. Play and pause share a 165 ms icon morph. Dragging a slider takes priority over animated progress. Artwork and metadata transition independently. Vinyl accelerates to one revolution per 1.8 seconds and coasts to a stop on pause. The tonearm lifts during track replacement. Album cards share their cover with detail pages. Lyrics, queue elevation, EQ curves and Signal Path stages use short transitions.
 
-The public checkout passed debug assembly, 77 app and 34 core JVM tests. App lint reported zero errors and 19 warnings. The matching debug and instrumentation APKs installed over the existing Redmi 2312DRA50G installation. All 20 PlaybackUiTest cases passed in 73.023 seconds. A single cold launch took 1693 ms according to am start -W. No sustained refresh-rate claim follows from these UI tests. Direct record scrubbing, needle dragging and continuous shared bounds across Activity recreation remain outside this pass. See the [phase audit](UPDATE_1.2_ROADMAP.md) for remaining checks.
+The public checkout passed debug assembly, 77 app and 34 core JVM tests. App lint reported zero errors and 19 warnings. The matching debug and instrumentation APKs installed over the existing Redmi 2312DRA50G installation. All 20 PlaybackUiTest cases passed in 73.023 seconds. A single cold launch took 1693 ms according to am start -W. No sustained refresh-rate claim follows from these UI tests. Direct record scrubbing, needle dragging and continuous shared bounds across Activity recreation remain outside this pass.
 
 ## Phase 8 — Now Playing layouts
 
@@ -47,13 +47,13 @@ Following c6887dd, [Signal Path](AUDIO_PIPELINE.md) adds live renderer evidence,
 
 Following 4854f25, AAudio and AudioTrack share the [DSP core](DSP_AND_EQ.md). Device profiles add an optional dither flag, off by default. No database or dependency changes. Native EQ coefficients and combined headroom are tested. The editor belongs to Phase 4.
 
-All 103 JVM tests passed. App lint recorded 19 warnings and zero errors. The host native suite passed alongside [four conversion benchmarks](audio-validation/PHASE_3_RESAMPLER.md). Device measurements remain scheduled for Phase 13.
+All 103 JVM tests passed. App lint recorded 19 warnings and zero errors. The host native suite passed alongside four conversion benchmarks. Device measurements remain scheduled for Phase 13.
 
 ## Phase 2 · 14 December 2026
 
 Following d2e250c, native FLAC validates metadata and frame continuity, separates corrupt input from EOF, protects seek generations and records callback timing. Playback ownership now covers service replacement, transient focus loss and interrupted opens. Signal Path exposes the native report. No dependency or library schema changes.
 
-See [validation](audio-validation/PHASE_2_INTEGRITY.md) for regression coverage and remaining hardware checks. Next comes conditional DSP and downsampling.
+Next comes conditional DSP and downsampling.
 
 ## Phase 1 · 14 December 2026
 
@@ -63,10 +63,10 @@ This checkpoint follows Phase 0 commit b873376168529ca32e49ffc88e519eadfdb1484b.
 - The native and AudioTrack engines, JNI snapshots and Signal Path UI separate requests from observations. The C++ rate guard rejects upsampling. ProviderRead, ProviderInput and DecoderCore bound stalled reads and isolate canceled workers from the active decoder.
 - EngineCoordinator, SonoraSessionPlayer and PlaybackService preserve the playback head across route changes, revoke stale play commands, publish final diagnostics and tie wake intent to active playback. The prototype closes old native engines on IO.
 
-The [same wrapper tasks](baseline/build.md) completed in 1 minute 8 seconds with 95 JVM tests passing and no failures or skips. App lint returned 0 errors and the same 19 warnings. The local log is `tools/v12-final.log`. Gradle packaged unstripped native debug libraries in both phases. Windows native primitive tests passed. The [route matrix](audio-validation/PHASE_1_ROUTE_MATRIX.md) separates simulated results from pending physical observations. Both Android native suites and 18 instrumentation tests passed. Built-in speaker playback, session correlation and partial wake lock release on pause were verified. External routes and candidate screen-off testing are deferred to Phase 13.
+The same wrapper tasks completed in 1 minute 8 seconds with 95 JVM tests passing and no failures or skips. App lint returned 0 errors and the same 19 warnings. The local log is `tools/v12-final.log`. Gradle packaged unstripped native debug libraries in both phases. Windows native primitive tests passed. The route matrix separates simulated results from pending physical observations. Both Android native suites and 18 instrumentation tests passed. Built-in speaker playback, session correlation and partial wake lock release on pause were verified. External routes and candidate screen-off testing are deferred to Phase 13.
 
 ## Phase 0 · 14 December 2026
 
-The [audit](BASELINE_AUDIT.md), [architecture](ARCHITECTURE.md), [limitations](KNOWN_LIMITATIONS.md) and baseline records establish the starting point for the [roadmap](UPDATE_1.2_ROADMAP.md). This documentation checkpoint starts at public commit 39ff77e44dde929360766b576302036e07ff53c2. Production inputs, dependencies, database and user settings are unchanged.
+The audit, [architecture](ARCHITECTURE.md), [limitations](KNOWN_LIMITATIONS.md) and baseline records establish the starting point for the roadmap. This documentation checkpoint starts at public commit 39ff77e44dde929360766b576302036e07ff53c2. Production inputs, dependencies, database and user settings are unchanged.
 
-The original build passed with 68 JVM tests, 0 failures and 0 skips. App lint returned 0 errors and 19 warnings. [Build logs and hashes](baseline/build.md) identify the frozen artifacts. Both archived databases passed host integrity and migration checks. After reconnection the [device baseline](baseline/device.md) confirmed a valid v6 backup and speaker playback.
+The original build passed with 68 JVM tests, 0 failures and 0 skips. App lint returned 0 errors and 19 warnings. Build logs and hashes identify the frozen artifacts. Both archived databases passed host integrity and migration checks. After reconnection the device baseline confirmed a valid v6 backup and speaker playback.

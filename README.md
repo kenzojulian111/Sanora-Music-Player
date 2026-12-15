@@ -15,18 +15,35 @@
   <a href="#build-from-source">Build from source</a>
 </p>
 
-## Inside SONORA
+## Player layouts
 
-| Home | Albums | Vinyl | Poster |
-|:---:|:---:|:---:|:---:|
-| ![Home with album picks and song mixes](docs/screenshots/player-home.jpg) | ![Album grid with FLAC bit depth labels](docs/screenshots/player-albums.jpg) | ![Vinyl layout with record and tonearm](docs/screenshots/player-vinyl.jpg) | ![Poster layout with artwork above playback controls](docs/screenshots/player-poster.jpg) |
+In the **v1.2.1 development build**, open Now Playing and tap the layout icon to choose Default, Vinyl or Poster. Tap **Apply** to save your choice. The [published APK](https://github.com/kenzojulian111/Sanora-Music-Player/releases/tag/v1.0) uses the original v1.0 player.
 
-These screens show the **1.2.1 development build**. The [published APK](https://github.com/kenzojulian111/Sanora-Music-Player/releases/tag/v1.0) is **1.0**.
+### Portrait
+
+| Default | Vinyl | Poster |
+|:---:|:---:|:---:|
+| ![Default with centered transport controls](docs/screenshots/player-default.jpg) | ![Vinyl with the album cover on a record](docs/screenshots/player-vinyl.jpg) | ![Poster with a curved artwork edge](docs/screenshots/player-poster.jpg) |
+
+### Landscape
+
+| Default | Vinyl | Poster |
+|:---:|:---:|:---:|
+| ![Default in landscape](docs/screenshots/player-default-wide.jpg) | ![Vinyl in landscape](docs/screenshots/player-landscape.jpg) | ![Poster in landscape](docs/screenshots/player-poster-wide.jpg) |
 
 <details>
-<summary>See Vinyl in landscape and compare the original v1.0 screens</summary>
+<summary>Now Playing layout picker</summary>
 
-![Landscape Vinyl with the record on the left and playback controls on the right](docs/screenshots/player-landscape.jpg)
+<img src="docs/screenshots/player-picker.jpg" alt="Layout picker with Vinyl selected and the Apply button" width="270" />
+
+</details>
+
+<details>
+<summary>Library and original v1.0 player</summary>
+
+| Home | Albums |
+|:---:|:---:|
+| ![Local picks](docs/screenshots/player-home.jpg) | ![Album grid](docs/screenshots/player-albums.jpg) |
 
 | v1.0 Home | Now Playing | Synced lyrics | Signal Path |
 |:---:|:---:|:---:|:---:|
@@ -51,7 +68,7 @@ These screens show the **1.2.1 development build**. The [published APK](https://
 | Sources | Local music folders | The resolver checks local FLAC first, then Qobuz and YouTube Music when available |
 | Audio controls | Auto routing, Direct PCM and AAudio | Adds the Squig equalizer and DSP controls |
 
-Spotify supplies the track list. Playback depends on a match in your library or a connected service. See the [1.2 engineering notes](docs/CHANGELOG_1.2.md) for implementation and device tests.
+Spotify supplies the track list. Playback depends on a match in your library or a connected service.
 
 ## Features
 
@@ -129,7 +146,7 @@ To build a release APK, run `./gradlew :app:assembleRelease` and sign the APK wi
 | [:core-audio](core-audio) | [Decoding and audio output](docs/core-audio-architecture.md), JNI, and [format negotiation](docs/universal-audio-architecture.md) |
 | [:prototype](prototype) | Separate diagnostics app for native audio tests |
 
-[Library, lyrics, and gapless playback](docs/library-and-gapless-engine.md) · [Design system](docs/DESIGN_SYSTEM.md) · [Audio pipeline](docs/AUDIO_PIPELINE.md) · [SVG logo](branding/sonora.svg)
+[Library, lyrics, and gapless playback](docs/library-and-gapless-engine.md) · [SVG logo](branding/sonora.svg)
 
 ## License and contributions
 

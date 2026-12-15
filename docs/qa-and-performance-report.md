@@ -66,7 +66,7 @@ We calculated CPU usage as `100 × Δ(utime + stime) / (CLK_TCK × seconds)` usi
 
 - The [speaker Signal Path screenshot](screenshots/sonora-v1-signal-redmi.png) shows a stereo 24-bit/96 kHz FLAC source at 3,481 kbps. Direct PCM received packed 24-bit samples at 48 kHz with 0 dB gain. Android did not report the physical DAC rate. XRun, starvation, and decode error counters read zero at capture time.
 - All three native runs on wired headphones used AudioTrack at 48 kHz with zero underruns and starvations when checked. Media3 does not expose the native ring counters. On a 96 kHz track with lyrics, seeking to 180,753 ms placed the playback head at frame 17,352,288. At pause, 211,433 ms into the track, the underrun, starvation, and decode error counters still read zero.
-- In [earlier testing](redmi-audio-validation.md), AudioFlinger placed a 96 kHz session on a 48 kHz mixer. The [direct_pcm profile](hal-direct-pcm-inspection.md) in Android’s audio policy describes an available configuration. We have no evidence of mixer bypass on the 3.5 mm jack, an external USB DAC, or a dedicated audio player.
+- In earlier testing, AudioFlinger placed a 96 kHz session on a 48 kHz mixer. The `direct_pcm` profile in Android’s audio policy describes an available configuration. We have no evidence of mixer bypass on the 3.5 mm jack, an external USB DAC, or a dedicated audio player.
 - During a background playback check, MediaSession advanced from 111,320 to 141,360 ms with the audio wake lock active. The screen stayed on. This check provides no measurement of battery use or Compose activity with the screen locked.
 
 ## Startup and UI performance

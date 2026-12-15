@@ -5,6 +5,8 @@ local.properties
 tools/
 .idea/
 docs/local-ui-reference/
+/docs/audio-validation/PHASE_*.md
+/docs/baseline/*.md
 
 # Local machine and device artifacts
 *.apk

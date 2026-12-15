@@ -1,6 +1,6 @@
 # SONORA playback architecture
 
-This [Phase 0 audit](SONORA-Update-1.2-Engineering-Roadmap.md) describes the source before the 1.2 routing changes. The app owns playback policy. One engine at a time owns decoding and output.
+This Phase 0 audit describes the source before the 1.2 routing changes. The app owns playback policy. One engine at a time owns decoding and output.
 
 For the current implementation see [Phase 1 routing](AUDIO_ROUTING.md). The sections below describe the original v1.0 behavior. Shared retry now lives in [OutputNegotiation](../core-audio/src/main/java/com/sonora/core/audio/OutputNegotiation.kt). The native rate policy enforces the upper bound at the source rate.
 
@@ -8,7 +8,7 @@ For the current implementation see [Phase 1 routing](AUDIO_ROUTING.md). The sect
 
 [MainActivity](../app/src/main/java/com/sonora/MainActivity.kt) renders Compose. [PlayerViewModel](../app/src/main/java/com/sonora/player/PlayerViewModel.kt) uses [PlaybackConnection](../app/src/main/java/com/sonora/playback/PlaybackConnection.kt) to connect a MediaController to the [foreground service](../app/src/main/java/com/sonora/playback/PlaybackService.kt). [SonoraSessionPlayer](../app/src/main/java/com/sonora/playback/SonoraSessionPlayer.kt) translates queue, mode, transport and seek commands for the coordinator. The service owns the session, notification, focus and partial wake lock. Transient loss and duck requests pause playback. A runtime receiver handles noisy events under the user's disconnect setting. IO workers build notification artwork and persist play history and individual events. The service tears down the session and releases the coordinator independently of UI visibility.
 
-The [manifest](../app/src/main/AndroidManifest.xml) exports the launcher and the mediaPlayback service. Session admission checks controller trust. The debug build exposes lab controls. The sharing provider is private and grants individual URIs. Declared permissions cover media reads, legacy external reads through API 32, media foreground playback, networking, wake locks and audio settings from the core manifest. Android handles output discovery without a USB Host attachment filter. See [storage](baseline/storage.md) for Room, cache lifetimes, scanning and SAF grants.
+The [manifest](../app/src/main/AndroidManifest.xml) exports the launcher and the mediaPlayback service. Session admission checks controller trust. The debug build exposes lab controls. The sharing provider is private and grants individual URIs. Declared permissions cover media reads, legacy external reads through API 32, media foreground playback, networking, wake locks and audio settings from the core manifest. Android handles output discovery without a USB Host attachment filter. See the [library overview](library-and-gapless-engine.md) for storage details.
 
 ## Engine ownership
 
@@ -56,4 +56,4 @@ One matching next FLAC can be queued before decoder EOF if ReplayGain is off or 
 
 - [Core JVM tests](../core-audio/src/test/java/com/sonora/core/audio) cover metadata validation, synthetic snapshots, route classification, gain and candidate order. [Coordinator tests](../app/src/test/java/com/sonora/playback/EngineCoordinatorTest.kt) use fake engines for handoff, cancellation, recovery and route debounce.
 - [Native primitive tests](../core-audio/src/main/cpp/native_tests.cpp) cover alignment, packing, one downsampling case, sharing retry, concurrent ring wrap and frame counters. [Decoder tests](../core-audio/src/main/cpp/core_runtime_tests.cpp) use real FLAC fixtures with a simulated output for seek, pause, gapless, corrupt files, pipe stalls and descriptor and thread checks.
-- [Instrumentation](../app/src/androidTest/java/com/sonora/PlaybackUiTest.kt) exercises UI interactions. Real JNI, route changes and teardown still need device checks. Previous [Redmi results](qa-and-performance-report.md) and [AAudio measurements](redmi-audio-validation.md) document particular builds and routes. They leave USB mixer negotiation and blocked seekable providers unverified.
+- [Instrumentation](../app/src/androidTest/java/com/sonora/PlaybackUiTest.kt) exercises UI interactions. Real JNI, route changes and teardown still need device checks. Previous [Redmi results](qa-and-performance-report.md) document particular builds and routes. They leave USB mixer negotiation and blocked seekable providers unverified.

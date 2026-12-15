@@ -1,6 +1,6 @@
 # Phase 1 audio routing
 
-Native FLAC playback follows the source rate. Android can still convert audio downstream. See the [baseline architecture](ARCHITECTURE.md) for the original playback pipeline and the [route matrix](audio-validation/PHASE_1_ROUTE_MATRIX.md) for validation status.
+Native FLAC playback follows the source rate. Android can still convert audio downstream. See the [baseline architecture](ARCHITECTURE.md) for the original playback pipeline.
 
 ## Reading the signal path
 
