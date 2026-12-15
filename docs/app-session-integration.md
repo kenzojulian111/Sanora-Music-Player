@@ -8,7 +8,7 @@
 
 ## Backend and routing settings
 
-The stored native backend preference is `Auto`, `AAudio`, or `DirectPcm`. Auto tries AAudio first and opens Direct PCM if that attempt fails. Force Media3 is a separate diagnostic setting for non-native comparison. The settings and Signal Path surfaces show the selected backend and the latest source/client/platform diagnostics. A backend change reopens a native source and seeks to the reported current position.
+The stored native backend preference is `Auto`, `AAudio`, or `DirectPcm`. Auto tries the negotiated Direct PCM and AAudio candidates in [format and rate order](universal-audio-architecture.md). Force Media3 is a separate diagnostic setting for non-native comparison. The settings and Signal Path surfaces show the selected backend and the latest source/client/platform diagnostics. A backend change reopens a native source and seeks to the reported current position.
 
 FLAC selection checks session MIME and filename hints, obtains the SAF display name for opaque URIs, then checks resolver MIME and finally the `fLaC` stream signature. The same selection applies to pre-open. Recognized FLAC is assigned to the native decoder unless Force Media3 is selected. Sources without a FLAC match go to Media3.
 
@@ -18,9 +18,9 @@ The session preserves the active item during shuffle and drag reordering. Queue 
 
 ## Lifecycle and offline lyrics cache
 
-The controller position ticker is now started with Lifecycle.repeatOnLifecycle(STARTED) from MainActivity. It publishes every 100 ms during playback and every 500 ms while idle, and suspends while the Activity is stopped. The playback service, native engine and MediaSession remain independent of this UI ticker. The hardware volume poll in Now Playing uses the same started-state lifecycle boundary.
+The controller position ticker is now started with Lifecycle.repeatOnLifecycle(STARTED) from MainActivity. It publishes every 100 ms during playback. Media3 events handle idle changes such as a seek or a track change. The ticker suspends when the Activity stops. The playback service, native engine and MediaSession remain independent of this UI ticker. The hardware volume poll in Now Playing uses the same started-state lifecycle boundary.
 
-Room schema version 6 adds cached_lyrics, keyed by (trackId, providerId), with the raw lyric payload, Romaji JSON and cache timestamp. The current UI persists generated Romaji for local/embedded/sidecar lyrics under provider id local; SONORA does not yet have a remote lyrics provider selector or fetch pipeline, so remote-provider caching is not claimed.
+Room schema version 6 adds cached_lyrics, keyed by (trackId, providerId), with the raw lyric payload, Romaji JSON and cache timestamp. The provider sheet offers local lyrics, LRCLIB, LyricsPlus, BetterLyrics, BetterLyrics Portato, Unison, KuGou and Genius. The app stores successful responses per provider and reuses matching Romaji offline. A local source change invalidates its cached payload. Remote searches require network access.
 
 On December 13, 2026, the updated APK installed on Redmi 2312DRA50G and opened to Home with local track rows visible. The collected log window had no fatal exception or scan-worker message. The device's run-as environment would not execute sqlite3, so the exact Room row count and direct migration contents were not independently queried.
 

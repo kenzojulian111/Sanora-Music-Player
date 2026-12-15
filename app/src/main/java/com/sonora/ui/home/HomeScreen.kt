@@ -25,7 +25,10 @@ import androidx.compose.ui.unit.dp
 import com.sonora.data.Track
 import com.sonora.player.LibraryState
 import com.sonora.ui.*
-import com.sonora.ui.library.albumKey
+import com.sonora.ui.library.*
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.gestures.snapping.SnapPosition
+import androidx.compose.foundation.lazy.rememberLazyListState
 import java.time.Year
 
 @Composable
@@ -33,18 +36,20 @@ fun HomeScreen(
     library: LibraryState, onWrapped: () -> Unit, onProfile: () -> Unit,
     onPlay: (List<Track>) -> Unit, onTrack: (String) -> Unit, onAlbum: (String) -> Unit,
     onEnqueue: (String, Boolean) -> Unit, onInfo: (Track) -> Unit, onAddFolder: () -> Unit,
-    profileAvatar: String? = null,
+    profileAvatar: String?, currentId: String?, playing: Boolean, onAlbums: () -> Unit,
 ) {
     val recent = remember(library.history, library.tracks) { recentTracks(library) }
     val mostPlayed = remember(library.history, library.tracks) { mostPlayedTracks(library) }
-    val albums = remember(library.tracks) { library.tracks.groupBy(::albumKey).values.sortedBy { it.first().album } }
-    val newlyAdded = remember(library.tracks) { recentlyAddedAlbum(library) }
-    val hires = remember(albums) { albums.firstOrNull { group -> group.any { (it.bitDepth ?: 0) >= 24 && it.sampleRate >= 96000 } }.orEmpty() }
+    val albumGroups = remember(library.tracks) { library.tracks.groupBy(::albumKey) }
+    val albums = remember(albumGroups) { albumGroups.values.sortedBy { it.first().album } }
+    fun albumOf(track: Track?) = track?.let { albumGroups[albumKey(it)] }.orEmpty()
+    val release = remember(library.tracks) { recentRelease(library.tracks) }
+    val hires = remember(library.tracks) { spotlight(library.tracks, release) }
     var moodMessage by remember { mutableStateOf<String?>(null) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 148.dp), verticalArrangement = Arrangement.spacedBy(28.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = LocalDockClearance.current), verticalArrangement = Arrangement.spacedBy(28.dp)) {
         item {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                Glyph(Symbol.Wave, Modifier.size(27.dp))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Image(androidx.compose.ui.res.painterResource(com.sonora.R.drawable.sonora_logo), null, Modifier.size(34.dp))
                 Text("SONORA", Modifier.padding(start = 7.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.weight(1f))
                 Surface(onClick = onWrapped, shape = CircleShape, color = Color(0xFF282318), border = BorderStroke(1.dp, Color(0xFF6B5833))) {
@@ -59,25 +64,30 @@ fun HomeScreen(
         }
         item {
             SectionTitle("Top picks for you")
-            LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                item { FeatureCard("NEW IN YOUR LIBRARY", newlyAdded.firstOrNull()?.album ?: "Your collection starts here",
-                    newlyAdded.firstOrNull()?.let { listOfNotNull(it.year?.take(4), it.bitDepth?.let { b -> "$b-bit" }, it.artist).joinToString(" · ") } ?: "Add music from your device",
-                    newlyAdded.firstOrNull(), Color(0xFF3B3323)) { if (newlyAdded.isEmpty()) onAddFolder() else onAlbum(albumKey(newlyAdded.first())) } }
-                item { FeatureCard("HI-RES SPOTLIGHT", hires.firstOrNull()?.album ?: "Every detail matters",
-                    hires.firstOrNull()?.let { "${it.formatLabel()} · ${it.artist}" } ?: "Add a 24-bit / 96 kHz album", hires.firstOrNull(), Color(0xFF25443F)) { if (hires.isEmpty()) onAddFolder() else onAlbum(albumKey(hires.first())) } }
+            val picks = rememberLazyListState()
+            LazyRow(state = picks, flingBehavior = rememberSnapFlingBehavior(picks, SnapPosition.Start),
+                contentPadding = PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                item { FeatureCard("NEW IN YOUR LIBRARY", release?.album ?: "Your collection starts here",
+                    release?.let { listOfNotNull(it.year?.take(4), it.bitDepth?.let { b -> "$b-bit" }, it.artist).joinToString(" · ") } ?: "Add music from your device",
+                    albumOf(release), Color(0xFF3B3323)) { if (release == null) onAddFolder() else onAlbum(albumKey(release)) } }
+                item { FeatureCard("HI-RES SPOTLIGHT", hires?.album ?: "Every detail matters",
+                    hires?.let { "${it.formatLabel()} · ${it.artist}" } ?: "Add a 24-bit / 96 kHz album", albumOf(hires), Color(0xFF25443F)) { if (hires == null) onAddFolder() else onAlbum(albumKey(hires)) } }
                 item { FeatureCard("MOST PLAYED MIX", "On repeat.\nFor a reason.", if (mostPlayed.isEmpty()) "Your favorites will find a home here" else "${mostPlayed.size} tracks you keep coming back to",
-                    mostPlayed.firstOrNull(), Color(0xFF39302A)) { if (mostPlayed.isNotEmpty()) onPlay(mostPlayed) else moodMessage = "Listen to a local track for at least 15 seconds to start your mix." } }
+                    mostPlayed, Color(0xFF39302A)) { if (mostPlayed.isNotEmpty()) onPlay(mostPlayed) else moodMessage = "Listen to a local track for at least 15 seconds to start your mix." } }
             }
+        }
+        item {
+            ImportedPlaylists { onPlay(listOf(it)) }
         }
         item {
             SectionTitle("Recents")
             if (recent.isEmpty()) Text("Tracks you listen to appear here.", Modifier.padding(horizontal = 24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             else {
-                val columns = recent.chunked(4)
+                val columns = remember(recent) { recent.chunked(4) }
                 val pager = rememberPagerState(pageCount = { columns.size })
-                HorizontalPager(pager, contentPadding = PaddingValues(horizontal = 24.dp), pageSpacing = 16.dp, modifier = Modifier.fillMaxWidth().height(256.dp)) { page ->
+                HorizontalPager(pager, contentPadding = PaddingValues(horizontal = 24.dp), pageSpacing = 16.dp, modifier = Modifier.fillMaxWidth().height((64 * minOf(4, recent.size) - 8).dp)) { page ->
                     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        columns[page].forEach { t -> RecentRow(t, { onTrack(t.id) }, { next -> onEnqueue(t.id, next) }, { onInfo(t) }) }
+                        columns[page].forEach { t -> key(t.id) { RecentRow(t, currentId == t.id, playing, { onTrack(t.id) }, { next -> onEnqueue(t.id, next) }, { onInfo(t) }) } }
                     }
                 }
                 if (columns.size > 1) Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.Center) { repeat(columns.size) { i -> Box(Modifier.padding(horizontal = 3.dp).size(4.dp).clip(CircleShape).background(if (pager.currentPage == i) Color.White else Color(0xFF45454C))) } }
@@ -87,7 +97,7 @@ fun HomeScreen(
             SectionTitle("Find your mood")
             LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(LocalMoods, key = { it.name }) { mood ->
-                    val matches = remember(library.tracks, library.playlists, library.playlistTracks, mood) { moodTracks(library, mood) }
+                    val matches = remember(library.tracks, library.playlists, library.playlistTracks, library.favorites, library.history, mood) { moodTracks(library, mood) }
                     Surface(onClick = { if (matches.isEmpty()) moodMessage = "Add local music to build your " + mood.name.lowercase() + " mix." else onPlay(matches) },
                         modifier = Modifier.size(140.dp), color = Color(mood.color), shape = RoundedCornerShape(22.dp)) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.SpaceBetween) {
@@ -99,16 +109,15 @@ fun HomeScreen(
             }
         }
         item {
-            SectionTitle("Albums & singles")
+            Row(Modifier.padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Albums & singles", Modifier.weight(1f).padding(start = 24.dp), style = MaterialTheme.typography.titleLarge)
+                TextButton(onAlbums) { Text("Show all") }
+            }
             if (albums.isEmpty()) TextButton(onAddFolder, Modifier.padding(horizontal = 16.dp)) { Text("Add your first music folder") }
             LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 items(albums, key = { albumKey(it.first()) }) { album ->
-                    val first = album.first()
-                    Column(Modifier.width(156.dp).clickable { onAlbum(albumKey(first)) }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CoverArt(first, Modifier.size(156.dp), cornerRadius = 18.dp)
-                        Text(first.album, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                        Text("${if (album.any { it.endFrame != null }) "CUE Album" else first.formatLabel()} · ${first.albumArtist.ifBlank { first.artist }}", maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    AlbumCard(album, Modifier.width(156.dp)) { onAlbum(albumKey(album.first())) }
+
                 }
             }
         }
@@ -118,11 +127,13 @@ fun HomeScreen(
 
 @Composable private fun SectionTitle(title: String) { Text(title, Modifier.padding(start = 24.dp, end = 24.dp, bottom = 14.dp), style = MaterialTheme.typography.titleLarge) }
 
-@Composable private fun FeatureCard(eyebrow: String, title: String, subtitle: String, track: Track?, tint: Color, onClick: () -> Unit) {
-    Surface(onClick = onClick, modifier = Modifier.width(240.dp).height(310.dp), shape = RoundedCornerShape(26.dp), color = tint) {
+@Composable private fun FeatureCard(eyebrow: String, title: String, subtitle: String, tracks: List<Track>, tint: Color, onClick: () -> Unit) {
+    val cover = remember(tracks) { if (tracks.isEmpty()) null else tracks.albumCover() }
+    Surface(onClick = onClick, modifier = Modifier.width(220.dp).height(280.dp), shape = RoundedCornerShape(16.dp), color = tint) {
         Box {
-            CoverArt(track, Modifier.fillMaxSize(), cornerRadius = 0.dp)
+            CoverArt(cover, Modifier.fillMaxSize(), cornerRadius = 0.dp)
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Transparent, .38f to Color.Transparent, .72f to Color.Black.copy(alpha = .65f), 1f to Color.Black.copy(alpha = .92f))))
+            AlbumHiResMark(tracks, Modifier.align(Alignment.TopStart).padding(10.dp))
             Column(Modifier.align(Alignment.BottomStart).padding(20.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Text(eyebrow, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = .8f))
                 Text(title, style = MaterialTheme.typography.headlineSmall, maxLines = 3, overflow = TextOverflow.Ellipsis, color = Color.White)
@@ -132,12 +143,13 @@ fun HomeScreen(
     }
 }
 
-@Composable private fun RecentRow(track: Track, onPlay: () -> Unit, onEnqueue: (Boolean) -> Unit, onInfo: () -> Unit) {
+@Composable private fun RecentRow(track: Track, active: Boolean, playing: Boolean, onPlay: () -> Unit, onEnqueue: (Boolean) -> Unit, onInfo: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().height(58.dp).clickable(onClick = onPlay), verticalAlignment = Alignment.CenterVertically) {
-        CoverArt(track, Modifier.size(44.dp), cornerRadius = 10.dp, pixels=128)
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).combinedClickable(onClick = onPlay, onLongClick = { menu = true }), verticalAlignment = Alignment.CenterVertically) {
+        CompactCover(track, active && playing)
+        SourcePill("LOCAL")
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+            Text(track.title, color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
             Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Box {

@@ -1,6 +1,7 @@
 package com.sonora.core.audio
 
 import android.net.Uri
+import com.sonora.audio.HardwareProfile
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -35,11 +36,13 @@ data class ClientStreamInfo(
     val requestedSharingMode: String? = null,
     val requestedPerformanceMode: String? = null,
     val actualPerformanceMode: String? = null,
+    val streamState: String? = null,
 )
 
 data class RouteDevice(
     val id: Int, val type: Int, val name: String,
     val sampleRates: List<Int>, val encodings: List<Int>, val channels: List<Int>,
+    val isSink: Boolean = true, val isSource: Boolean = false,
 )
 
 /** Devices lists available outputs; routedDeviceId in ClientStreamInfo identifies the active one.
@@ -53,6 +56,8 @@ data class PlatformRouteInfo(
     val physicalEndpointVerified: Boolean = false,
     val reportedHardwareChannels: Int? = null,
     val tier:Int?=null, val bitPerfect:Boolean=false, val candidateName:String?=null, val settings:DeviceSettings?=null, val gain:Double=1.0,
+    val profile: HardwareProfile? = null,
+    val eqSlot:Int? = null,
 )
 
 /** Native counters use source frames per channel. Submitted includes buffered, unplayed PCM.
@@ -69,6 +74,11 @@ data class PlaybackProgress(
     val isSeekable: Boolean = false,
 )
 
+data class NativePipeline(
+    val bufferedSamples:Int, val capacitySamples:Int, val taps:Int, val phases:Int,
+    val dither:Boolean, val filters:Int, val preamp:Double, val beta:Double, val cutoffPercent:Int,
+)
+
 data class AudioSignalPathDiagnostics(
     val source: SourceStreamInfo? = null,
     val clientStream: ClientStreamInfo = ClientStreamInfo(),
@@ -78,9 +88,17 @@ data class AudioSignalPathDiagnostics(
     val decodeErrorCount: Int = 0,
     val fallbackReason: String? = null,
     val detail: String = "",
+    val negotiation: NegotiationTrace? = null,
+    val progress: PlaybackProgress? = null,
+    val pipeline: NativePipeline? = null,
+    val sourceScheme: String? = null,
 )
 
 data class TrackTransitionEvent(val uri: Uri, val seamless: Boolean, val generation: Long)
+
+interface FrameSeekable {
+    suspend fun seekToFrame(frame: Long): Result<Unit>
+}
 
 /** Owns decoding/output only. The hosting service owns focus, routes, session and notifications.
  * open prepares without playing. Controls are serialized; close waits for all output to release.
@@ -94,6 +112,10 @@ interface SonoraPlaybackEngine {
     suspend fun open(uri: Uri, backend: OutputBackend): Result<SourceStreamInfo>
     fun play()
     fun pause()
+    suspend fun pauseForRouteChange(): PlaybackProgress {
+        pause()
+        return progress.value
+    }
     fun resume()
     suspend fun seekToMs(positionMs: Long): Result<Unit>
     fun stop()

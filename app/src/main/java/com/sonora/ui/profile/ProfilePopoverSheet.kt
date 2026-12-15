@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import com.sonora.ui.components.liquidGlass
 import androidx.compose.foundation.background
 import androidx.compose.animation.core.animateFloatAsState
 import com.sonora.ui.sheetSpring
@@ -26,6 +27,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.sonora.ui.components.topChromeInsets
 import com.sonora.ui.Glyph
+import com.sonora.ui.SymbolButton
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.sonora.ui.ProfileAvatar
 import com.sonora.ui.Symbol
 import java.time.Year
@@ -66,12 +70,12 @@ fun ProfilePopoverSheet(
             modifier = Modifier.align(Alignment.TopEnd).topChromeInsets().padding(horizontal = 16.dp).widthIn(max = 340.dp).fillMaxWidth().graphicsLayer {
                 alpha = reveal.coerceIn(0f, 1f); scaleX = .9f + .1f * reveal; scaleY = scaleX
                 transformOrigin = TransformOrigin(.9f, .05f)
-            },
+            }.liquidGlass(shape, Color(0xEB16161A)),
             shape = shape,
-            color = Color(0xFF16161A),
+            color = Color.Transparent,
             contentColor = MaterialTheme.colorScheme.onSurface,
         ) {
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
                     Box {
                         Surface(onClick = { avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, shape = CircleShape) {
@@ -93,7 +97,7 @@ fun ProfilePopoverSheet(
                             trailingIcon = { TextButton({ editing = false }) { Text("Done") } },
                         ) else Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(name.ifBlank { "Local Listener" }, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            TextButton({ editing = true }) { Text("Edit") }
+                            SymbolButton(Symbol.Edit, "Edit local profile", { editing = true })
                         }
                         Text("@local-audiophile", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }

@@ -1,12 +1,14 @@
 # Redmi vendor Direct PCM inspection
 
+> Historical test. Raw device logs are kept locally. See the [v1.0 results](qa-and-performance-report.md) for the current build.
+
 ## Device and collection
 
-ADB `18c5350e`, model `2312DRA50G`, status `device`. Original `com.sonora` force-stopped before inspection. No properties, effects, root settings or policy files changed.
+ADB, model `2312DRA50G`, status `device`. Original `com.sonora` force-stopped before inspection. No properties, effects, root settings or policy files changed.
 
-Captured `dumpsys media.audio_policy` in [direct-policy.txt](device-logs/direct-policy.txt), and `dumpsys media.audio_flinger` in [direct-flinger.txt](device-logs/direct-flinger.txt). These are inspection snapshots, not a DirectPcm playback test.
+Captured `dumpsys media.audio_policy` in direct-policy.txt, and `dumpsys media.audio_flinger` in direct-flinger.txt. These are inspection snapshots, not a DirectPcm playback test.
 
-`/vendor/etc/audio_policy_configuration.xml` does not exist. Readable SKU policy was found at `/vendor/etc/audio/sku_parrot/audio_policy_configuration.xml`, saved as [vendor-parrot-policy.xml](device-logs/vendor-parrot-policy.xml). Other SKU directories exist; a file on disk alone does not prove it is the active policy. Runtime dumpsys is authoritative for the currently exposed profiles.
+`/vendor/etc/audio_policy_configuration.xml` does not exist. Readable SKU policy was found at `/vendor/etc/audio/sku_parrot/audio_policy_configuration.xml`, saved as vendor-parrot-policy.xml. Other SKU directories exist; a file on disk alone does not prove it is the active policy. Runtime dumpsys is authoritative for the currently exposed profiles.
 
 ## Runtime profiles
 

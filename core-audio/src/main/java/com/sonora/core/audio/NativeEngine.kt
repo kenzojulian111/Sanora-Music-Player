@@ -1,10 +1,12 @@
 package com.sonora.core.audio
 internal object NativeEngine {
  init { System.loadLibrary("sonora_native") }
+ external fun setEq(rate:Int,packet:DoubleArray):Boolean
+ external fun compareEq(held:Boolean)
  external fun nativeSnapshot(): NativeSnapshot
  external fun nativeSetNextTrack(fd: Int): Int
  external fun nativeCancelNext(): Boolean
- external fun configureOutput(encoding:Int, rate:Int, oboe:Boolean, shared:Boolean, lowLatency:Boolean,gain:Double):Boolean
+ external fun configureOutput(encoding:Int, rate:Int, oboe:Boolean, shared:Boolean, lowLatency:Boolean,gain:Double,dither:Boolean):Int
  external fun openDirect(fd: Int): Boolean
  external fun sourceRate(): Int
  external fun sourceChannels(): Int

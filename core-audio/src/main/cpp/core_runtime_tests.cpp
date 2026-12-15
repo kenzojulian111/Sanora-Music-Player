@@ -1,15 +1,32 @@
 #include <FLAC/stream_decoder.h>
-static bool failFileInit=false;
-static FLAC__StreamDecoderInitStatus initFileForTest(FLAC__StreamDecoder* decoder,FILE* file,
- FLAC__StreamDecoderWriteCallback write,FLAC__StreamDecoderMetadataCallback metadata,
- FLAC__StreamDecoderErrorCallback error,void* context) {
- const auto result=FLAC__stream_decoder_init_FILE(decoder,file,write,metadata,error,context);
- // Simulate allocation failure after libFLAC has taken ownership of FILE.
- return failFileInit && result==FLAC__STREAM_DECODER_INIT_STATUS_OK?FLAC__STREAM_DECODER_INIT_STATUS_MEMORY_ALLOCATION_ERROR:result;
+#include <FLAC/stream_encoder.h>
+#include <FLAC/metadata.h>
+#include <atomic>
+#include <poll.h>
+#include <unistd.h>
+static bool failStreamInit=false;
+template<typename... Args> static FLAC__StreamDecoderInitStatus initStreamForTest(Args... args) {
+ const auto result=FLAC__stream_decoder_init_stream(args...);
+ return failStreamInit && result==FLAC__STREAM_DECODER_INIT_STATUS_OK?FLAC__STREAM_DECODER_INIT_STATUS_MEMORY_ALLOCATION_ERROR:result;
 }
-#define FLAC__stream_decoder_init_FILE initFileForTest
+// Stall a real seekable file after the readiness probe, like a remote proxy FD.
+static std::atomic<int> stallNextRead{-1},blockedFd{-1};
+static ssize_t preadForTest(int fd,void* data,size_t length,off_t offset) {
+ const int waitFd=stallNextRead.exchange(-1);
+ if(waitFd>=0) {
+  blockedFd=fd;
+  pollfd release{waitFd,POLLIN,0};
+  ::poll(&release,1,5000);
+ }
+ const auto count=::pread(fd,data,length,offset);
+ if(waitFd>=0) blockedFd=-1;
+ return count;
+}
+#define pread preadForTest
+#define FLAC__stream_decoder_init_stream initStreamForTest
 #include "decoder_core.h"
-#undef FLAC__stream_decoder_init_FILE
+#undef FLAC__stream_decoder_init_stream
+#undef pread
 #include <vector>
 #include <fcntl.h>
 #include <dirent.h>
@@ -24,7 +41,8 @@ struct Reference {
  std::vector<int32_t> data;
  static FLAC__StreamDecoderWriteStatus write(const FLAC__StreamDecoder*,const FLAC__Frame* f,const FLAC__int32* const input[],void* c) {
   auto& ref=*static_cast<Reference*>(c);
-  for(unsigned i=0;i<f->header.blocksize;i++) for(unsigned ch=0;ch<f->header.channels;ch++) ref.data.push_back(alignPcm(input[ch][i],f->header.bits_per_sample));
+  const auto scale=INT64_C(1)<<(32-f->header.bits_per_sample);
+  for(unsigned i=0;i<f->header.blocksize;i++) for(unsigned ch=0;ch<f->header.channels;ch++) ref.data.push_back(input[ch][i]*scale);
   return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE;
  }
  static void error(const FLAC__StreamDecoder*,FLAC__StreamDecoderErrorStatus,void*) {require(false,"reference FLAC error");}
@@ -46,28 +64,107 @@ void readCompare(DecoderCore& core,const Reference& ref,uint64_t frames) {
   auto position=core.submitted.load();
   auto n=core.readRingPcm(data.data(),std::min<uint64_t>(256,remaining));
   if(!n) {require(!core.failed.load(),"no decoder failure");std::this_thread::sleep_for(std::chrono::microseconds(100));continue;}
+  require(position+n<=ref.data.size()/core.channels,"read within reference PCM");
   require(std::memcmp(data.data(),ref.data.data()+position*core.channels,n*core.channels*sizeof(int32_t))==0,"real seek output equals reference; no stale samples");
   core.updatePosition(core.submitted.load()-core.base); // Simulated output counter, NOT device measurement.
   require(core.actual==core.submitted.load(),"simulated frame position exact");remaining-=n;
  }
 }
+// The oracle is computed from signed PCM before encoding, independently of the decoder and packer.
+int createVector(Reference& ref,unsigned bits,unsigned channels,unsigned frames,unsigned block,bool indexed) {
+ const int64_t scale=INT64_C(1)<<(32-bits);
+ const int32_t low=INT32_MIN/scale,high=INT32_MAX/scale;
+ const int32_t pairs[][2]={{low,high},{high,low},{0,-1},{1,0},{-1,1},{-123,987},{17,-259}};
+ std::vector<FLAC__int32> raw;
+ ref.data.clear();
+ for(unsigned i=0;i<frames;i++) for(unsigned c=0;c<channels;c++) {
+  const auto sample=i%8==7?static_cast<int32_t>(i%30001)*(c?-1:1):pairs[i%8][c%2];
+  raw.push_back(sample);ref.data.push_back(sample*scale);
+ }
+ FILE* file=tmpfile();require(file!=nullptr,"create vector");
+ const int fd=dup(fileno(file));require(fd>=0,"retain fixture after encoder closes FILE");
+ auto* encoder=FLAC__stream_encoder_new();
+ require(encoder && FLAC__stream_encoder_set_streamable_subset(encoder,false) &&
+         FLAC__stream_encoder_set_compression_level(encoder,0) && FLAC__stream_encoder_set_channels(encoder,channels) &&
+         FLAC__stream_encoder_set_bits_per_sample(encoder,bits) && FLAC__stream_encoder_set_sample_rate(encoder,8000) &&
+         FLAC__stream_encoder_set_blocksize(encoder,block),"configure vector");
+ FLAC__StreamMetadata* table=nullptr;
+ if(indexed) {
+  table=FLAC__metadata_object_new(FLAC__METADATA_TYPE_SEEKTABLE);
+  require(table && FLAC__metadata_object_seektable_template_append_spaced_points(table,3,frames) &&
+          FLAC__stream_encoder_set_metadata(encoder,&table,1),"vector seek table");
+ }
+ require(FLAC__stream_encoder_init_FILE(encoder,file,nullptr,nullptr)==FLAC__STREAM_ENCODER_INIT_STATUS_OK,"init vector");
+ require(FLAC__stream_encoder_process_interleaved(encoder,raw.data(),frames) && FLAC__stream_encoder_finish(encoder),"encode vector");
+ FLAC__stream_encoder_delete(encoder);
+ if(table) FLAC__metadata_object_delete(table);
+ return fd;
+}
+void runKnownVectors(DecoderCore& core) {
+ Reference ref;
+ constexpr unsigned frames=199;
+ for(unsigned bits:{16u,20u,24u,32u}) for(unsigned channels:{1u,2u}) {
+  const int fd=createVector(ref,bits,channels,frames,64,channels==2);
+  require(core.open(fd) && core.channels==channels && core.bits==bits && core.rate==8000 && core.total==frames,"vector STREAMINFO");
+  close(fd);
+  require(core.resume()==0,"play vector");
+  readCompare(core,ref,frames);
+  require(core.eof && !core.failed && core.starvation==0,"short final block is clean EOF");
+  for(auto target:{133,63,64,65,198,0}) {
+   require(core.seek(target)==0 && core.resume()==0,"seek with or without SEEKTABLE");
+   readCompare(core,ref,frames-target);
+  }
+  core.poll();require(core.state==DecoderCore::Stopped && !core.failed,"vector drained");core.close();
+ }
+ // A synchronous seek callback may emit more samples than the ordinary 8 kHz prefill.
+ int fd=createVector(ref,16,1,33000,32768,false);
+ require(core.open(fd) && core.seek(5)==0 && core.resume()==0,"large FLAC block fits gated seek");close(fd);
+ readCompare(core,ref,32995);core.close();
+ fd=createVector(ref,16,3,frames,64,false);
+ require(!core.open(fd) && std::strstr(core.openError,"channel layout"),"multichannel rejected explicitly");close(fd);
+ fd=createVector(ref,16,2,frames,64,false);
+ // The low byte of the 36-bit sample count is at offset 25. All higher bits here are zero.
+ const uint8_t unknown=0,tooFew=frames-1,tooMany=frames+1;
+ require(pwrite(fd,&unknown,1,25)==1 && core.open(fd) && core.total==0 && core.resume()==0,"unspecified length");
+ readCompare(core,ref,frames);core.poll();
+ require(core.total==frames && core.state==DecoderCore::Stopped,"unknown length established at EOF");core.close();
+ for(uint8_t total:{tooFew,tooMany}) {
+  require(pwrite(fd,&total,1,25)==1 && !core.open(fd) && core.failed && !core.eof,"mismatched sample count is an error");
+ }
+ const uint8_t exact=frames,smallerBlocks[]={0,16,0,16};
+ require(pwrite(fd,&exact,1,25)==1 && pwrite(fd,smallerBlocks,4,8)==4 && !core.open(fd) && core.failed && !core.eof,"frame exceeds declared maximum");
+ require(pwrite(fd,&unknown,1,9)==1 && !core.open(fd) && core.failed,"invalid minimum block");close(fd);
+ fd=createVector(ref,24,2,25000,256,false);
+ struct stat info{};
+ require(fstat(fd,&info)==0 && ftruncate(fd,info.st_size-4)==0,"truncate last frame");
+ require(core.open(fd) && core.resume()==0,"valid initial blocks");close(fd);
+ readCompare(core,ref,512);
+ int32_t output[512];
+ for(int i=0;i<2000 && !core.failed && !core.eof;i++) {
+  if(!core.readRingPcm(output,256)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+ }
+ core.poll();require(core.failed && !core.eof && core.state==DecoderCore::Error && !core.readRingPcm(output,256),"mid-track truncation gates output");
+ core.close();
+}
 int main(int argc,char** argv) {
  require(argc==4,"three FLAC fixtures required");
  const auto fds=fdCount(),tasks=taskCount();
  DecoderCore core;
+ runKnownVectors(core);
+ require(fdCount()==fds,"generated vector descriptors released");
  {
   int fd=open(argv[1],O_RDONLY);require(fd>=0,"init failure source fd");
-  failFileInit=true;
-  require(!core.open(fd) && core.state==DecoderCore::Error,"initialization failure releases decoder-owned file once");
+  failStreamInit=true;
+  require(!core.open(fd) && core.state==DecoderCore::Error,"initialization failure releases reader-owned duplicate once");
   require(fcntl(fd,F_GETFD)>=0,"initialization failure preserves caller fd");
   close(fd);core.close();require(fdCount()==fds,"initialization failure descriptor count stable");
-  failFileInit=false;
+  failStreamInit=false;
   fd=open(argv[1],O_RDONLY);require(fd>=0 && core.open(fd),"recover after initialization failure");close(fd);
   int next=open(argv[1],O_RDONLY);require(next>=0,"next initialization failure source fd");
-  failFileInit=true;
-  require(core.queueNext(next)==DecoderCore::DecodeError,"next initialization failure releases decoder-owned file once");
+  failStreamInit=true;
+  require(core.queueNext(next)==DecoderCore::DecodeError,"next initialization failure releases reader-owned duplicate once");
   require(fcntl(next,F_GETFD)>=0,"next initialization failure preserves caller fd");
-  close(next);failFileInit=false;
+  close(next);failStreamInit=false;
   require(core.state==DecoderCore::Prepared && !core.nextSource,"failed next initialization preserves current decoder");
   core.close();require(fdCount()==fds,"next initialization failure descriptor count stable");
  }
@@ -138,9 +235,32 @@ int main(int argc,char** argv) {
   readCompare(core,ref,500);core.close();require(fdCount()==fds,"seek descriptor count");
  }
  FILE* empty=tmpfile();require(empty && !core.open(fileno(empty)),"zero length");fclose(empty);
+ const auto beforeTimeout=core.providerTimeouts.load();
  int stalled[2];require(pipe(stalled)==0,"stall pipe");auto begin=std::chrono::steady_clock::now();
  require(!core.open(stalled[0]),"stalled provider bounded failure");close(stalled[0]);close(stalled[1]);
- require(std::chrono::steady_clock::now()-begin<std::chrono::seconds(4),"stall timeout");
+ require(std::chrono::steady_clock::now()-begin<std::chrono::seconds(4) && core.providerTimeouts==beforeTimeout+1,"pipe timeout recorded");
+ {
+  Reference replacement;replacement.load(argv[3]);
+  int fd=open(argv[1],O_RDONLY);require(fd>=0 && core.open(fd) && core.seekable,"seekable provider prepares");
+  require(lseek(fd,0,SEEK_CUR)==0,"reader preserves caller's position");close(fd);
+  int barrier[2];require(pipe(barrier)==0,"provider barrier");stallNextRead=barrier[0];
+  require(core.resume()==0,"start before provider stalls");
+  const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+  int32_t pcm[512];
+  while(blockedFd<0 && std::chrono::steady_clock::now()<deadline) {
+   core.readRingPcm(pcm,256);std::this_thread::sleep_for(std::chrono::microseconds(100));
+  }
+  const int old=blockedFd.load();require(old>=0,"seekable read in flight");
+  begin=std::chrono::steady_clock::now();core.close();
+  require(std::chrono::steady_clock::now()-begin<std::chrono::seconds(1),"cancel before stalled read completes");
+  require(core.providerTimeouts==beforeTimeout+2 && blockedFd==old && fcntl(old,F_GETFD)>=0,"abandoned read retains its own duplicate");
+  fd=open(argv[3],O_RDONLY);require(fd>=0 && core.open(fd) && core.resume()==0,"replace while previous read still blocked");close(fd);
+  require(blockedFd==old && write(barrier[1],"x",1)==1,"release stale read after replacement");
+  for(int i=0;i<500 && fcntl(old,F_GETFD)>=0;i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  require(blockedFd<0 && fcntl(old,F_GETFD)<0 && errno==EBADF,"retired reader closes its duplicate");
+  close(barrier[0]);close(barrier[1]);
+  readCompare(core,replacement,core.rate);core.close();require(fdCount()==fds,"replacement preserves descriptor count");
+ }
  // Real malformed and truncated input: output remains gated, error and subsequent recovery.
  FILE* bad=tmpfile();require(bad!=nullptr,"malformed temp");fputs("not a FLAC",bad);fflush(bad);rewind(bad);
  require(!core.open(fileno(bad)) && core.state==DecoderCore::Error,"malformed rejected");fclose(bad);
@@ -157,5 +277,5 @@ int main(int argc,char** argv) {
  require(fdCount()==fds,"final descriptor count stable");
  for(int i=0;i<200 && taskCount()!=tasks;i++)std::this_thread::sleep_for(std::chrono::milliseconds(1));
  require(taskCount()==tasks,"no lingering decoder threads");
- std::printf("PASS: %u runtime assertions; real FLAC seeks/reference PCM, pause/resume, EOF, 12 lifecycle cycles across three rates, malformed/truncated recovery, pipe seek rejection, FD/thread stability\n",assertions);
+ std::printf("PASS: %u runtime assertions; real FLAC seeks/reference PCM, pause/resume, EOF, 12 lifecycle cycles across three rates, malformed/truncated recovery, pipe and seekable stalls, FD/thread stability\n",assertions);
 }

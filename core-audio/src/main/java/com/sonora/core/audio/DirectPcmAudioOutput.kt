@@ -3,8 +3,8 @@ package com.sonora.core.audio
 import android.media.*
 import android.os.Build
 import android.os.Process
-import android.util.Log
 import java.nio.ByteBuffer
+import java.util.concurrent.locks.LockSupport
 
 /** One consumer; stop/join must complete before native decoder reset or buffer rebinding. */
 internal class DirectPcmAudioOutput(private val audio: AudioManager, private val finished: (String) -> Unit) {
@@ -25,24 +25,32 @@ internal class DirectPcmAudioOutput(private val audio: AudioManager, private val
   track?.flush();epoch++;submittedFrames=0
   NativeEngine.nativeUpdateDirectHead(0,true)
  }
- fun resumeFeeder() { track?.play();paused=false }
+ fun resumeFeeder() {
+  track?.play()
+  paused=false
+  LockSupport.unpark(writer)
+ }
 
  private var writer: Thread?=null
  private var track: AudioTrack?=null
  val actualRate: Int? get()=track?.sampleRate
- var requestedEncoding: Int?=null
-  private set
+ private lateinit var request: StreamPlan
  private var clearMixer:(()->Unit)?=null
  private var confirmedDevice:Int?=null
  val perfect get()=confirmedDevice!=null && deviceId==confirmedDevice
  fun clientInfo()=ClientStreamInfo(
-  backend="AudioTrack",requestedRate=actualRate,sharingMode=if(perfect) "Bit-perfect" else "Platform policy",actualRate=actualRate,
-  requestedEncoding=encodingName(requestedEncoding),actualEncoding=encodingName(actualEncoding),
+  backend="AudioTrack",requestedRate=request.rate,actualRate=actualRate,
+  requestedEncoding=encodingName(request.encoding),actualEncoding=encodingName(actualEncoding),
+  streamState=when(track?.playState) {
+   AudioTrack.PLAYSTATE_PLAYING -> "Playing"
+   AudioTrack.PLAYSTATE_PAUSED -> "Paused"
+   AudioTrack.PLAYSTATE_STOPPED -> "Stopped"
+   else -> null
+  },
   channels=track?.channelCount,sessionId=session,routedDeviceId=deviceId,
   requestedChannels=NativeEngine.sourceChannels(),actualChannels=track?.channelCount,
   requestedPerformanceMode="None",actualPerformanceMode=track?.performanceMode?.let {when(it){0->"None";1->"Low latency";2->"Power saving";else->it.toString()}},
  )
- private fun encodingName(value: Int?)=when(value) {2->"I16";4->"Float";21->"I24";22->"I32";else->value?.toString()}
  val actualEncoding: Int? get()=track?.audioFormat
  val session: Int? get()=track?.audioSessionId
  val deviceId: Int? get()=track?.routedDevice?.id
@@ -55,21 +63,24 @@ internal class DirectPcmAudioOutput(private val audio: AudioManager, private val
   NativeEngine.nativeUpdateDirectHead(output.playbackHeadPosition.toLong() and 0xffffffffL,false)
   diagnostics="$supportReport\nCLIENT AudioTrack rate=${output.sampleRate} channels=${output.channelCount} encoding=${output.audioFormat} bufferFrames=${output.bufferSizeInFrames} underruns=${output.underrunCount} session=${output.audioSessionId} routedDevice=${output.routedDevice?.id} submitted=$submittedFrames\nPLATFORM/HAL: inspect correlated session in dumpsys; client rate is not hardware rate"
  }
- fun start(plan:StreamPlan, deviceId:Int, burst:Int) {
+ fun start(plan:StreamPlan, deviceId:Int, burst:Int, record:(MixerRequest)->Unit) {
   val rate=plan.rate
   val channels=NativeEngine.sourceChannels()
   val encoding=plan.encoding
-  requestedEncoding=encoding
+  request=plan
   val attributes=AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
   val mask=if(channels==1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
   val format=AudioFormat.Builder().setSampleRate(rate).setChannelMask(mask).setEncoding(encoding).build()
   val device=audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).find {it.id==deviceId}
   if(plan.perfect && Build.VERSION.SDK_INT>=34) {
-   requireNotNull(device)
-   val match=audio.getSupportedMixerAttributes(device).first {
+   record(MixerRequest())
+   if(device==null) throw OutputRejected(OpenFailure.DEVICE_DISCONNECTED,"USB audio output disconnected")
+   val match=audio.getSupportedMixerAttributes(device).firstOrNull {
     it.mixerBehavior==AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT && it.format.sampleRate==rate && it.format.encoding==encoding && it.format.channelMask==mask
-   }
-   check(audio.setPreferredMixerAttributes(attributes,device,match))
+   } ?: throw OutputRejected(OpenFailure.FORMAT_UNSUPPORTED,"Mixer mode no longer offered")
+   val accepted=audio.setPreferredMixerAttributes(attributes,device,match)
+   record(MixerRequest(accepted))
+   if(!accepted) throw OutputRejected(OpenFailure.PLATFORM_REJECTED_REQUEST,"Android declined mixer preference")
    clearMixer={audio.clearPreferredMixerAttributes(attributes,device)}
   }
   val bytes=when(encoding) {2->2;21->3;else->4}
@@ -82,18 +93,20 @@ internal class DirectPcmAudioOutput(private val audio: AudioManager, private val
    .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_NONE).setBufferSizeInBytes(size).build()
   track=output
   if(device!=null && device.type in listOf(3,4,5,11,12,19,22)) output.preferredDevice=device
-  check(output.state==AudioTrack.STATE_INITIALIZED) { "AudioTrack not initialized" }
-  check(output.sampleRate==rate && output.channelCount==channels && output.audioFormat==encoding) {
-   "Actual AudioTrack differs from requested source PCM"
-  }
+  if(output.state!=AudioTrack.STATE_INITIALIZED) throw OutputRejected(OpenFailure.PLATFORM_REJECTED_REQUEST,"AudioTrack not initialized")
+  if(output.sampleRate!=rate) throw OutputRejected(OpenFailure.RATE_UNSUPPORTED,"AudioTrack returned ${output.sampleRate} Hz")
+  if(output.channelCount!=channels || output.audioFormat!=encoding) throw OutputRejected(OpenFailure.FORMAT_UNSUPPORTED,"AudioTrack returned a different PCM format")
   val pcm=ByteBuffer.allocateDirect(4096*frameSize);buffer=pcm
   check(NativeEngine.bindDirectBuffer(pcm))
   supportReport="PCM tier ${plan.tier}"
   output.play()
   check(output.playState==AudioTrack.PLAYSTATE_PLAYING)
   if(plan.perfect && Build.VERSION.SDK_INT>=34) {
-   check(output.routedDevice?.id==deviceId)
-   check(audio.getPreferredMixerAttributes(attributes,requireNotNull(device))?.mixerBehavior==AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT)
+   val preference=audio.getPreferredMixerAttributes(attributes,requireNotNull(device))
+   val matches=preference?.mixerBehavior==AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT &&
+       preference.format.sampleRate==rate && preference.format.encoding==encoding && preference.format.channelMask==mask
+   record(MixerRequest(true,matches))
+   if(output.routedDevice?.id!=deviceId || !matches) throw OutputRejected(OpenFailure.PLATFORM_REJECTED_REQUEST,"Mixer readback or route differs")
    confirmedDevice=deviceId
   }
   refreshDiagnostics()
@@ -111,9 +124,11 @@ internal class DirectPcmAudioOutput(private val audio: AudioManager, private val
     pcm.limit(0)
     while(!stopping) {
      if(paused) {
+      val pauseStart = System.nanoTime()
       parked=true
-      while(paused && !stopping) Thread.sleep(1)
+      while(paused && !stopping) LockSupport.park(this)
       parked=false
+      if (draining) drainDeadline += System.nanoTime() - pauseStart
      }
      if(stopping) break
      if(localEpoch!=epoch) {
@@ -147,12 +162,15 @@ internal class DirectPcmAudioOutput(private val audio: AudioManager, private val
 
  fun stop() {
   stopping=true;paused=false
+  LockSupport.unpark(writer)
   // pause/flush unblocks WRITE_BLOCKING before join; release only after consumer exits.
   track?.let { runCatching { it.pause();it.flush() } }
   writer?.join();writer=null
-  track?.let { runCatching { it.stop() };it.release() };track=null
-  runCatching {clearMixer?.invoke()};clearMixer=null
-  NativeEngine.bindDirectBuffer(null);buffer=null
+  try { track?.let { runCatching { it.stop() };it.release() } } finally {
+   track=null
+   runCatching {clearMixer?.invoke()};clearMixer=null
+   NativeEngine.bindDirectBuffer(null);buffer=null
+  }
  }
 }
 

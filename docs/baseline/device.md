@@ -1,0 +1,9 @@
+# Phase 0 device evidence · 14 December 2026
+
+The Redmi 2312DRA50G reconnected after the initial audit. The device ran Android 16, API 36, build OS3.0.303.0.WNRIDXM. The installed debug APK, frozen baseline and Phase 1 APK had matching signing certificates. With writers stopped, two reads of each database, sidecar and preference file matched. The private copy passed SQLite integrity and foreign-key checks. The live v6 library had 219 tracks, 156 album view rows, one folder, 7 cached lyrics with 23,407 payload bytes and 49,780 KiB of artwork disk usage. Two persisted read grants were visible. SAF playback worked.
+
+The frozen pre-change APK installed in place. Cold launch took 2,433 ms in one run. On the speaker, a 16-bit 44.1 kHz FLAC opened a 48 kHz AudioTrack. AudioFlinger showed session 35841 on AudioOut_25 at 48 kHz. Seeking to 15 seconds advanced to 15.32 seconds. Pause, resume and a brief screen-off interval advanced the counter from 16.48 to 21.40 seconds. Stop retained the final position. A queue transition was checked on the [Phase 1 build](../audio-validation/PHASE_1_ROUTE_MATRIX.md).
+
+For future runs, identify the model, API and fingerprint. Follow the [storage procedure](storage.md) before any schema work. Use an isolated profile if signing keys differ.
+
+Run the frozen baseline before the candidate on a compatible installation. Record cold launch with `adb shell am start -W com.sonora/.MainActivity`, catalog totals and WorkManager activity. Play an ordinary 44.1 kHz FLAC. Check pause, seek, next track, screen off, lockscreen controls and return to the app. Capture app logcat, media session, power, media.audio_policy and media.audio_flinger at the same time as Signal Path. Keep private media metadata and raw device logs outside Git. Record any restricted fields as unavailable. An output thread or mixer preference alone cannot establish sample identity at the DAC.

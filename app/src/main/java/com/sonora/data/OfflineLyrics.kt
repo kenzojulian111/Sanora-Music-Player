@@ -18,18 +18,20 @@ internal fun lyricLines(raw: String) = LrcParser.parse(raw).ifEmpty {
         .take(10_000).map { LyricLine(-1, it) }.toList()
 }
 
-internal suspend fun LibraryDao.loadLyrics(track: Track, source: LyricsSource, fetch: Boolean = false, romaji:Boolean=false) = withContext(Dispatchers.IO) {
+internal suspend fun LibraryDao.loadLyrics(track: Track, source: LyricsSource, fetch: Boolean = false, romaji:Boolean=false, refresh:Boolean=false, furigana:Boolean=false) = withContext(Dispatchers.IO) {
     val cached = cachedLyrics(track.id, source.id)?.takeIf { source != LyricsSource.Local || it.rawLyrics == track.lyrics }
-    val raw = cached?.rawLyrics ?: when {
+    val raw = cached?.takeUnless { refresh }?.rawLyrics ?: when {
         source == LyricsSource.Local -> track.lyrics.orEmpty()
         fetch -> fetchLyrics(track, source)
         else -> error("Unavailable offline")
     }
     val lines = lyricLines(raw)
-    if (lines.isEmpty()) return@withContext OfflineLyrics(source)
-    val restored = cached?.let { row -> runCatching {
-        val json = JSONObject(row.romajiJson).getJSONArray("ipadic")
-        buildMap { for (i in 0 until json.length()) {
+    if (lines.none { it.text.isNotBlank() }) return@withContext OfflineLyrics(source)
+    val restored = cached?.takeIf { it.rawLyrics == raw }?.let { row -> runCatching {
+        val saved = JSONObject(row.romajiJson)
+        val json = saved.optJSONArray("ipadic-v2") ?: if (lines.none { it.marks.isNotEmpty() })
+            saved.getJSONArray("ipadic") else return@runCatching null
+        buildMap<Int, String> { for (i in 0 until json.length()) {
             val item = json.getJSONObject(i)
             put(item.getInt("index"), item.getString("text"))
         } }
@@ -40,12 +42,22 @@ internal suspend fun LibraryDao.loadLyrics(track: Track, source: LyricsSource, f
             if(text!=line.text) put(index,text)
         } }
     } else emptyMap()
-    if (cached==null || (romaji && restored==null)) {
+    if (cached?.rawLyrics != raw || (romaji && restored==null)) {
         val json = JSONArray()
         romanized.forEach { (index,text) -> json.put(JSONObject().put("index",index).put("text",text)) }
-        val payload=if(romaji) JSONObject().put("ipadic",json).toString() else ""
-        if(raw.toByteArray().size+payload.toByteArray().size<1_800_000)
-            putCachedLyrics(CachedLyricsEntity(track.id, source.id, raw, payload, System.currentTimeMillis()))
+        val payload=if(romaji) JSONObject().put("ipadic-v2",json).toString() else ""
+        val rawSize = raw.toByteArray().size
+        if (rawSize < 1_800_000) {
+            val readings = payload.takeIf { rawSize + it.toByteArray().size < 1_800_000 }.orEmpty()
+            putCachedLyrics(CachedLyricsEntity(track.id, source.id, raw, readings, System.currentTimeMillis()))
+        } else if (source != LyricsSource.Local) error("Lyrics too large for offline storage")
     }
-    OfflineLyrics(source, lines, romanized)
+    val overrides = if (furigana || romaji) readings(track.id).associate { it.token to it.kana } else emptyMap()
+    val display = if (!furigana && overrides.isEmpty()) romanized else withContext(Dispatchers.Default) {
+        buildMap { lines.forEachIndexed { index,line ->
+            val text=JapaneseRomajiConverter.convert(line.text, overrides, furigana)
+            if(text!=line.text) put(index,text)
+        } }
+    }
+    OfflineLyrics(source, lines, display)
 }

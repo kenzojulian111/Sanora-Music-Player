@@ -11,6 +11,7 @@ import androidx.room.withTransaction
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.sonora.data.*
+import com.sonora.data.history.*
 import com.sonora.playback.*
 import com.sonora.core.audio.OutputBackend
 import kotlinx.coroutines.*
@@ -19,6 +20,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 data class LibraryState(val history: List<PlayHistoryEntity> = emptyList(),val favorites: Set<String> = emptySet(),val playlists: List<PlaylistEntity> = emptyList(),val playlistTracks: List<PlaylistTrackEntity> = emptyList(),val tracks: List<Track> = emptyList(),val folders: List<ScannedFolderEntity> = emptyList(),val loading: Boolean=false,val scanMessage: String="",val error: String?=null)
+data class ReplayState(val range: ReplayRange = ReplayRange.Yearly, val summary: ReplaySummary = ReplaySummary())
+
 class PlayerViewModel(application: Application): AndroidViewModel(application) {
  private val scanner=FlacLibraryScanner(application)
  private val dao=LibraryDatabase.get(application).library()
@@ -29,17 +32,23 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
  val searchQuery=MutableStateFlow("")
  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
  val searchResults=searchQuery.flatMapLatest {query ->
-  if(query.isBlank()) flowOf(emptyList()) else dao.search(query).map {rows -> rows.map {it.track()}}
+  if(query.isBlank()) flowOf(emptyList()) else dao.search(query.trim()).map {rows -> rows.map {it.track()}}
  }.stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyList())
  fun search(query: String) {searchQuery.value=query}
  val playback=connection.state
- val diagnostics=PlaybackRuntime.diagnostics.asStateFlow()
- val replayRange=MutableStateFlow(com.sonora.data.history.ReplayRange.Yearly)
+ // The lab detail includes the playback head on every tick. Only structured fields drive the UI.
+ val diagnostics=PlaybackRuntime.diagnostics.map { it.copy(detail = "") }.distinctUntilChanged()
+ private val replayRange=MutableStateFlow(ReplayRange.Yearly)
  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
- val replayEvents=replayRange.flatMapLatest {LibraryDatabase.get(application).history().observeWindow(it.since(),it.until())}.stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyList())
+ val replay=replayRange.flatMapLatest { range ->
+  LibraryDatabase.get(application).history().observeWindow(range.since(),range.until())
+   .combine(library.map { it.tracks }.distinctUntilChanged()) { events, tracks ->
+    ReplayState(range, ReplayAnalytics.calculate(events, tracks))
+   }
+ }.flowOn(Dispatchers.Default).stateIn(viewModelScope,SharingStarted.WhileSubscribed(),ReplayState())
  val replayYears=LibraryDatabase.get(application).history().observe(0).map {events ->
   (events.map {java.time.Instant.ofEpochMilli(it.playedAtEpochMs).atZone(java.time.ZoneId.systemDefault()).year}+java.time.Year.now().value).distinct().sortedDescending()
- }.stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),listOf(java.time.Year.now().value))
+ }.flowOn(Dispatchers.Default).stateIn(viewModelScope,SharingStarted.WhileSubscribed(),listOf(java.time.Year.now().value))
  val backend=PlaybackRuntime.backend.asStateFlow()
  val fallback=PlaybackRuntime.fallback.asStateFlow()
  private val preferenceStore=application.getSharedPreferences("sonora_playback_settings",Context.MODE_PRIVATE)
@@ -105,7 +114,7 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
  fun enqueue(id: String,next: Boolean) {library.value.tracks.find {it.id==id}?.let {connection.enqueue(it,next)}}
  fun removeFolder(uri: String) {viewModelScope.launch {runCatching {scanner.removeFolder(uri)}.onFailure {e -> mutableLibrary.update {it.copy(error=e.message)}}}}
  fun pinPlaylist(id: String) {library.value.playlists.find {it.id==id}?.let {p -> viewModelScope.launch {dao.putPlaylist(p.copy(pinned=!p.pinned))}}}
- fun replayRange(range: com.sonora.data.history.ReplayRange) {replayRange.value=range}
+ fun replayRange(range: ReplayRange) {replayRange.value=range}
  fun favorite(id: String) {viewModelScope.launch {dao.toggleFavorite(id)}}
  fun createPlaylist(name: String) {if(name.isNotBlank()) viewModelScope.launch {dao.putPlaylist(PlaylistEntity(java.util.UUID.randomUUID().toString(),name.trim()))}}
  fun addToPlaylist(playlist: String,id: String) {viewModelScope.launch {dao.putPlaylistTrack(PlaylistTrackEntity(playlist,id,library.value.playlistTracks.count {it.playlistId==playlist}))}}
@@ -124,6 +133,8 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
    .putBoolean("gaplessPreopen",value.gaplessPreopen)
    .putBoolean("pauseOnHeadsetDisconnect",value.pauseOnHeadsetDisconnect)
    .putBoolean("showReplayGainInfo",value.showReplayGainInfo)
+   .putString("playerTheme",value.playerTheme.name)
+   .putBoolean("reducedEffects",value.reducedEffects)
    .putBoolean("dynamicArtworkTint",value.dynamicArtworkTint)
    .putBoolean("showTechnicalSpecs",value.showTechnicalSpecs)
   }
@@ -136,6 +147,8 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
   gaplessPreopen=preferenceStore.getBoolean("gaplessPreopen",true),
   pauseOnHeadsetDisconnect=preferenceStore.getBoolean("pauseOnHeadsetDisconnect",true),
   showReplayGainInfo=preferenceStore.getBoolean("showReplayGainInfo",false),
+  playerTheme=PlayerTheme.entries.find { it.name == preferenceStore.getString("playerTheme",null) } ?: PlayerTheme.Default,
+  reducedEffects=preferenceStore.getBoolean("reducedEffects",false),
   dynamicArtworkTint=preferenceStore.getBoolean("dynamicArtworkTint",true),
   showTechnicalSpecs=preferenceStore.getBoolean("showTechnicalSpecs",true),
  )

@@ -1,8 +1,10 @@
 ﻿package com.sonora.ui.home
 
 import com.sonora.data.Track
+import com.sonora.ui.isHiRes
 import com.sonora.player.LibraryState
 import com.sonora.ui.library.albumKey
+import com.sonora.ui.library.hasCover
 
 data class LocalMood(val name: String, val tags: List<String>, val color: Long, val description: String)
 val LocalMoods = listOf(
@@ -21,7 +23,7 @@ fun moodTracks(library: LibraryState, mood: LocalMood): List<Track> {
 
     val byId = library.tracks.associateBy { it.id }
     val favorites = library.tracks.filter { it.id in library.favorites }
-    val highRes = library.tracks.filter { (it.bitDepth ?: 0) >= 24 || it.sampleRate >= 96000 }
+    val highRes = library.tracks.filter { it.isHiRes }
         .sortedWith(compareByDescending<Track> { it.sampleRate }.thenByDescending { it.bitDepth ?: 0 })
     val newlyAdded = library.tracks.sortedByDescending { it.addedAt }.take(12)
     val recent = library.history.sortedByDescending { it.lastPlayedAt }.mapNotNull { byId[it.trackId] }.distinctBy { it.id }
@@ -39,5 +41,15 @@ fun mostPlayedTracks(library: LibraryState): List<Track> {
         .mapNotNull { tracks[it.trackId] }.distinctBy { it.id }.take(25)
 }
 
-fun recentlyAddedAlbum(library: LibraryState): List<Track> = library.tracks.groupBy(::albumKey).values
-    .maxByOrNull { group -> group.maxOf { it.addedAt } }.orEmpty()
+private fun Track.hasAlbumName() = album.isNotBlank() && !album.equals("Unknown album", true)
+
+internal fun recentRelease(tracks: List<Track>): Track? = tracks.maxWithOrNull(
+    compareBy<Track> { it.hasAlbumName() }
+        .thenBy { it.hasCover() }.thenBy { it.addedAt }
+)
+
+internal fun spotlight(tracks: List<Track>, release: Track?): Track? {
+    val featured = release?.let(::albumKey)
+    return tracks.asSequence().filter { it.isHiRes }
+        .maxWithOrNull(compareBy<Track> { it.hasAlbumName() }.thenBy { it.hasCover() }.thenBy { albumKey(it) != featured }.thenBy { it.addedAt })
+}

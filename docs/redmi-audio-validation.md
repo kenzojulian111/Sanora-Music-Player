@@ -1,74 +1,80 @@
-# Redmi: validasi Exclusive dan jalur output 96 kHz
+# Redmi Exclusive mode and the 96 kHz output path
 
-12 Desember 2026 (timestamp perangkat). Lingkup: pengujian ulang FLAC 24/96 dengan Force Shared OFF dan inspeksi stream/mixer/HAL. Application shell dan pipeline audio tidak diubah.
+> Historical test. Raw device logs are kept locally. See the [v1.0 results](qa-and-performance-report.md) for the current build.
 
-## A. Hasil terverifikasi
+On December 12, 2026 (device date), we retested 24-bit/96 kHz FLAC playback with Force Shared off. We inspected the stream, mixer and hardware abstraction layer (HAL) without changing the app shell or audio pipeline.
 
-ADB `18c5350e`: status `device`, model `2312DRA50G`, Redmi Note 13 Pro 5G, Android 16/API 36, build `OS3.0.303.0.WNRIDXM`. Instalasi APK diagnostik melalui `adb install -r`: **Success**. Activity/service berjalan, tidak ditemukan crash dalam log pengujian. Pengguna mengonfirmasi suara terdengar ("terdengar kok"); ini pemeriksaan pendengaran, bukan pengukuran fidelity.
+**Both the wired headset and speaker opened in Shared mode.** The app stream ran at 96 kHz, while the mixer and HAL output ran at 48 kHz. The physical DAC clock remains unknown.
 
-Fixture proyek `tools/fixtures/test-24-96000.flac`: nada sintetis stereo, 30 detik/2.880.000 frame. Percobaan pertama ENOENT karena fixture belum ada di filesDir aplikasi; setelah disalin melalui run-as, pemutaran berhasil. Ini kegagalan lokasi file awal, bukan decoder/output.
+## A. Verified results
 
-Launcher memakai `--ez shared false`; log native membuktikan request Exclusive. [Dump UI](device-logs/exclusive-96-ui.xml) juga menunjukkan checkbox `checked="false"`. Hasil tidak diasumsikan hanya dari tampilan checkbox.
+ADB reported status `device` for a Redmi Note 13 Pro 5G, model `2312DRA50G`, running Android 16 (API 36), build `OS3.0.303.0.WNRIDXM`. Installing the diagnostic APK with `adb install -r` returned **Success**. The activity and service ran without a crash in the test logs. The listener confirmed the tone was audible. The listening check did not measure fidelity.
 
-| Lapisan | Requested / sumber | Aktual |
+The project fixture `tools/fixtures/test-24-96000.flac` contains a 30-second synthetic stereo tone (2,880,000 frames). The first attempt returned `ENOENT` because the file was missing from the app's `filesDir`. Playback succeeded after we copied it there with `run-as`.
+
+The launcher passed `--ez shared false`. Native logs confirmed the Exclusive request, and the UI dump showed `checked="false"`.
+
+| Layer | Source or request | Observed result |
 | --- | --- | --- |
-| Source STREAMINFO | FLAC 24-bit/96.000 Hz/stereo | 24-bit/96.000 Hz/2 kanal |
-| Decoder PCM / ring | Signed I32, bit sumber rata kiri, interleaved stereo | I32, unity gain, tanpa DSP/SRC aplikasi |
-| Stream Oboe/AAudio | Exclusive, 96.000 Hz, I32, stereo, LowLatency | **Shared, 96.000 Hz, I32, stereo, performance None** |
-| Hardware getter AAudio | Tidak dipaksakan ulang | **48.000 Hz, I24, 2 kanal** |
-| Mixer AudioFlinger aktif | Bukan request aplikasi | **48.000 Hz, PCM_FLOAT, stereo** |
-| Batas output framework ke HAL | Bukan pengukuran DAC | **48.000 Hz, PCM_24_BIT_PACKED, stereo** |
-| Endpoint fisik / clock DAC | Tidak diukur | **Belum diketahui secara independen** |
+| Source STREAMINFO | 24-bit FLAC, 96,000 Hz, stereo | 24-bit, 96,000 Hz, 2 channels |
+| Decoder PCM / ring buffer | Signed I32, left-aligned source bits, interleaved stereo | I32, unity gain, no app DSP or sample rate conversion |
+| Oboe/AAudio stream | Exclusive, 96,000 Hz, I32, stereo, LowLatency | **Shared, 96,000 Hz, I32, stereo, performance mode None** |
+| AAudio hardware getters | No override | **48,000 Hz, I24, 2 channels** |
+| Active AudioFlinger mixer | System configuration | **48,000 Hz, PCM_FLOAT, stereo** |
+| Framework output to HAL | Framework configuration | **48,000 Hz, PCM_24_BIT_PACKED, stereo** |
+| Physical endpoint / DAC clock | Unmeasured | **No independent verification** |
 
-I24 adalah container packed 24-bit yang dilaporkan platform, bukan bukti seluruh precision sumber tetap utuh setelah mixing, gain, dan efek vendor.
+I24 describes the packed 24-bit format the platform reported. Mixing, gain and vendor effects may still affect the precision of the original samples.
 
-Run awal memakai wired headset ID `2068` (h2w), session `18745`, track `1948`. Run dengan tambahan hardware getter memakai speaker ID `3`; rute berubah di antara run. Keduanya memberi Shared/96 kHz/I32 dan menggunakan output mixer 13/48 kHz. Tidak dianggap satu rute yang tetap.
+The first run used wired headset ID `2068` (h2w), session `18745` and track `1948`, as recorded in the initial audio policy and AudioFlinger dumps. The run with the added hardware getters used speaker ID `3`. Both routes returned Shared/96 kHz/I32 and used mixer output 13 at 48 kHz.
 
-Run akhir speaker: PID `11037`, UID `10398`, session `18785`, track `1951`, port `2086`. Track SONORA 96 kHz/I32 aktif terletak pada thread `AudioOut_D`, I/O handle `13`, tipe MIXER, sample rate 48 kHz. Bukti: [AudioFlinger akhir](device-logs/exclusive-96-final-audioflinger.txt). Korelasi wired headset: [policy awal](device-logs/exclusive-96-policy.txt), [AudioFlinger awal](device-logs/exclusive-96-audioflinger.txt).
+The final speaker run used PID `11037`, UID `10398`, session `18785`, track `1951` and port `2086`. The final AudioFlinger dump placed SONORA's active 96 kHz/I32 track on thread `AudioOut_D`, I/O handle `13`, type MIXER, at 48 kHz.
 
-Run lengkap 30 detik: Started selama playback, XRuns stream 0, starvation callback 0, decodeError 0, disconnected 0. Akhir file menghasilkan eof=1, state Stopped, service melaporkan endpoint dilepas dan `AAudioStream_close` mengembalikan 0. Activity tetap hidup. Lihat [log akhir](device-logs/exclusive-96-final-logcat.txt). Counter global FastMixer mencakup sejarah sistem, bukan XRuns stream SONORA.
+The stream stayed in `Started` throughout the 30-second run. The log recorded zero stream XRuns, zero callback starvation events, `decodeError=0` and `disconnected=0`. At the end of the file, the log showed `eof=1` and state `Stopped`. The service reported that it released the endpoint, `AAudioStream_close` returned 0, and the activity stayed alive. Global FastMixer counters include system history and cannot isolate SONORA stream XRuns.
 
-## B. Request yang tidak dipenuhi
+## B. Requests the platform did not grant
 
-- **Exclusive tidak diberikan pada konfigurasi dan rute yang diuji.** Open mengembalikan AAUDIO_OK, tetapi actual sharing Shared. Pesan fallback: `Endpoint returned Shared despite Exclusive request`; exclusive error: `none`.
-- Ini downgrade pada successful open, bukan kegagalan open yang memicu explicit retry Shared oleh aplikasi. Cabang retry setelah open error belum diverifikasi oleh run ini.
-- Performance LowLatency tidak diberikan; actual None.
-- 96 kHz dipertahankan pada stream client, tetapi tidak pada batas keluaran framework/HAL yang dilaporkan.
+- Opening the stream returned `AAUDIO_OK` with Shared mode. The fallback message was `Endpoint returned Shared despite Exclusive request` and the Exclusive error was `none`.
+- The platform downgraded the request during a successful open. This left the app's explicit Shared retry after an open error untested.
+- The platform returned performance mode None for the LowLatency request.
+- The client stream retained 96 kHz. The framework reported 48 kHz at the HAL boundary.
 
-## C. Belum diuji / belum dapat disimpulkan
+## C. Limits of the test
 
-Clock DAC, precision efektif analog, loopback bit comparison, kualitas filter resampler, clipping/noise/distorsi, dan pemrosesan internal HAL/DSP vendor setelah batas yang dilaporkan belum diukur. Tidak ada klaim bit-perfect, bypass AudioFlinger, atau output fisik 96 kHz.
+We did not measure the DAC clock, effective analog precision, resampler filter quality, clipping, noise, distortion or internal HAL/vendor DSP processing beyond the reported boundary. We did not compare loopback samples bit for bit. The evidence cannot establish bit-perfect playback, AudioFlinger bypass or physical 96 kHz output.
 
-Hasil 96 kHz/I32 tidak membuktikan Exclusive mustahil pada semua rate/format/rute. Matriks 16/44,1, 24/48, transisi rate, focus interruption, background endurance dan disconnect/recovery tidak diuji ulang dalam lingkup investigasi ini. Pause/resume belum tersedia dalam prototype.
+Other rates, formats or routes may still support Exclusive mode. This investigation did not repeat tests for 16-bit/44.1 kHz, 24-bit/48 kHz, rate changes, audio focus interruptions, prolonged background playback or disconnect recovery. The prototype lacked pause and resume at the time.
 
-## D. Batasan HAL dan interpretasi diagnostik
+## D. Interpreting the HAL diagnostics
 
-Primary output hint 48 kHz dan AudioDeviceInfo rates `[48000]` menggambarkan informasi route/profile. Stream client Shared dapat menerima rate lain dan kemudian dicampur framework pada rate output. Karena itu 96 kHz client dan 48 kHz output tidak bertentangan.
+The 48 kHz primary output hint and `AudioDeviceInfo` rates of `[48000]` describe the route profile. A Shared stream can accept 96 kHz while the framework mixes at the 48 kHz output rate.
 
-Hardware getter AAudio merupakan laporan platform, bukan alat ukur endpoint fisik; 0/Unspecified berarti unavailable. Mixer tidak tersedia lengkap melalui API publik aplikasi biasa. Diagnosis memakai korelasi track aktif dari dumpsys media.audio_flinger dan media.audio_policy.
+AAudio hardware getters report platform values. They cannot measure the physical endpoint directly. A value of 0 or Unspecified means the information is unavailable. Public app APIs expose only part of the mixer configuration, so we matched the active track across `dumpsys media.audio_flinger` and `dumpsys media.audio_policy`.
 
-[Dumpsys AAudio akhir](device-logs/exclusive-96-final-aaudio.txt) tidak menunjukkan endpoint MMAP Exclusive/Shared, sedangkan track terlihat pada AudioFlinger. Ini konsisten dengan jalur AAudio melalui AudioTrack/mixer, bukan bypass. Alasan internal vendor untuk tidak memberikan Exclusive tidak diekspos oleh successful open; tidak ada kode error yang dapat diklaim.
+The final AAudio dump showed no Exclusive or Shared MMAP endpoint. AudioFlinger showed the active track, consistent with AAudio using AudioTrack and the mixer. The successful open exposed neither a vendor reason nor an error code for the downgrade.
 
-## E. Exclusive pada perangkat
+## E. Exclusive mode on this device
 
-**Tidak diberikan** untuk request AAudio Exclusive/LowLatency dengan I32/96 kHz pada wired headset dan speaker yang diuji. Actual diverifikasi setelah open. Properti MMAP, setting keamanan, route, dan efek perangkat tidak diubah otomatis.
+We checked the actual mode after opening each stream. **Neither tested route granted Exclusive mode** for an AAudio Exclusive/LowLatency request at I32/96 kHz. The test did not automatically change MMAP properties, security settings, routing or device effects.
 
-## F. Retensi sample rate sumber
+## F. Source sample rate
 
-Source 96.000 Hz = requested stream 96.000 Hz = actual stream 96.000 Hz. Mixer dan laporan hardware/HAL 48.000 Hz. Retensi rate hanya terbukti sampai antarmuka stream client.
+The source, requested stream and actual stream all ran at 96,000 Hz. The mixer, hardware getters and HAL output all reported 48,000 Hz. We could verify retention of the source rate only as far as the client stream.
 
-## G. Konversi downstream
+## G. Downstream conversion
 
-Track I32/96 kHz aktif berada di mixer Float/48 kHz dengan keluaran HAL packed I24/48 kHz. Ini bukti konfigurasi kuat **resampling 96 -> 48 kHz pada jalur framework/mixer**, beserta konversi format downstream. Input/output konfigurasi efek session SONORA juga 48 kHz Float. Tidak berarti DAC berjalan 96 kHz. Filter yang dipakai dan tambahan resampling di dalam HAL tidak diukur.
+The active I32/96 kHz track fed a float/48 kHz mixer with packed I24/48 kHz output to the HAL. This configuration strongly indicates **resampling from 96 to 48 kHz in the framework mixer** and downstream format conversion. SONORA's session effects also used 48 kHz float for both input and output. We did not identify the filter or measure any additional resampling inside the HAL.
 
-Dump menunjukkan efek vendor enabled, termasuk MiSound dan Volume listener for Music. Efek ini tidak diubah; besarnya perubahan sinyal oleh efek vendor belum diukur. Tidak ditambahkan EQ, DSP, normalisasi, SRC manual atau perubahan gain ke SONORA.
+The dump showed enabled vendor effects, including MiSound and Volume listener for Music. We left them enabled and did not measure their impact on the signal. We added no EQ, DSP, normalization, manual sample rate conversion or gain adjustment to SONORA.
 
-## Perubahan dan build
+## Changes and build results
 
-- `prototype/src/main/cpp/engine.cpp`: requested rate/kanal ditampilkan eksplisit; ditambahkan getHardwareSampleRate/getHardwareChannelCount/getHardwareFormat serta label batas inspeksi mixer. Semua pembacaan di jalur diagnostik, bukan callback realtime.
-- Laporan ini dan bukti lokal `docs/device-logs/`. Application shell dan dependency tidak diubah: Oboe 1.11.2, libFLAC 1.5.0, NDK r27c, CMake 3.22.1.
-- Native library direbuild CMake dan APK dipaketkan ulang; label hardware baru terverifikasi setelah instalasi. Build incremental pertama masih memakai binary lama; run itu tidak digunakan untuk mengklaim getter hardware.
-- `gradlew.bat assembleDebug :prototype:lintDebug --console=plain`: **BUILD SUCCESSFUL in 20s**, 89 actionable tasks, 3 executed/86 up-to-date, termasuk kedua application module. Lint prototype: **0 errors, 7 warnings** yang sudah ada. Build awal juga mencatat warning versi SDK XML tools. [Log build akhir](device-logs/final-build.txt).
-- APK: `prototype/build/outputs/apk/debug/prototype-debug.apk`, 13.343.178 byte; SHA256 `32C089915FD61D4083F9D50CD5E07F35F59E66F2D63C40635A662960E11C78C4`.
+- The changes to `prototype/src/main/cpp/engine.cpp` displayed the requested sample rate and channel count, added `getHardwareSampleRate`, `getHardwareChannelCount` and `getHardwareFormat`, and labeled the limits of mixer inspection. All readings ran on the diagnostic path, outside the real-time callback.
+- Raw evidence stayed in the local `docs/device-logs/` directory. The app shell and dependencies stayed unchanged, with Oboe 1.11.2, libFLAC 1.5.0, NDK r27c and CMake 3.22.1.
+- The first incremental build reused the old binary, so we excluded that run from hardware getter results. We rebuilt the native library with CMake, repackaged the APK and verified the new hardware labels after installation.
+- `gradlew.bat assembleDebug :prototype:lintDebug --console=plain` reported **BUILD SUCCESSFUL in 20s** for both app modules. Of 89 actionable tasks, 3 ran and 86 were up to date. Prototype lint reported **0 errors and 7 existing warnings**. The initial build also reported an SDK XML tools version warning.
+- The APK at `prototype/build/outputs/apk/debug/prototype-debug.apk` measured 13,343,178 bytes. Its SHA-256 was `32C089915FD61D4083F9D50CD5E07F35F59E66F2D63C40635A662960E11C78C4`.
 
-Rekomendasi: pertahankan pemisahan source/client/platform hardware; tampilkan Shared dan downstream 48 kHz transparan. Jangan menambah SRC/DSP untuk menyamarkan perbedaan. Lakukan loopback dan matriks rute/format terkontrol sebelum klaim fidelity lebih lanjut. Pengujian berhenti di sini; engine belum diintegrasikan ke UI utama. Laporan native-prototype-validation.md sebelumnya adalah riwayat build awal; laporan ini memperbarui status instalasi dan subset pengujian perangkat tersebut.
+At the end of this test, the engine had yet to reach the main UI. This report updates the installation status and device tests documented in the [initial prototype build report](native-prototype-validation.md).
+
+We recommended displaying the source, client stream and platform hardware separately, including Shared mode and the downstream 48 kHz rate. Avoid adding sample rate conversion or DSP to hide the difference. Run loopback tests across a controlled set of routes and formats before making further fidelity claims.

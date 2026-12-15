@@ -9,6 +9,12 @@ docs/local-ui-reference/
 # Local machine and device artifacts
 *.apk
 *.aab
+*.jks
+*.keystore
+*.p12
+key.properties
+keystore.properties
+docs/screenshots/*.xml
 *.iml
 *.log
 *.zip
@@ -16,6 +22,7 @@ docs/local-ui-reference/
 docs/device-logs/
 
 **/.cxx/
-
-
-
+*.db
+*.db-*
+docs/reference/
+core-audio/src/main/cpp/vendor/

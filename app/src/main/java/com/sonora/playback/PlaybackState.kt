@@ -17,4 +17,9 @@ data class PlaybackState(
     val repeatMode: Int = 0,
     val shuffle: Boolean = false,
     val error: String? = null,
-)
+    val queueIndex: Int = -1,
+    val entryKeys: List<String> = emptyList(),
+) {
+    val firstUpcoming: Int get() = 1 + (queueIndex.takeIf { it in queue.indices && queue[it].id == currentId }
+        ?: queue.indexOfFirst { it.id == currentId })
+}

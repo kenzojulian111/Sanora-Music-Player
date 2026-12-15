@@ -124,7 +124,7 @@ class FlacLibraryScanner(private val context: Context) {
             val sidecarLyrics = sidecar?.let {
                 runCatching { readText(it.uri) }.onFailure { error -> Log.w(TAG, "Could not read LRC ${it.uri}", error) }.getOrNull()
             }?.takeIf(String::isNotBlank)
-            rows += base.copy(lyrics = sidecarLyrics ?: base.embeddedLyrics)
+            rows += base.copy(lyrics = base.embeddedLyrics?.takeIf { it.isNotBlank() } ?: sidecarLyrics)
         }
 
         val sourceRows = rows.toList()

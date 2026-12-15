@@ -42,10 +42,15 @@ fun SettingsScreen(
     onRemoveFolder: (String) -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
+    profileName: String, profileAvatar: String?, onProfile: () -> Unit, onWrapped: () -> Unit,
+    bitrate: Long?,
 ) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
-    var artworkBytes by remember { mutableLongStateOf(ArtworkLoader.cacheSizeBytes(context)) }
+    var artworkBytes by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(context) { artworkBytes = withContext(Dispatchers.IO) { ArtworkLoader.cacheSizeBytes(context) } }
+    var studio by remember { mutableStateOf(false) }
+    if(studio) com.sonora.ui.nowplaying.SquigEqualizerSheet(signal) { studio=false }
     var signalSheet by remember { mutableStateOf(false) }
     var removeTarget by remember { mutableStateOf<String?>(null) }
 
@@ -56,16 +61,31 @@ fun SettingsScreen(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             GlassSurface { SymbolButton(Symbol.Back, "Back", onBack) }
-            Text("Settings", style = MaterialTheme.typography.headlineLarge)
+            Text("Settings", Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge)
+            FormatBadge("v" + BuildConfig.VERSION_NAME)
         }
         LazyColumn(
             Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 148.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = LocalDockClearance.current),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item {
                 SettingsGroup("PROFILE & WRAPPED", "Your listening identity stays on this device.") {
-                    SettingSummary("Local Profile", "Edit your name and avatar from the profile menu. The name and avatar appear on your listening cards and Wrapped share image.")
+                    Row(Modifier.fillMaxWidth().clickable(onClick = onProfile).padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        ProfileAvatar(profileAvatar, Modifier.size(44.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(profileName.ifBlank { "Local Listener" }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Edit local profile", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Glyph(Symbol.Edit, Modifier.size(19.dp))
+                    }
+                    TextButton(onWrapped, Modifier.fillMaxWidth()) { Text("View my Wrapped"); Glyph(Symbol.Chevron, Modifier.size(16.dp)) }
+                }
+            }
+            item {
+                SettingsGroup("CONNECTED SERVICES", "Sign in and start playback in your music app. Return here to control its Android media session.") {
+                    ConnectedServices(settings.playerTheme)
                 }
             }
             item {
@@ -78,6 +98,7 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    OutlinedButton({ studio=true }) { Text("AutoEQ Studio") }
                     SettingToggle("Engine routing mode", if (settings.forceMedia3Fallback) "Force Media3 fallback for diagnostic comparison" else "Auto: native FLAC with Media3 fallback", settings.forceMedia3Fallback) {
                         onSettings(settings.copy(forceMedia3Fallback = it))
                     }
@@ -131,6 +152,9 @@ fun SettingsScreen(
             }
             item {
                 SettingsGroup("APPEARANCE", "Tune the full-screen player details.") {
+                    if (android.os.Build.VERSION.SDK_INT >= 31) SettingToggle("Reduced effects", "Use solid surfaces and disable refraction, artwork washes and lyric blur", settings.reducedEffects) {
+                        onSettings(settings.copy(reducedEffects = it))
+                    }
                     SettingToggle("Dynamic artwork tint", "Tint Now Playing with colors sampled from the local cover art", settings.dynamicArtworkTint) {
                         onSettings(settings.copy(dynamicArtworkTint = it))
                     }
@@ -161,7 +185,7 @@ fun SettingsScreen(
             }
             item {
                 Text(
-                    "SONORA ${BuildConfig.VERSION_NAME} · Native libFLAC 1.5.0 + Oboe 1.11.2 · Local-First Lossless Engine",
+                    "SONORA v${BuildConfig.VERSION_NAME} · Native libFLAC 1.5.0 + Oboe 1.11.2 · Local-First Lossless Engine",
                     Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -171,7 +195,7 @@ fun SettingsScreen(
         }
     }
 
-    if (signalSheet) SignalPathSheet(signal, backend, onBackend) { signalSheet = false }
+    if (signalSheet) SignalPathSheet(signal, backend, onBackend, bitrate) { signalSheet = false }
     removeTarget?.let { uri ->
         val folder = library.folders.firstOrNull { it.uri == uri }?.name ?: "folder"
         AlertDialog(
@@ -186,7 +210,7 @@ fun SettingsScreen(
 
 @Composable
 private fun SettingsGroup(title: String, detail: String, content: @Composable ColumnScope.() -> Unit) {
-    GlassSurface {
+    GlassSurface(shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp)) {
         Column(Modifier.fillMaxWidth().padding(17.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)

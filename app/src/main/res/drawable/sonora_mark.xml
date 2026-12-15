@@ -1,4 +1,5 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#111113" android:pathData="M0,0h108v108H0Z"/>
-    <path android:strokeColor="#F5D28C" android:strokeWidth="6" android:strokeLineCap="round" android:pathData="M30,49v10 M42,40v28 M54,30v48 M66,40v28 M78,49v10"/>
-</vector>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/sonora_icon_bg" />
+    <foreground android:drawable="@drawable/sonora_icon_fg" />
+    <monochrome android:drawable="@drawable/sonora_mono" />
+</adaptive-icon>

@@ -1,4 +1,3 @@
-// Adapted from BitChord MiniPlayer.kt, GPL-3.0.
 package com.sonora.ui
 
 import androidx.compose.animation.core.*
@@ -33,6 +32,8 @@ interface MiniPlayerPull {
     fun drag(delta: Float)
 
     fun release(velocity: Float)
+
+    fun cancel()
 }
 
 @Composable
@@ -45,8 +46,9 @@ internal fun Modifier.miniPlayerGestures(
     val currentOnNext by rememberUpdatedState(onNext)
     val currentOnPrevious by rememberUpdatedState(onPrevious)
     val scope = rememberCoroutineScope()
-    val lift = remember { mutableFloatStateOf(0f) }
-    val settle = remember { arrayOfNulls<Job>(1) }
+    var lift by remember { mutableFloatStateOf(0f) }
+    var shift by remember { mutableFloatStateOf(0f) }
+    var settle by remember { mutableStateOf<Job?>(null) }
     return pointerInput(Unit) {
         val trackThreshold = TRACK_SWIPE_THRESHOLD.toPx()
         val liftEase = PULL_LIFT_EASE.toPx()
@@ -68,15 +70,24 @@ internal fun Modifier.miniPlayerGestures(
                 change.consume()
                 start = change
             }
-            val slopped = start ?: return@awaitEachGesture
+            val slopped = start
 
+            settle?.cancel()
+            lift = 0f
+            shift = 0f
             if (!vertical) {
                 var dragged = slopped.position.x - down.position.x
+                var verticalTravel = abs(slopped.position.y - down.position.y)
                 val finished = drag(pointer) { change ->
+                    verticalTravel = maxOf(verticalTravel, abs(change.position.y - down.position.y))
                     dragged += change.positionChange().x
+                    shift = (dragged / trackThreshold).coerceIn(-1f, 1f) * 10.dp.toPx()
                     change.consume()
                 }
-                if (!finished) return@awaitEachGesture
+                settle = scope.launch {
+                    animate(shift, 0f, animationSpec = sheetSpring) { value, _ -> shift = value }
+                }
+                if (!finished || abs(dragged) < verticalTravel * PULL_BIAS) return@awaitEachGesture
                 when {
                     dragged <= -trackThreshold -> currentOnNext()
                     dragged >= trackThreshold -> currentOnPrevious()
@@ -85,25 +96,33 @@ internal fun Modifier.miniPlayerGestures(
             }
 
             val target = currentPull ?: return@awaitEachGesture
-            settle[0]?.cancel()
             val tracker = VelocityTracker()
             tracker.addPointerInputChange(down)
             tracker.addPointerInputChange(slopped)
-            target.drag(slopped.position.y - down.position.y)
-            var pulled = 0f
-            val finished = drag(pointer) { change ->
-                val delta = change.positionChange().y
-                change.consume()
-                tracker.addPointerInputChange(change)
-                pulled -= delta
-                target.drag(delta)
-                lift.floatValue = pullLift(pulled, liftEase)
+            var lastMove = slopped.uptimeMillis
+            var pulled = down.position.y - slopped.position.y
+            target.drag(-pulled)
+            val finished = try {
+                drag(pointer) { change ->
+                    val delta = change.positionChange().y
+                    change.consume()
+                    lastMove = change.uptimeMillis
+                    tracker.addPointerInputChange(change)
+                    pulled -= delta
+                    target.drag(delta)
+                    lift = pullLift(pulled, liftEase)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                target.cancel()
+                throw cancelled
             }
-            target.release(
-                if (finished) tracker.calculateVelocity().y.coerceIn(-maxVelocity, maxVelocity) else 0f,
-            )
-            val from = lift.floatValue
-            settle[0] = scope.launch {
+            if (finished) {
+                // A hold before lifting must not reuse the last fast movement as a fling.
+                val held = currentEvent.changes.any { it.id == pointer && it.uptimeMillis - lastMove > 80L }
+                target.release(if (held) 0f else tracker.calculateVelocity().y.coerceIn(-maxVelocity, maxVelocity))
+            } else target.cancel()
+            val from = lift
+            settle = scope.launch {
                 animate(
                     initialValue = from,
                     targetValue = 0f,
@@ -111,8 +130,8 @@ internal fun Modifier.miniPlayerGestures(
                         dampingRatio = 0.65f,
                         stiffness = Spring.StiffnessMediumLow,
                     ),
-                ) { value, _ -> lift.floatValue = value }
+                ) { value, _ -> lift = value }
             }
         }
-    }.graphicsLayer { translationY = -lift.floatValue }
+    }.graphicsLayer { translationY = -lift; translationX = shift }
 }

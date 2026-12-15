@@ -34,15 +34,17 @@ class EngineCoordinatorTest {
             } finally {Dispatchers.resetMain()}
         }
     }
-    private class FakeEngine(private val closed: () -> Unit, val gate: CompletableDeferred<Unit>? = null, val fail: Boolean = false) : SonoraPlaybackEngine {
+    private open class FakeEngine(private val closed: () -> Unit, val gate: CompletableDeferred<Unit>? = null, val fail: Boolean = false) : SonoraPlaybackEngine {
         override val playbackState = MutableStateFlow(EngineState.Idle)
         override val progress = MutableStateFlow(PlaybackProgress())
         override val diagnostics = MutableStateFlow(AudioSignalPathDiagnostics())
         override val transitions = MutableSharedFlow<TrackTransitionEvent>()
         var closes = 0
         var plays = 0
+        var openedUri: Uri? = null
         val seeks = mutableListOf<Long>()
         override suspend fun open(uri: Uri, backend: OutputBackend): Result<SourceStreamInfo> {
+            openedUri = uri
             gate?.await()
             playbackState.value = if (fail) EngineState.Error else EngineState.Prepared
             return if (fail) Result.failure(SecurityException("SAF permission revoked")) else Result.success(SourceStreamInfo(96000, 24, 2))
@@ -60,6 +62,431 @@ class EngineCoordinatorTest {
             return Result.success(Unit)
         }
         override suspend fun setNextTrack(uri: Uri?) = Result.success(SourceStreamInfo())
+    }
+
+    private class FrameEngine(gate: CompletableDeferred<Unit>? = null, val rate: Int = 96000) : FakeEngine({}, gate), FrameSeekable {
+        var pausedHead = PlaybackProgress(96_017, 280_000, positionMs = 1_000)
+        var rejectSeek = false
+        var failWhilePausing = false
+        val frameSeeks = mutableListOf<Long>()
+        override suspend fun open(uri: Uri, backend: OutputBackend): Result<SourceStreamInfo> {
+            val source = super.open(uri, backend).getOrThrow().copy(sampleRate = rate)
+            diagnostics.value = AudioSignalPathDiagnostics(source, ClientStreamInfo(routedDeviceId = 1))
+            return Result.success(source)
+        }
+        override suspend fun pauseForRouteChange(): PlaybackProgress {
+            pause()
+            if (failWhilePausing) playbackState.value = EngineState.Error
+            return pausedHead
+        }
+        override fun close() {
+            super.close()
+            diagnostics.value = diagnostics.value.copy(negotiation = NegotiationTrace(1, RoutePhase.CLOSED))
+        }
+        override suspend fun seekToFrame(frame: Long): Result<Unit> {
+            frameSeeks += frame
+            if (rejectSeek) return Result.failure(IllegalStateException("Frame unavailable"))
+            progress.value = PlaybackProgress(actualPlaybackFrame = frame, positionMs = frame * 1000 / rate)
+            return Result.success(Unit)
+        }
+    }
+
+    private fun handoffTest(vararg engines: FrameEngine, block: suspend TestScope.(EngineCoordinator) -> Unit) = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        mockStatic(Log::class.java).use {
+            var created = 0
+            val coordinator = EngineCoordinator(mock(Context::class.java), backgroundScope, {
+                if (created > 0) assertEquals(1, engines[created - 1].closes)
+                engines[created++]
+            }, { true })
+            try {
+                coordinator.outputsChanged(mapOf(1 to 2))
+                coordinator.openTrack(mock(Uri::class.java)).getOrThrow()
+                coordinator.play()
+                runCurrent()
+                block(coordinator)
+                assertEquals(engines.size, created)
+            } finally {
+                coordinator.release()
+                Dispatchers.resetMain()
+            }
+        }
+    }
+
+    @Test fun failingWhileCapturingTheHeadRequiresExplicitPlay() {
+        val second = FrameEngine()
+        handoffTest(FrameEngine().apply { failWhilePausing = true }, second) { coordinator ->
+            coordinator.routeChanged()
+            advanceTimeBy(151)
+            assertEquals(listOf(96_017L), second.frameSeeks)
+            assertEquals(0, second.plays)
+            coordinator.play()
+            runCurrent()
+            assertEquals(1, second.plays)
+        }
+    }
+
+    @Test fun releasePublishesFinalDiagnosticsAfterCollectorsStop() {
+        val output = FrameEngine()
+        handoffTest(output) { coordinator ->
+            output.diagnostics.value = output.diagnostics.value.copy(negotiation = NegotiationTrace(1, RoutePhase.ACTIVE))
+            runCurrent()
+            assertEquals(RoutePhase.ACTIVE, coordinator.diagnostics.value.negotiation?.phase)
+            coordinator.release()
+            assertEquals(RoutePhase.CLOSED, coordinator.diagnostics.value.negotiation?.phase)
+        }
+    }
+
+    @Test fun duplicateAndLateDeviceCallbacksPreserveTheNewRenderer() {
+        val second = FrameEngine()
+        handoffTest(FrameEngine(), second) { coordinator ->
+            val connected = mapOf(1 to 2, 7 to 22)
+            coordinator.outputsChanged(connected)
+            advanceTimeBy(151)
+            assertEquals(listOf(96_017L), second.frameSeeks)
+            assertEquals(96_017L, coordinator.progress.value.actualPlaybackFrame)
+            assertEquals(1, second.plays)
+            coordinator.outputsChanged(connected)
+            coordinator.outputsChanged(mapOf(1 to 2))
+            advanceTimeBy(300)
+            assertEquals(0, second.closes)
+        }
+    }
+
+    @Test fun interruptedHandoffKeepsThePausedFrameAndHonorsPause() {
+        val stale = FrameEngine(CompletableDeferred())
+        val latest = FrameEngine()
+        handoffTest(FrameEngine(), stale, latest) { coordinator ->
+            coordinator.routeChanged()
+            advanceTimeBy(151)
+            assertNotNull(stale.openedUri)
+            coordinator.routeChanged()
+            coordinator.pause()
+            advanceTimeBy(151)
+            assertEquals(1, stale.closes)
+            assertEquals(0, stale.plays)
+            assertEquals(listOf(96_017L), latest.frameSeeks)
+            assertEquals(0, latest.plays)
+        }
+    }
+
+    @Test fun pauseDuringSuspendedOpenRevokesAutoResume() {
+        val gate = CompletableDeferred<Unit>()
+        val second = FrameEngine(gate)
+        handoffTest(FrameEngine(), second) { coordinator ->
+            coordinator.routeChanged()
+            advanceTimeBy(151)
+            coordinator.pause()
+            gate.complete(Unit)
+            runCurrent()
+            assertEquals(listOf(96_017L), second.frameSeeks)
+            assertEquals(0, second.plays)
+        }
+    }
+
+    @Test fun routeChangeAcrossGaplessBoundaryRestoresTheAudibleTrack() {
+        val first = FrameEngine()
+        val second = FrameEngine()
+        handoffTest(first, second) { coordinator ->
+            val next = mock(Uri::class.java)
+            coordinator.setNextTrack(next).getOrThrow()
+            first.pausedHead = PlaybackProgress(actualPlaybackFrame = 41, seekGeneration = 1)
+            coordinator.routeChanged()
+            advanceTimeBy(151)
+            assertSame(next, second.openedUri)
+            assertEquals(listOf(41L), second.frameSeeks)
+        }
+    }
+
+    @Test fun failedRestoreClosesOutputWithoutPlayingFromZero() {
+        val second = FrameEngine().apply { rejectSeek = true }
+        handoffTest(FrameEngine(), second) { coordinator ->
+            coordinator.routeChanged()
+            advanceTimeBy(151)
+            assertEquals(0, second.plays)
+            assertEquals(1, second.closes)
+            assertEquals(EngineState.Error, coordinator.state.value)
+            assertEquals("Frame unavailable", coordinator.error.value)
+            assertNull(coordinator.activeEngineType.value)
+        }
+    }
+
+    @Test fun changedSourceRateUsesTimeInsteadOfReplayingTheOldFrameNumber() {
+        val second = FrameEngine(rate = 48000)
+        handoffTest(FrameEngine(), second) { coordinator ->
+            coordinator.routeChanged()
+            advanceTimeBy(151)
+            assertEquals(listOf(1_000L), second.seeks)
+            assertTrue(second.frameSeeks.isEmpty())
+        }
+    }
+
+    @Test fun seekDuringHandoffReplacesTheOldTargetBeforePlayback() {
+        val stale = FrameEngine(CompletableDeferred())
+        val latest = FrameEngine()
+        handoffTest(FrameEngine(), stale, latest) { coordinator ->
+            coordinator.routeChanged()
+            advanceTimeBy(151)
+            coordinator.seekToFrame(23_789, 96000).getOrThrow()
+            advanceTimeBy(300)
+            assertEquals(0, stale.plays)
+            assertEquals(listOf(23_789L), latest.frameSeeks)
+            assertEquals(1, latest.plays)
+        }
+    }
+
+    @Test fun stopDuringHandoffPreventsResurrection() {
+        val stale = FrameEngine(CompletableDeferred())
+        handoffTest(FrameEngine(), stale) { coordinator ->
+            coordinator.routeChanged()
+            advanceTimeBy(151)
+            coordinator.stop()
+            runCurrent()
+            coordinator.routeChanged()
+            advanceTimeBy(300)
+            assertEquals(EngineState.Stopped, coordinator.state.value)
+            assertEquals(1, stale.closes)
+            assertEquals(0, stale.plays)
+        }
+    }
+
+    @Test fun trackChangeInvalidatesDelayedRoute() {
+        val second = FrameEngine()
+        handoffTest(FrameEngine(), second) { coordinator ->
+            coordinator.routeChanged()
+            advanceTimeBy(100)
+            val uri = mock(Uri::class.java)
+            coordinator.openTrack(uri).getOrThrow()
+            advanceTimeBy(200)
+            assertSame(uri, second.openedUri)
+            assertEquals(0, second.closes)
+            assertEquals(0, second.plays)
+        }
+    }
+
+    @Test fun routeRecoveryAfterEngineErrorWaitsForExplicitPlay() {
+        val first = FrameEngine()
+        val second = FrameEngine()
+        handoffTest(first, second) { coordinator ->
+            first.playbackState.value = EngineState.Error
+            runCurrent()
+            coordinator.routeChanged()
+            advanceTimeBy(151)
+            assertEquals(listOf(96_017L), second.frameSeeks)
+            assertEquals(0, second.plays)
+            coordinator.play()
+            runCurrent()
+            assertEquals(1, second.plays)
+        }
+    }
+
+    @Test fun wakeFollowsActivePlaybackAndReleasesOnPauseEndErrorStopAndTeardown() {
+        val engine = FrameEngine()
+        handoffTest(engine) { coordinator ->
+            val changes = mutableListOf<Boolean>()
+            backgroundScope.launch { coordinator.needsWake.collect { changes += it } }
+            runCurrent()
+            assertEquals(listOf(false), changes)
+            fun render() {
+                engine.playbackState.value = EngineState.Playing
+                runCurrent()
+                engine.playbackState.value = EngineState.Draining
+                runCurrent()
+            }
+            render()
+            coordinator.pause()
+            runCurrent()
+            coordinator.resume()
+            runCurrent()
+            render()
+            engine.playbackState.value = EngineState.Stopped
+            runCurrent()
+            render()
+            coordinator.stop()
+            runCurrent()
+            assertEquals(listOf(false, true, false, true, false, true, false), changes)
+        }
+        for (error in listOf(false, true)) {
+            val last = FrameEngine()
+            handoffTest(last) { coordinator ->
+                val changes = mutableListOf<Boolean>()
+                last.playbackState.value = EngineState.Playing
+                runCurrent()
+                backgroundScope.launch { coordinator.needsWake.collect { changes += it } }
+                runCurrent()
+                if (error) last.playbackState.value = EngineState.Error else coordinator.release()
+                runCurrent()
+                assertEquals(listOf(true, false), changes)
+            }
+        }
+    }
+
+    @Test fun transientFocusChangesKeepIntentAcrossRouteAndRespectLaterPause() {
+        val second = FrameEngine()
+        handoffTest(FrameEngine(), second) { coordinator ->
+            coordinator.setFocusSuppressed(true)
+            coordinator.setFocusSuppressed(true)
+            coordinator.routeChanged()
+            advanceTimeBy(151)
+            assertTrue(coordinator.focusSuppressed.value)
+            assertEquals(0, second.plays)
+            coordinator.setFocusSuppressed(false)
+            coordinator.setFocusSuppressed(false)
+            runCurrent()
+            assertEquals(1, second.plays)
+            coordinator.setFocusSuppressed(true)
+            coordinator.pause()
+            coordinator.setFocusSuppressed(false)
+            runCurrent()
+            assertFalse(coordinator.focusSuppressed.value)
+            assertEquals(1, second.plays)
+        }
+    }
+
+    @Test fun replacingServiceWaitsForOldOwnerEvenWhenSwitchingToMedia3() {
+        val first = FrameEngine()
+        handoffTest(first) { coordinator ->
+            val replacement = FakeEngine({})
+            val next = EngineCoordinator(mock(Context::class.java), backgroundScope, { native ->
+                assertFalse(native)
+                assertEquals(1, first.closes)
+                replacement
+            }, { true })
+            try {
+                val opening = async { next.openTrack(mock(Uri::class.java), forceMedia3 = true) }
+                runCurrent()
+                assertFalse(opening.isCompleted)
+                assertNull(replacement.openedUri)
+                coordinator.release()
+                opening.await().getOrThrow()
+                assertEquals(ActiveEngineType.MEDIA3_FALLBACK, next.activeEngineType.value)
+            } finally { next.release() }
+        }
+    }
+
+    @Test fun stopRetiresTheRendererAndReplayReopensTheSameSourceAtZero() {
+        val first = FrameEngine()
+        val second = FrameEngine()
+        handoffTest(first, second) { coordinator ->
+            coordinator.seekToFrame(1_234, 96000).getOrThrow()
+            coordinator.stop()
+            runCurrent()
+            assertEquals(1, first.closes)
+            assertNull(coordinator.activeEngineType.value)
+            assertEquals(EngineState.Stopped, coordinator.state.value)
+            coordinator.play()
+            runCurrent()
+            assertSame(first.openedUri, second.openedUri)
+            assertEquals(0, coordinator.progress.value.actualPlaybackFrame)
+            assertEquals(1, second.plays)
+        }
+    }
+
+    @Test fun seekAfterEofReopensAndIgnoresUpdatesFromRetiredTrack() {
+        val first = FrameEngine()
+        val second = FrameEngine()
+        handoffTest(first, second) { coordinator ->
+            first.playbackState.value = EngineState.Stopped
+            runCurrent()
+            coordinator.pause()
+            runCurrent()
+            coordinator.seekToFrame(11_111, 96000).getOrThrow()
+            first.progress.value = PlaybackProgress(444_444)
+            first.playbackState.value = EngineState.Error
+            runCurrent()
+            assertSame(first.openedUri, second.openedUri)
+            assertEquals(11_111, coordinator.progress.value.actualPlaybackFrame)
+            assertNull(coordinator.error.value)
+            assertEquals(0, second.plays)
+        }
+    }
+
+    @Test fun stopInterruptsPendingSourceOpenAndLeavesTheSessionUsable() {
+        val pending = FrameEngine(CompletableDeferred())
+        val replacement = FrameEngine()
+        handoffTest(FrameEngine(), pending, replacement) { coordinator ->
+            val opening = async { coordinator.openTrack(mock(Uri::class.java)) }
+            runCurrent()
+            assertNotNull(pending.openedUri)
+            coordinator.stop()
+            runCurrent()
+            assertTrue(opening.isCompleted)
+            assertTrue(opening.await().exceptionOrNull() is CancellationException)
+            assertEquals(1, pending.closes)
+            assertEquals(0, pending.plays)
+            assertEquals(EngineState.Stopped, coordinator.state.value)
+            assertNull(coordinator.error.value)
+            coordinator.play()
+            runCurrent()
+            assertSame(pending.openedUri, replacement.openedUri)
+            assertEquals(1, replacement.plays)
+        }
+    }
+
+    @Test fun rapidForwardThenBackwardSeeksUseTheLastPositionBeforeRerouting() {
+        val first = FrameEngine()
+        val replacement = FrameEngine()
+        handoffTest(first, replacement) { coordinator ->
+            val positions = listOf(68_000L, 50_000L, 6_001L, 9_005L, 210L)
+            positions.map { ms -> async { coordinator.seekToMs(ms) } }.awaitAll().forEach { it.getOrThrow() }
+            runCurrent()
+            assertEquals(positions.last(), coordinator.progress.value.positionMs)
+            first.pausedHead = coordinator.progress.value
+            coordinator.routeChanged()
+            advanceTimeBy(151)
+            assertEquals(listOf(210L * 96), replacement.frameSeeks)
+            assertEquals(1, replacement.plays)
+        }
+    }
+
+    @Test fun media3ReasonSurvivesLiveUpdatesAndNativeReasonIsPreserved() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        mockStatic(Log::class.java).use {
+            var identified = false
+            val created = mutableListOf<FakeEngine>()
+            val coordinator = EngineCoordinator(mock(Context::class.java), backgroundScope,
+                { FakeEngine({}).also(created::add) }, { identified })
+            try {
+                val uri = mock(Uri::class.java)
+                coordinator.openTrack(uri, forceMedia3 = false).getOrThrow()
+                assertEquals(ActiveEngineType.MEDIA3_FALLBACK, coordinator.activeEngineType.value)
+                assertTrue(coordinator.diagnostics.value.fallbackReason!!.contains("not identified as FLAC"))
+                identified = true
+                coordinator.openTrack(uri, forceMedia3 = true).getOrThrow()
+                created.last().diagnostics.value = AudioSignalPathDiagnostics(detail = "buffering", fallbackReason = "generic")
+                runCurrent()
+                assertEquals("Media3 selected manually", coordinator.diagnostics.value.fallbackReason)
+                assertEquals("buffering", coordinator.diagnostics.value.detail)
+                coordinator.openTrack(uri, forceMedia3 = false).getOrThrow()
+                created.last().diagnostics.value = AudioSignalPathDiagnostics(fallbackReason = "Exclusive unavailable")
+                runCurrent()
+                assertEquals("Exclusive unavailable", coordinator.diagnostics.value.fallbackReason)
+            } finally {
+                coordinator.release()
+                Dispatchers.resetMain()
+            }
+        }
+    }
+
+    @Test fun media3PreparationTimeoutClosesOutputAndEndsBuffering() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        mockStatic(Log::class.java).use {
+            val stalled = object : FakeEngine({}) {
+                override suspend fun open(uri: Uri, backend: OutputBackend): Result<SourceStreamInfo> =
+                    withTimeout(15_000) { awaitCancellation() }
+            }
+            val coordinator = EngineCoordinator(mock(Context::class.java), backgroundScope, { stalled }, { false })
+            try {
+                assertTrue(coordinator.openTrack(mock(Uri::class.java)).isFailure)
+                assertEquals(EngineState.Error, coordinator.state.value)
+                assertEquals("Source preparation timed out", coordinator.error.value)
+                assertEquals(1, stalled.closes)
+                assertNull(coordinator.activeEngineType.value)
+            } finally {
+                coordinator.release()
+                Dispatchers.resetMain()
+            }
+        }
     }
 
     @Test fun fortyConcurrentOpensCloseEachPreviousRendererBeforeConstruction() = runTest {

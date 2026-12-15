@@ -1,6 +1,8 @@
 ﻿# Core native engine completion
 
-Status: **implemented and verified for this prototype milestone** on Redmi Note 13 Pro 5G (`2312DRA50G`, Android 16/API36, ADB `18c5350e`). This supersedes the earlier primitives-only status. No `:app` files or Compose components were changed.
+> Historical test. Raw device logs are kept locally. See the [v1.0 results](qa-and-performance-report.md) for the current build.
+
+Status: **implemented and verified for this prototype milestone** on Redmi Note 13 Pro 5G (`2312DRA50G`, Android 16/API36). This supersedes the earlier primitives-only status. No `:app` files or Compose components were changed.
 
 ## Runtime architecture and state contract
 
@@ -27,7 +29,7 @@ Return codes: 0 success, -1 invalid lifecycle state, -2 nonseekable source, -3 d
 
 ## Build and installation
 
-`gradlew.bat :prototype:assembleDebug :prototype:lintDebug --console=plain`: **BUILD SUCCESSFUL in 49s**, 52 actionable tasks, 14 executed / 38 up-to-date. Lint: **0 errors, 10 warnings** (existing API constant/dependency/icon warnings, not suppressed). See [build log](device-logs/core-runtime-build.txt).
+`gradlew.bat :prototype:assembleDebug :prototype:lintDebug --console=plain`: **BUILD SUCCESSFUL in 49s**, 52 actionable tasks, 14 executed / 38 up-to-date. Lint: **0 errors, 10 warnings** (existing API constant/dependency/icon warnings, not suppressed). See build log.
 
 Two intermediate builds failed because CMake cache/toolchain inputs had future timestamps after the environment timezone/clock change; Ninja repeatedly reported dirty manifest. Future timestamps on project build/CMake input artifacts were normalized to current UTC, without content/system-property changes. Subsequent build passed. Initial ADB commands delivered to the top Activity were not reliable test triggers; verification explicitly used a fresh task via flag 0x18000000. onNewIntent handling was also added. Failed attempts were not counted as successful controls.
 
@@ -35,7 +37,7 @@ Final APK `prototype/build/outputs/apk/debug/prototype-debug.apk` was installed 
 
 ## ARM64 native tests executed on Redmi
 
-[Runtime results](device-logs/core-runtime-tests.txt): **PASS, 71,301 assertions** in that run (assertion count depends on scheduling because progress/empty-read checks are included).
+Runtime results: **PASS, 71,301 assertions** in that run (assertion count depends on scheduling because progress/empty-read checks are included).
 
 - Production DecoderCore opens each real 16/44.1, 24/96, 24/48 fixture and compares consumed samples byte-for-byte with a separate full libFLAC reference decode.
 - Four lifecycle cycles per fixture (12 total): start, read, pause, verify no consumption, resume, forward seek to 10 seconds, backward seek to 1 second, negative seek, seek above total, exact EOF state.
@@ -45,7 +47,7 @@ Final APK `prototype/build/outputs/apk/debug/prototype-debug.apk` was installed 
 - /proc/self/fd and /proc/self/task counts stable after closes; no duplicated descriptor or decoder thread leak observed in this bounded suite. This is not a universal zero-leak guarantee.
 - libFLAC prints expected diagnostics for malformed/truncated inputs; they are retained in the log rather than hidden.
 
-[Primitive results](device-logs/core-primitives-tests.txt): **PASS**, 1,000,000 ordered concurrent ring samples across uint32 index wrap; 1,000 quiescent reset/generation checks; playback-head wrap/reset, seek/position clamps; 18 previous PCM packing/alignment/fallback assertions.
+Primitive results: **PASS**, 1,000,000 ordered concurrent ring samples across uint32 index wrap; 1,000 quiescent reset/generation checks; playback-head wrap/reset, seek/position clamps; 18 previous PCM packing/alignment/fallback assertions.
 
 Native targets: sonora_core_tests (links production DecoderCore/libFLAC), sonora_native_tests. Built with existing NDK r27c/CMake3.22.1; pushed to /data/local/tmp and executed via adb shell, no emulator.
 
@@ -55,7 +57,7 @@ The final APK was installed before the final runs. Original com.sonora was force
 
 ### Oboe / AAudio
 
-[Final log](device-logs/core-final-oboe.txt), and [longer first control capture](device-logs/core-oboe-controls.txt):
+Final log, and longer first control capture:
 
 - 16/44.1 -> 24/96 -> 24/48 sequential opens all return true/Playing without process restart/crash.
 - PAUSE / RESUME return 0. In the longer run submitted remained 90,846 throughout pause; platform position settled from 85,554 to 86,436 before remaining stable.
@@ -65,7 +67,7 @@ The final APK was installed before the final runs. Original com.sonora was force
 
 ### Direct PCM / AudioTrack
 
-[Final log](device-logs/core-final-direct.txt), [longer control capture](device-logs/core-direct-controls.txt):
+Final log, longer control capture:
 
 - 16/44.1 -> 24/96 -> 24/48 all open true/Playing with new AudioTrack sessions, same PID, Oboe unopened.
 - PAUSE / RESUME return0. Longer run submitted stayed225,280 while paused, while actual settled192,000->195,840.

@@ -24,7 +24,7 @@ class HomeCollectionsTest {
     @Test fun recentReleaseUsesPersistedImportTimeAndMoodUsesLocalTagsOrPlaylists() {
         val playlist = PlaylistEntity("late", "Late Night Favorites")
         val state = LibraryState(tracks = listOf(alpha, beta), playlists = listOf(playlist), playlistTracks = listOf(PlaylistTrackEntity("late", "a", 0)))
-        assertEquals("b", recentlyAddedAlbum(state).first().id)
+        assertEquals("b", recentRelease(state.tracks)?.id)
         assertEquals(listOf("a"), moodTracks(state, LocalMoods.single { it.name == "Energy" }).map { it.id })
         assertEquals(listOf("a"), moodTracks(state, LocalMoods.single { it.name == "Late Night" }).map { it.id })
     }
@@ -32,5 +32,17 @@ class HomeCollectionsTest {
     @Test fun moodNamedLocalPlaylistsContributeOnlyTheirSavedTracks() {
         val state = LibraryState(tracks = listOf(alpha, beta), playlists = listOf(PlaylistEntity("chill", "Chill Evening")), playlistTracks = listOf(PlaylistTrackEntity("chill", "b", 0)))
         assertEquals(listOf("b"), moodTracks(state, LocalMoods.single { it.name == "Chill" }).map { it.id })
+    }
+
+    @Test fun topPicksPreferNamedArtAndUseTheActualHighResolutionTrack() {
+        val unknown = alpha.copy(album = "Unknown album", addedAt = 999)
+        val release = beta.copy(pictureLength = 512, bitDepth = 24, sampleRate = 96000)
+        val other = alpha.copy(id = "hi", pictureLength = 256, bitDepth = 24, sampleRate = 192000)
+        val tracks = listOf(unknown, release, alpha, other)
+        assertEquals(release, recentRelease(tracks))
+        assertEquals(other, spotlight(tracks, release))
+        assertEquals(release, spotlight(listOf(unknown.copy(bitDepth = 24, sampleRate = 96000), release), release))
+        assertEquals(unknown, recentRelease(listOf(unknown)))
+        assertEquals(null, spotlight(listOf(alpha), alpha))
     }
 }

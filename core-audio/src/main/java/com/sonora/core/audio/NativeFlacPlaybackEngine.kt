@@ -2,9 +2,12 @@ package com.sonora.core.audio
 
 import android.content.Context
 import com.sonora.audio.HardwareAudioProfiler
+import com.sonora.audio.HardwareDeviceClass
 import com.sonora.audio.HardwareProfile
 import android.media.AudioManager
 import android.net.Uri
+import android.os.ParcelFileDescriptor
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
@@ -16,9 +19,11 @@ class NativeFlacPlaybackEngine(
     private val forceShared: Boolean = false,
     private val forceDirect: Boolean = false,
     private val lowLatency: Boolean = false,
-) : SonoraPlaybackEngine {
+    private val descriptorOpener: (suspend (Uri) -> ParcelFileDescriptor?)? = null,
+) : SonoraPlaybackEngine, FrameSeekable {
     private companion object {
         val ownership = Any()
+        val generations = AtomicLong()
         var occupied = false
     }
     private val context = context.applicationContext
@@ -39,10 +44,16 @@ class NativeFlacPlaybackEngine(
     private var backend = OutputBackend.Auto
     private var plan:StreamPlan?=null
     private lateinit var settings:DeviceSettings
+    private var sourceScheme:String? = null
     private var gain=1.0
     private lateinit var profile:HardwareProfile
     private var route=PlatformRouteInfo()
-    private var automaticFallbackReason: String? = null
+    private var generation = 0L
+    private val eqProfiles = EqProfiles(this.context)
+    private var eqRevision = -1L
+    private var eqSlot:Int? = null
+    private var activeDeviceId: Int? = null
+    private val transportRevision = AtomicLong()
     private var source: SourceStreamInfo? = null
     private var opened = false
     private var ownsNative = false
@@ -60,7 +71,7 @@ class NativeFlacPlaybackEngine(
         }
     }
 
-    private fun release() {
+    private fun release(failed: Boolean = false) {
         token++
         nextUri = null
         nextInfo = null
@@ -73,12 +84,31 @@ class NativeFlacPlaybackEngine(
             ownsNative = false
         }
         opened = false
+        val trace = signal.value.negotiation
+        if (trace != null) {
+            val phase = if (failed || trace.phase == RoutePhase.FAILED) RoutePhase.FAILED else RoutePhase.CLOSED
+            signal.value = signal.value.copy(
+                clientStream = signal.value.clientStream.copy(streamState = "Closed"),
+                platformRoute = signal.value.platformRoute.copy(bitPerfect = false),
+                negotiation = trace.copy(phase = phase),
+            )
+        }
     }
 
     private fun fail(error: Exception) {
-        release()
+        release(failed = true)
         state.value = EngineState.Error
         signal.value = signal.value.copy(detail = error.message ?: "Native control failed")
+    }
+
+    private suspend fun descriptor(uri: Uri) = descriptorOpener?.invoke(uri) ?: boundedProviderRead {
+        context.contentResolver.openFileDescriptor(uri, "r") ?: error("Cannot open source")
+    }
+
+    private suspend fun metadata(uri: Uri) = descriptorOpener?.invoke(uri)?.let { fd ->
+        ParcelFileDescriptor.AutoCloseInputStream(fd).use(FlacMetadataReader::read)
+    } ?: boundedProviderRead {
+        context.contentResolver.openInputStream(uri)?.use(FlacMetadataReader::read) ?: error("Cannot read metadata")
     }
 
     override suspend fun open(uri: Uri, backend: OutputBackend): Result<SourceStreamInfo> = withContext(Dispatchers.IO) {
@@ -95,17 +125,24 @@ class NativeFlacPlaybackEngine(
                 signal.value = AudioSignalPathDiagnostics()
                 source = null
                 this@NativeFlacPlaybackEngine.backend = backend
-                automaticFallbackReason = null
-                context.contentResolver.openFileDescriptor(uri, "r")?.use { fd ->
+                transportRevision.incrementAndGet()
+                generation = generations.incrementAndGet()
+                activeDeviceId = null
+                eqSlot = null
+                sourceScheme = uri.scheme
+                descriptor(uri).use { fd ->
                     check(NativeEngine.openDirect(fd.fd)) { NativeEngine.report() }
-                    plan=null
-                    profile=HardwareAudioProfiler.inspect(audio)
-                    settings=DeviceAudioProfileStore(context).load(profile)
-                    gain=if(settings.locked || settings.mode==ReplayGainMode.Off) 1.0 else runCatching {
-                        context.contentResolver.openInputStream(uri)?.use {settings.gain(FlacMetadataReader.read(it).tags)}
-                    }.getOrNull() ?: 1.0
-                    route=audio.routeInfo()
-                } ?: error("Cannot open source")
+                }
+                plan=null
+                route=audio.routeInfo()
+                signal.value = AudioSignalPathDiagnostics(platformRoute = route,
+                    negotiation = NegotiationTrace(generation, RoutePhase.ROUTE_DETECTED))
+                profile=HardwareAudioProfiler.inspect(audio)
+                settings=DeviceAudioProfileStore(context).load(profile)
+                gain=if(settings.locked || settings.mode==ReplayGainMode.Off) 1.0 else try {
+                    settings.gain(metadata(uri).tags)
+                } catch (e: CancellationException) { throw e } catch (_: Exception) { 1.0 }
+                signal.value = signal.value.copy(negotiation = NegotiationTrace(generation, RoutePhase.CAPABILITIES_READ))
                 opened = true
                 refresh()
                 check(state.value != EngineState.Error) { signal.value.detail }
@@ -132,19 +169,18 @@ class NativeFlacPlaybackEngine(
                 }
                 check(nextUri == null)
                 check(settings.locked || settings.mode==ReplayGainMode.Off) { "Reopen to update ReplayGain" }
-                val metadata = context.contentResolver.openInputStream(uri)?.use(FlacMetadataReader::read)?.source
-                    ?: error("Cannot read next source")
+                val metadata = metadata(uri).source
                 check(metadata.sampleRate == source?.sampleRate && metadata.channels == source?.channels && metadata.bitsPerSample == source?.bitsPerSample) {
                     "Format change requires endpoint reconfiguration"
                 }
                 check(direct?.actualEncoding != 21 || (metadata.bitsPerSample ?: 32) <= 24) { "Next precision requires I32 endpoint" }
-                context.contentResolver.openFileDescriptor(uri, "r")?.use {
+                descriptor(uri).use {
                     check(NativeEngine.nativeSetNextTrack(it.fd) == 0) { "Next track could not be committed before decoder EOF" }
-                } ?: error("Cannot open next source")
+                }
                 nextUri = uri
                 nextInfo = metadata
                 metadata
-            }
+            }.onFailure { if (it is CancellationException) throw it }
         }
     }
 
@@ -156,53 +192,80 @@ class NativeFlacPlaybackEngine(
         }
     }
 
-    private fun startOutput() {
+    private fun startOutput(revision: Long) {
         val info=requireNotNull(source)
-        val attempts=StreamNegotiator.plans(info,profile,backend,android.os.Build.VERSION.SDK_INT,settings.locked)
-        var last:Exception?=null
-        for(candidate in attempts) {
-            if(forceDirect && candidate.encoding!=22) continue
-            val oboe=candidate.backend==OutputBackend.AAudio
-            if(!NativeEngine.configureOutput(candidate.encoding,candidate.rate,oboe,forceShared,lowLatency && profile.deviceClass.ordinal>1,gain)) continue
+        val candidates = StreamNegotiator.plans(info,profile,backend,android.os.Build.VERSION.SDK_INT,settings.locked)
+            .filter { !forceDirect || it.encoding == 22 }
+        val fast = lowLatency && profile.deviceClass == HardwareDeviceClass.STANDARD_INTERNAL
+        plan = negotiateOutput(candidates, generation, forceShared, { trace ->
+            signal.value = signal.value.copy(negotiation = trace, fallbackReason = trace.fallbackReason)
+        }) { candidate, shared, record ->
+            if (revision != transportRevision.get()) throw CancellationException("Output superseded")
+            val oboe = candidate.backend == OutputBackend.AAudio
+            checkNativeOpen(NativeEngine.configureOutput(candidate.encoding, candidate.rate, oboe, shared, fast, gain, settings.dither && !settings.locked), oboe && !shared)
             try {
-                if(oboe) check(NativeEngine.nativeResume()==0) else startDirect(candidate)
-                plan=candidate
-                automaticFallbackReason=last?.message
-                return
+                if (oboe) {
+                    val snapshot = NativeEngine.nativeSnapshot()
+                    if (snapshot.state == EngineState.Error || snapshot.client.actualRate == null) {
+                        throw OutputRejected(OpenFailure.DEVICE_DISCONNECTED, snapshot.detail)
+                    }
+                    snapshot.client
+                } else {
+                    startDirect(candidate, record)
+                    checkNotNull(direct).clientInfo()
+                }
             } catch(e:Exception) {
+                token++
                 direct?.stop();direct=null
-                last=e
-                if(NativeEngine.nativeGetState()==EngineState.Error.ordinal) throw e
+                throw e
             }
         }
-        throw last ?: IllegalStateException("No compatible PCM output")
+        signal.value = signal.value.copy(negotiation = signal.value.negotiation?.copy(phase = RoutePhase.ACTIVE))
     }
-    private fun startDirect(candidate:StreamPlan) {
+    private fun startDirect(candidate:StreamPlan, record:(MixerRequest)->Unit) {
             val active = token
             direct = DirectPcmAudioOutput(audio) { reason ->
                 scope.launch {
                     lock.withLock {
                         if (token == active && opened) {
                             refresh()
-                            release()
-                            state.value = if (reason.contains("error")) EngineState.Error else EngineState.Stopped
+                            val failed = state.value == EngineState.Error || reason.contains("error")
+                            release(failed)
+                            state.value = if (failed) EngineState.Error else EngineState.Stopped
                             signal.value = signal.value.copy(detail = signal.value.detail + "\n" + reason)
                         }
                     }
                 }
             }
-            direct!!.start(candidate,profile.deviceId,profile.framesPerBurst)
+            direct!!.start(candidate,profile.deviceId,profile.framesPerBurst,record)
     }
-    override fun play() = command {
-        if (!opened || state.value == EngineState.Playing || state.value == EngineState.Draining) return@command
-        if (plan==null) startOutput() else {
-            check(NativeEngine.nativeResume() == 0) { "Native resume failed" }
-            direct?.resumeFeeder()
+    override fun play() {
+        val revision = transportRevision.incrementAndGet()
+        command {
+            if (revision != transportRevision.get() || !opened || state.value == EngineState.Playing || state.value == EngineState.Draining) return@command
+            if (plan == null) startOutput(revision) else {
+                check(NativeEngine.nativeResume() == 0) { "Native resume failed" }
+                direct?.resumeFeeder()
+            }
+            refresh()
+            if (revision != transportRevision.get()) pauseLocked()
         }
-        refresh()
     }
 
-    override fun pause() = command {
+    override fun pause() {
+        val revision = transportRevision.incrementAndGet()
+        command { if (revision == transportRevision.get()) pauseLocked() }
+    }
+
+    override suspend fun pauseForRouteChange() = withContext(Dispatchers.IO) {
+        transportRevision.incrementAndGet()
+        lock.withLock {
+            pauseLocked()
+            position.value
+        }
+    }
+
+    private fun pauseLocked() {
         if (opened && state.value in listOf(EngineState.Playing, EngineState.Draining)) {
             direct?.pauseFeeder()
             check(NativeEngine.nativePause() == 0) { "Native pause failed" }
@@ -222,7 +285,7 @@ class NativeFlacPlaybackEngine(
             seekLocked(target)
         }
     }
-    suspend fun seekToFrame(frame: Long): Result<Unit> = withContext(Dispatchers.IO) {
+    override suspend fun seekToFrame(frame: Long): Result<Unit> = withContext(Dispatchers.IO) {
         lock.withLock { seekLocked(frame) }
     }
     private fun seekLocked(frame: Long): Result<Unit> = runCatching {
@@ -242,12 +305,16 @@ class NativeFlacPlaybackEngine(
         refresh()
     }.onFailure { if (opened) refresh() }
 
-    override fun stop() = command {
-        if (opened) refresh()
-        release()
-        state.value = EngineState.Stopped
+    override fun stop() {
+        transportRevision.incrementAndGet()
+        command {
+            if (opened) refresh()
+            release()
+            state.value = EngineState.Stopped
+        }
     }
     override fun close() {
+        transportRevision.incrementAndGet()
         runBlocking(Dispatchers.IO) {
             lock.withLock {
                 if (!closed) {
@@ -269,29 +336,51 @@ class NativeFlacPlaybackEngine(
         val snapshot = NativeEngine.nativeSnapshot()
         source = snapshot.source
         if (nextUri != null && snapshot.progress.seekGeneration > position.value.seekGeneration) {
+            sourceScheme = nextUri?.scheme
             events.tryEmit(TrackTransitionEvent(nextUri!!, true, snapshot.progress.seekGeneration))
             nextUri = null
             nextInfo = null
         }
         position.value = snapshot.progress
+        val client = when (plan?.backend) {
+            OutputBackend.AAudio -> snapshot.client
+            OutputBackend.DirectPcm -> direct?.clientInfo() ?: ClientStreamInfo()
+            else -> ClientStreamInfo()
+        }
+        if (client.routedDeviceId != activeDeviceId) {
+            eqRevision = -1L
+            activeDeviceId = client.routedDeviceId
+            profile = HardwareAudioProfiler.inspect(audio, activeDeviceId)
+            route = audio.routeInfo()
+        }
+        val revision = EqProfiles.revision.get()
+        val rate = client.actualRate
+        if (rate != null && revision != eqRevision) {
+            val selected = profile.eqRoute?.takeUnless { settings.locked }?.let { eqProfiles.load(it) }?.takeIf { it.enabled }
+            val packet = selected?.eq?.prepare(rate)?.packet() ?: doubleArrayOf(1.0,1.0)
+            if ((selected == null && eqSlot == null) || NativeEngine.setEq(rate,packet)) {
+                eqRevision = revision
+                eqSlot = selected?.slot
+            }
+        }
         val route = route.copy(
+            eqSlot=eqSlot,
             tier=plan?.tier,bitPerfect=direct?.perfect==true, candidateName=profile.displayName,settings=settings,gain=gain,
+            profile=profile,
             reportedHardwareRate = snapshot.hardwareRate,
             reportedHardwareFormat = snapshot.hardwareFormat,
             reportedHardwareChannels = snapshot.hardwareChannels,
         )
-        val client = if (plan?.backend != OutputBackend.AAudio) {
-            direct?.clientInfo() ?: ClientStreamInfo("AudioTrack", requestedRate = source?.sampleRate, requestedChannels = source?.channels)
-        } else snapshot.client.copy(requestedEncoding=snapshot.client.actualEncoding)
         // Preserve the last observable output configuration when EOF closes Oboe during polling.
         val observableClient = if (client.actualRate == null && signal.value.clientStream.actualRate != null) signal.value.clientStream else client
         signal.value = AudioSignalPathDiagnostics(
             source, observableClient, route,
             direct?.underruns ?: snapshot.xrunCount, snapshot.starvationCount, snapshot.decodeErrorCount,
-            automaticFallbackReason ?: snapshot.fallbackReason,
+            signal.value.fallbackReason,
             snapshot.detail + if (direct != null) "\n" + DirectPcmAudioOutput.diagnostics else "",
+            signal.value.negotiation, snapshot.progress, snapshot.pipeline, sourceScheme,
         )
         state.value = snapshot.state
-        if (state.value in listOf(EngineState.Stopped, EngineState.Error)) release()
+        if (state.value in listOf(EngineState.Stopped, EngineState.Error)) release(state.value == EngineState.Error)
     }
 }

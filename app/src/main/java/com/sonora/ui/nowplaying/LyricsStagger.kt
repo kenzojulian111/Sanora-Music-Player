@@ -1,93 +1,47 @@
-// Adapted from Mochy Music (realidkroo), GPL-3.0.
-// LyricsStagger.kt
-
 package com.sonora.ui.nowplaying
 
-import androidx.compose.runtime.Stable
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
-import kotlinx.coroutines.flow.first
-import kotlin.math.abs
-import kotlin.math.exp
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.mutableFloatStateOf
 
-// how much more each row below the active line lags, per row of distance
-private const val StaggerLagPerRowMs = 55f
-private const val StaggerMaxRows = 9
+private val glide = CubicBezierEasing(.22f, .64f, .25f, 1f)
 
-// style 1's follow-through on an auto scroll: rows below the active line trail the scroll, the further down the later, then catch up on their own
-@Stable
-internal class LyricsStagger(rowCount: Int) {
-    private val lags = FloatArray(rowCount)
-    private val velocities = FloatArray(rowCount)
+internal class LyricsStagger {
+    private var anchor = -1
+    private var distance = 0f
+    private val progress = mutableFloatStateOf(1f)
 
-    // the numbers aren't snapshot state, so one tick tells the layers reading them to redraw
-    private val version = mutableIntStateOf(0)
-    private val moving = mutableStateOf(false)
-
-    var anchorRow = -1
-
-    // how far this row trails its place, in px; read it in a graphics layer only
     fun lagOf(row: Int): Float {
-        version.intValue
-        return if (row in lags.indices) lags[row] else 0f
+        val t = progress.floatValue
+        if (t >= 1f || row <= anchor) return 0f
+        val delay = (row - anchor).coerceAtMost(5) * .038f
+        val delayed = ((t - delay) / (1f - delay)).coerceAtLeast(0f)
+        return distance * (glide.transform(t) - glide.transform(delayed))
     }
 
-    // read in a draw that has to follow the rows while they trail
-    fun observe() {
-        version.intValue
-    }
-
-    // the list just scrolled by px and this row holds back by that much
-    fun holdBack(row: Int, px: Float) {
-        if (row !in lags.indices) return
-        lags[row] += px
-        version.intValue++
-        moving.value = true
-    }
-
-    // runs for as long as the page is open, asleep whenever every row is in place
-    suspend fun run() {
-        while (true) {
-            snapshotFlow { moving.value }.first { it }
-            var lastNanos = 0L
-            var still: Boolean
-            do {
-                still = withFrameNanos { now ->
-                    val dt = if (lastNanos == 0L) 0.016f else ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.064f)
-                    lastNanos = now
-                    step(dt).also { version.intValue++ }
-                }
-            } while (still || anyLag())
-            moving.value = false
+    suspend fun follow(state: LazyListState, index: Int, durationMs: Int) {
+        val target = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+        val contiguous = index == anchor + 1 && anchor >= 0
+        anchor = index
+        if (target == null) {
+            state.scrollToItem(index)
+            return
         }
-    }
-
-    // each row chases its place on a critically damped spring, solved exactly so any frame time is stable
-    private fun step(dt: Float): Boolean {
-        var any = false
-        for (row in lags.indices) {
-            val lag = lags[row]
-            val v = velocities[row]
-            if (lag == 0f && v == 0f) continue
-            val k = (row - anchorRow).coerceIn(1, StaggerMaxRows)
-            val omega = 1000f / (StaggerLagPerRowMs * k)
-            val e = exp(-omega * dt)
-            val tmp = (v + omega * lag) * dt
-            val nextLag = (lag + tmp) * e
-            val nextV = (v - omega * tmp) * e
-            if (abs(nextLag) < 0.3f && abs(nextV) < 4f) {
-                lags[row] = 0f
-                velocities[row] = 0f
-            } else {
-                lags[row] = nextLag
-                velocities[row] = nextV
-                any = true
+        if (target.offset == 0) return
+        distance = if (contiguous) target.offset.toFloat() else 0f
+        state.scroll {
+            var moved = 0f
+            try {
+                animate(0f, 1f, animationSpec = tween(durationMs, easing = LinearEasing)) { t, _ ->
+                    moved += scrollBy(target.offset * glide.transform(t) - moved)
+                    progress.floatValue = t
+                }
+            } finally {
+                progress.floatValue = 1f
             }
         }
-        return any
     }
-
-    private fun anyLag(): Boolean = lags.any { it != 0f }
 }

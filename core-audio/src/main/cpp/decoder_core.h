@@ -1,17 +1,14 @@
 ﻿#pragma once
 #include "core_primitives.h"
 #include "pcm_policy.h"
+#include "provider_input.h"
 #include <FLAC/stream_decoder.h>
 #include <thread>
 #include <chrono>
-#include <cstdio>
-#include <unistd.h>
 #include <array>
 #include <memory>
 #include <mutex>
 #include <sys/resource.h>
-#include <poll.h>
-#include <cerrno>
 
 // All non-consumer methods are control-only, serialized by Engine's control mutex.
 // The decoder thread owns libFLAC between launch() and haltWorker()/join().
@@ -23,78 +20,126 @@ public:
  PcmRing<(1u<<18)> ring;
  std::atomic<uint64_t> submitted{0}, decoded{0};
  std::atomic<uint32_t> consumers{0}, starvation{0};
- std::atomic<bool> gated{true}, cancel{false}, eof{false}, failed{false};
+ std::atomic<bool> gated{true}, eof{false}, failed{false};
+ std::atomic<uint64_t> producerGeneration{0};
+ std::atomic<uint32_t> providerTimeouts{0};
  std::atomic<State> state{Idle};
  uint64_t total=0,base=0,generation=0,actual=0;
  unsigned rate=0,channels=0,bits=0;
+ const char* openError="none";
  bool seekable=false;
- FLAC__StreamDecoder* decoder=nullptr;
- struct NextSource {
-  DecoderCore* owner=nullptr;
+ struct Source {
+  DecoderCore& owner;
+  uint64_t token;
+  ProviderInput input;
   FLAC__StreamDecoder* decoder=nullptr;
-  uint64_t total=0;unsigned rate=0,channels=0,bits=0;bool valid=true;
-  ~NextSource() {if(decoder) {FLAC__stream_decoder_finish(decoder);FLAC__stream_decoder_delete(decoder);}}
-  static void metadata(const FLAC__StreamDecoder*,const FLAC__StreamMetadata* m,void* context) {
-   auto& n=*static_cast<NextSource*>(context);
-   if(m->type==FLAC__METADATA_TYPE_STREAMINFO) {n.total=m->data.stream_info.total_samples;n.rate=m->data.stream_info.sample_rate;n.channels=m->data.stream_info.channels;n.bits=m->data.stream_info.bits_per_sample;}
+  uint64_t total=0,nextFrame=0;
+  unsigned rate=0,channels=0,bits=0,minBlock=0,maxBlock=0;
+  bool valid=true,atEnd=false,seekFragment=false,shortBlock=false;
+  explicit Source(DecoderCore& core):owner(core),token(core.producerGeneration.load()),input(core.providerTimeouts) {}
+  ~Source() {if(decoder) FLAC__stream_decoder_delete(decoder);}
+  static FLAC__StreamDecoderReadStatus read(const FLAC__StreamDecoder*,FLAC__byte* bytes,size_t* size,void* context) {
+   auto& s=*static_cast<Source*>(context);
+   const auto n=s.input.read(bytes,*size,s.owner.producerGeneration,s.token);
+   *size=n>0?n:0;
+   if(n<0) return FLAC__STREAM_DECODER_READ_STATUS_ABORT;
+   s.atEnd=n==0;
+   return n==0?FLAC__STREAM_DECODER_READ_STATUS_END_OF_STREAM:FLAC__STREAM_DECODER_READ_STATUS_CONTINUE;
   }
-  static void error(const FLAC__StreamDecoder*,FLAC__StreamDecoderErrorStatus,void* context) {auto& n=*static_cast<NextSource*>(context);n.valid=false;if(n.owner) n.owner->failed=true;}
+  static FLAC__StreamDecoderSeekStatus seek(const FLAC__StreamDecoder*,FLAC__uint64 offset,void* context) {
+   auto& s=*static_cast<Source*>(context);
+   if(offset>INT64_MAX) return FLAC__STREAM_DECODER_SEEK_STATUS_ERROR;
+   s.input.position=offset;s.atEnd=false;return FLAC__STREAM_DECODER_SEEK_STATUS_OK;
+  }
+  static FLAC__StreamDecoderTellStatus tell(const FLAC__StreamDecoder*,FLAC__uint64* offset,void* context) {
+   *offset=static_cast<Source*>(context)->input.position;return FLAC__STREAM_DECODER_TELL_STATUS_OK;
+  }
+  static FLAC__StreamDecoderLengthStatus length(const FLAC__StreamDecoder*,FLAC__uint64* size,void* context) {
+   const auto length=static_cast<Source*>(context)->input.length();
+   if(length<0) return FLAC__STREAM_DECODER_LENGTH_STATUS_UNSUPPORTED;
+   *size=length;return FLAC__STREAM_DECODER_LENGTH_STATUS_OK;
+  }
+  static FLAC__bool eof(const FLAC__StreamDecoder*,void* context) {return static_cast<Source*>(context)->atEnd;}
+  static void metadata(const FLAC__StreamDecoder*,const FLAC__StreamMetadata* m,void* context) {
+   auto& n=*static_cast<Source*>(context);
+   if(m->type!=FLAC__METADATA_TYPE_STREAMINFO) return;
+   if(n.rate || m->length!=FLAC__STREAM_METADATA_STREAMINFO_LENGTH) {n.valid=false;return;}
+   const auto& info=m->data.stream_info;
+   n.total=info.total_samples;n.rate=info.sample_rate;n.channels=info.channels;n.bits=info.bits_per_sample;
+   n.minBlock=info.min_blocksize;n.maxBlock=info.max_blocksize;
+   if(!n.rate || n.rate>FLAC__MAX_SAMPLE_RATE || n.channels<1 || n.channels>2 ||
+      n.bits<FLAC__MIN_BITS_PER_SAMPLE || n.bits>FLAC__MAX_BITS_PER_SAMPLE ||
+      n.minBlock<FLAC__MIN_BLOCK_SIZE || n.maxBlock<n.minBlock || n.maxBlock>FLAC__MAX_BLOCK_SIZE) n.valid=false;
+  }
+  static void error(const FLAC__StreamDecoder*,FLAC__StreamDecoderErrorStatus,void* context) {static_cast<Source*>(context)->valid=false;}
+  bool open(int fd) {
+   if(!input.open(fd)) return false;
+   decoder=FLAC__stream_decoder_new();
+   if(!decoder || FLAC__stream_decoder_init_stream(decoder,read,input.seekable()?seek:nullptr,tell,length,eof,write,metadata,error,this)!=FLAC__STREAM_DECODER_INIT_STATUS_OK) return false;
+   if(!FLAC__stream_decoder_process_single(decoder) || !valid || !rate) return false;
+   if(!FLAC__stream_decoder_process_until_end_of_metadata(decoder) || !valid ||
+      FLAC__stream_decoder_get_state(decoder)!=FLAC__STREAM_DECODER_SEARCH_FOR_FRAME_SYNC) return false;
+   input.beginPlayback();
+   return true;
+  }
  };
- std::unique_ptr<NextSource> nextSource;
- std::unique_ptr<NextSource> activeSource;
+ std::unique_ptr<Source> nextSource;
+ std::unique_ptr<Source> activeSource;
  std::mutex producerCommands; // Decoder/control only. Never acquired by PCM consumers.
  std::atomic<bool> nextReady{false}, boundaryPending{false};
  std::atomic<uint64_t> boundary{0};
  uint64_t timelineOffset=0,hardwareOffset=0,hardwareOrigin=0;
- unsigned workerBits=0;
  std::thread worker;
  ~DecoderCore() { close(); }
  static const char* name(State s) { static const char* names[]={"Idle","Prepared","Playing","Paused","Draining","Stopped","Error"};return names[s]; }
- static void metadata(const FLAC__StreamDecoder*,const FLAC__StreamMetadata* m,void* context) {
-  auto& e=*static_cast<DecoderCore*>(context);
-  if(m->type==FLAC__METADATA_TYPE_STREAMINFO) { e.rate=m->data.stream_info.sample_rate;e.channels=m->data.stream_info.channels;e.bits=m->data.stream_info.bits_per_sample;e.total=m->data.stream_info.total_samples; }
- }
- static void error(const FLAC__StreamDecoder*,FLAC__StreamDecoderErrorStatus,void* context) { static_cast<DecoderCore*>(context)->failed=true; }
  static FLAC__StreamDecoderWriteStatus write(const FLAC__StreamDecoder*,const FLAC__Frame* f,const FLAC__int32* const data[],void* context) {
-  auto& e=*static_cast<DecoderCore*>(context);
-  if(f->header.sample_rate!=e.rate || f->header.channels!=e.channels || f->header.bits_per_sample!=e.workerBits) { e.failed=true;return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT; }
+  auto& s=*static_cast<Source*>(context);
+  auto& e=s.owner;
+  const auto& h=f->header;
+  // libFLAC trims the first frame on seek. Otherwise only the final block may be short.
+  const bool shortBlock=!s.seekFragment && h.blocksize<s.minBlock;
+  if(!s.valid || !s.rate || h.sample_rate!=s.rate || h.channels!=s.channels || h.bits_per_sample!=s.bits ||
+     !h.blocksize || h.blocksize>s.maxBlock || s.shortBlock || h.number_type!=FLAC__FRAME_NUMBER_TYPE_SAMPLE_NUMBER ||
+     h.number.sample_number!=s.nextFrame || (s.total && (shortBlock?s.nextFrame+h.blocksize!=s.total:s.nextFrame+h.blocksize>s.total))) {
+   s.valid=false;return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+  }
+  s.shortBlock=shortBlock;
+  s.seekFragment=false;
   std::array<int32_t,512> scratch{};
   for(unsigned pos=0;pos<f->header.blocksize;) {
-   if(e.cancel.load()) return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+   if(e.producerGeneration!=s.token) return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
    unsigned frames=std::min<unsigned>({f->header.blocksize-pos,256,e.ring.freeSpace()/e.channels});
    if(!frames) { std::this_thread::sleep_for(std::chrono::milliseconds(1));continue; }
-   for(unsigned i=0;i<frames;i++) for(unsigned c=0;c<e.channels;c++) scratch[i*e.channels+c]=alignPcm(data[c][pos+i],e.workerBits);
+   for(unsigned i=0;i<frames;i++) for(unsigned c=0;c<e.channels;c++) scratch[i*e.channels+c]=alignPcm(data[c][pos+i],s.bits);
    e.ring.push(scratch.data(),frames*e.channels);pos+=frames;e.decoded.fetch_add(frames);
   }
+  s.nextFrame+=h.blocksize;
   return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE;
  }
  void gate() { gated.store(true);while(consumers.load()!=0) std::this_thread::sleep_for(std::chrono::microseconds(100)); }
- void haltWorker() { cancel=true;if(worker.joinable()) worker.join(); }
+ void haltWorker() { ++producerGeneration;if(worker.joinable()) worker.join(); }
  void launch() {
-  cancel=false;
-  ring.sizeForStream(rate,channels);
-  worker=std::thread([this] {
+  worker=std::thread([this,token=producerGeneration.load()] {
    setpriority(PRIO_PROCESS,0,-19);
+   auto* source=activeSource.get();
    uint64_t expected=timelineOffset+total;
-   while(!cancel.load() && !failed.load()) {
-    if(FLAC__stream_decoder_get_state(decoder)==FLAC__STREAM_DECODER_END_OF_STREAM) {
+   while(token==producerGeneration && !failed.load()) {
+    if(FLAC__stream_decoder_get_state(source->decoder)==FLAC__STREAM_DECODER_END_OF_STREAM) {
      std::lock_guard<std::mutex> command(producerCommands);
-     if(expected && decoded.load()!=expected) {failed=true;break;}
+     if((expected && decoded.load()!=expected) || !source->nextFrame) {failed=true;break;}
      if(!nextReady.load(std::memory_order_acquire)) {eof=true;break;}
      // Both decoders were initialized off the realtime path. Only this producer writes the ring.
-     auto* replacement=nextSource->decoder;
-     FLAC__stream_decoder_finish(decoder);FLAC__stream_decoder_delete(decoder);
-     decoder=replacement;nextSource->decoder=nullptr;workerBits=nextSource->bits;
+     source=nextSource.get();
      boundary.store(expected,std::memory_order_relaxed);expected+=nextSource->total;
      nextReady.store(false,std::memory_order_release);
      boundaryPending.store(true,std::memory_order_release);
      continue;
     }
-    if(!FLAC__stream_decoder_process_single(decoder)) { if(!cancel.load()) failed=true;break; }
-   }
-   if(!cancel.load()) {
-    if(expected && decoded.load()!=expected) failed=true; // Detect truncated streams even if decoder reports EOF.
-    eof=true;
+    if(!FLAC__stream_decoder_process_single(source->decoder) || !source->valid ||
+       FLAC__stream_decoder_get_state(source->decoder)==FLAC__STREAM_DECODER_ABORTED) {
+     if(token==producerGeneration) failed=true;
+     break;
+    }
    }
   });
  }
@@ -107,56 +152,32 @@ public:
  }
  void close() {
   gate();haltWorker();
-  if(decoder) { FLAC__stream_decoder_finish(decoder);FLAC__stream_decoder_delete(decoder);decoder=nullptr; }
   nextReady=false;boundaryPending=false;nextSource.reset();activeSource.reset();
   state=Stopped;
  }
- struct PipeInput { int fd;std::atomic<bool>* cancelled; };
- static int readPipe(void* cookie,char* data,int length) {
-  auto& pipe=*static_cast<PipeInput*>(cookie);
-  pollfd pfd{pipe.fd,POLLIN,0};
-  for(int i=0;i<40 && !pipe.cancelled->load();++i) {
-   int ready=::poll(&pfd,1,50);
-   if(ready>0) return static_cast<int>(::read(pipe.fd,data,length));
-   if(ready<0 && errno!=EINTR) return -1;
-  }
-  errno=ETIMEDOUT;return -1;
- }
- static int closePipe(void* cookie) {
-  std::unique_ptr<PipeInput> pipe(static_cast<PipeInput*>(cookie));return ::close(pipe->fd);
- }
- FILE* inputFile(int copy,bool canSeek) {
-  if(canSeek) return fdopen(copy,"rb");
-  auto pipe=std::make_unique<PipeInput>(PipeInput{copy,&cancel});
-  auto* f=funopen(pipe.get(),readPipe,nullptr,nullptr,closePipe);
-  if(f) pipe.release();
-  return f;
- }
  bool open(int fd) {
-  close();ring.resetQuiescent();submitted=0;decoded=0;starvation=0;base=generation=actual=total=0;timelineOffset=hardwareOffset=hardwareOrigin=0;rate=channels=bits=workerBits=0;eof=false;failed=false;
-  const int copy=dup(fd);if(copy<0) {state=Error;return false;}
-  seekable=lseek(copy,0,SEEK_SET)>=0;
-  cancel=false;FILE* file=inputFile(copy,seekable);if(!file) {::close(copy);state=Error;return false;}
-  decoder=FLAC__stream_decoder_new();if(!decoder) {fclose(file);state=Error;return false;}
-  // libFLAC owns file even when initialization fails after allocation begins.
-  if(FLAC__stream_decoder_init_FILE(decoder,file,write,metadata,error,this)!=FLAC__STREAM_DECODER_INIT_STATUS_OK) {close();state=Error;return false;}
-  if(!FLAC__stream_decoder_process_until_end_of_metadata(decoder) || failed.load() || !rate || channels<1 || channels>2 || bits<4 || bits>32) {close();state=Error;return false;}
-  workerBits=bits;state=Prepared;launch();prefill();if(failed.load()) {close();state=Error;return false;}return true;
+  seekable=false;
+  close();ring.resetQuiescent();submitted=0;decoded=0;starvation=0;base=generation=actual=total=0;timelineOffset=hardwareOffset=hardwareOrigin=0;rate=channels=bits=0;eof=false;failed=false;
+  activeSource=std::make_unique<Source>(*this);
+  if(!activeSource->open(fd)) {
+   openError=activeSource->channels>2?"Unsupported FLAC channel layout (mono or stereo required)":"Invalid or unreadable FLAC metadata";
+   close();failed=true;state=Error;return false;
+  }
+  rate=activeSource->rate;channels=activeSource->channels;bits=activeSource->bits;total=activeSource->total;seekable=activeSource->input.seekable();
+  ring.sizeForStream(rate,channels,activeSource->maxBlock);
+  state=Prepared;launch();prefill();
+  if(failed.load()) {openError="Invalid or truncated FLAC audio";close();state=Error;return false;}
+  openError="none";return true;
  }
  // Control-only. One pending next track; seek is rejected while committed to this boundary.
  int queueNext(int fd) {
-  if(state==Error || state==Stopped || nextSource || eof.load() || !total) return InvalidState;
-  auto n=std::make_unique<NextSource>();const int copy=dup(fd);if(copy<0) return DecodeError;
-  FILE* file=inputFile(copy,lseek(copy,0,SEEK_SET)>=0);if(!file) {::close(copy);return DecodeError;}
-  n->decoder=FLAC__stream_decoder_new();if(!n->decoder) {fclose(file);return DecodeError;}
-  // Metadata callbacks need NextSource, PCM callbacks need DecoderCore: initialize metadata first,
-  // then use a forwarding context whose lifetime is retained until this boundary is committed.
-  if(FLAC__stream_decoder_init_FILE(n->decoder,file,nextWrite,NextSource::metadata,NextSource::error,n.get())!=FLAC__STREAM_DECODER_INIT_STATUS_OK) return DecodeError;
-  if(!FLAC__stream_decoder_process_until_end_of_metadata(n->decoder) || !n->valid || !n->total || n->bits<4 || n->bits>32) return DecodeError;
+  if(state==Error || state==Stopped || nextSource || eof.load() || failed.load() || !total) return InvalidState;
+  auto n=std::make_unique<Source>(*this);
+  if(!n->open(fd) || !n->total) return DecodeError;
   if(n->rate!=rate || n->channels!=channels || n->bits!=bits) return OutputError;
   std::lock_guard<std::mutex> command(producerCommands);
-  if(eof.load()) return InvalidState;
-  n->owner=this;nextSource=std::move(n);nextReady.store(true,std::memory_order_release);return Ok;
+  if(eof.load() || failed.load()) return InvalidState;
+  nextSource=std::move(n);nextReady.store(true,std::memory_order_release);return Ok;
  }
  bool cancelNext() {
   std::lock_guard<std::mutex> command(producerCommands);
@@ -164,25 +185,27 @@ public:
   if(!nextReady.load()) return false;
   nextReady=false;nextSource.reset();return true;
  }
- static FLAC__StreamDecoderWriteStatus nextWrite(const FLAC__StreamDecoder* d,const FLAC__Frame* f,const FLAC__int32* const data[],void* context) {
-  auto& n=*static_cast<NextSource*>(context);return write(d,f,data,n.owner);
- }
  int pause() {
   if(state!=Playing && state!=Draining) return InvalidState;
   gate();state=Paused;return Ok;
  }
  int resume() {
-  if(state!=Prepared && state!=Paused) return InvalidState;
+  if((state!=Prepared && state!=Paused) || failed.load()) return InvalidState;
   state=eof.load()?Draining:Playing;gated=false;return Ok;
  }
- int canSeek() const { if(state==Idle || state==Stopped || state==Error || nextSource) return InvalidState;return seekable?Ok:NonSeekable; }
+ int canSeek() const { if(state==Idle || state==Stopped || state==Error || nextSource || failed) return InvalidState;return seekable && total?Ok:NonSeekable; }
  int seek(int64_t requested) {
   const int valid=canSeek();if(valid!=Ok) return valid;
   const auto previous=state.load();gate();haltWorker();
   const auto target=clampSeek(requested,total);
-  generation++;ring.resetQuiescent();eof=false;failed=false;cancel=false;timelineOffset=hardwareOffset=hardwareOrigin=0;hardwareOrigin=target;base=actual=target;submitted=target;decoded=target;
+  generation++;ring.resetQuiescent();eof=false;failed=false;timelineOffset=hardwareOffset=hardwareOrigin=0;hardwareOrigin=target;base=actual=target;submitted=target;decoded=target;
+  auto* decoder=activeSource->decoder;
+  ring.sizeForStream(rate,channels,activeSource->maxBlock);
+  activeSource->nextFrame=target;activeSource->seekFragment=target!=0;activeSource->shortBlock=false;
+  activeSource->token=producerGeneration.load();activeSource->input.beginSeek();
   // Cancellation may leave libFLAC ABORTED. flush preserves STREAMINFO and seek tables.
-  if(!FLAC__stream_decoder_flush(decoder) || (target!=total && !FLAC__stream_decoder_seek_absolute(decoder,target))) {failed=true;state=Error;return DecodeError;}
+  if(!FLAC__stream_decoder_flush(decoder) || (target!=total && !FLAC__stream_decoder_seek_absolute(decoder,target)) || !activeSource->valid) {failed=true;state=Error;return DecodeError;}
+  activeSource->input.beginPlayback();
   if(target==total) eof=true;else {launch();prefill();}
   if(failed.load()) {gate();haltWorker();state=Error;return DecodeError;}
   state=previous==Paused?Paused:Prepared; // Output owner resumes only after hardware baseline reset.
@@ -191,7 +214,7 @@ public:
  // Realtime: no locks, allocation, JNI, I/O, sleeps or logging. Gate handshake is seq_cst.
  uint32_t readRingPcm(int32_t* destination,uint32_t frames) {
   consumers.fetch_add(1);
-  if(gated.load()) {consumers.fetch_sub(1);return 0;}
+  if(gated.load() || failed.load()) {consumers.fetch_sub(1);return 0;}
   auto count=ring.pull(destination,frames*channels)/channels;
   submitted.fetch_add(count,std::memory_order_relaxed);
   if(count<frames && !eof.load()) starvation.fetch_add(1,std::memory_order_relaxed);
@@ -199,16 +222,18 @@ public:
  }
  uint64_t submittedForTrack() const {const auto s=submitted.load();return s>timelineOffset?s-timelineOffset:0;}
  void updatePosition(uint64_t relative) {
-  if(boundaryPending.load(std::memory_order_acquire) && relative+hardwareOrigin>=boundary.load()) {
-   timelineOffset=boundary.load();hardwareOffset=timelineOffset-hardwareOrigin;bits=nextSource->bits;total=nextSource->total;
+  if(boundaryPending.load(std::memory_order_acquire) && submitted.load()>=boundary.load() && relative>=boundary.load()-hardwareOrigin) {
+   timelineOffset=boundary.load();hardwareOffset=timelineOffset-hardwareOrigin;total=nextSource->total;
    base=0;generation++;boundaryPending=false;
-   activeSource=std::move(nextSource);
+   activeSource=std::move(nextSource);seekable=activeSource->input.seekable();
   }
+  if(!total && eof.load()) total=decoded.load();
   actual=playbackPosition(base,relative>hardwareOffset?relative-hardwareOffset:0,submittedForTrack(),total);
  }
  void poll() {
   if(failed.load()) {gate();haltWorker();state=Error;}
   else if(state==Playing && eof.load()) state=Draining;
-  if(state==Draining && eof.load() && ring.available()==0 && actual==total) {gate();state=Stopped;}
+  if(!total && eof.load()) total=decoded.load();
+  if(state==Draining && eof.load() && !boundaryPending && ring.available()==0 && actual==total) {gate();state=Stopped;}
  }
 };

@@ -23,9 +23,11 @@ internal object ArtworkLoader {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
 
+    fun cached(key: String, size: Int): Bitmap? = cache.get("$key:$size")
+
     suspend fun load(resolver: ContentResolver, context: Context, track: Track, key: String, size: Int = 600): Bitmap? {
         val memoryKey = "$key:$size"
-        cache.get(memoryKey)?.let { return it }
+        cached(key, size)?.let { return it }
         return permits.withPermit {
             cache.get(memoryKey) ?: try {
                 val diskFile = cacheFile(context, key)

@@ -1,11 +1,7 @@
 package com.sonora.ui
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.net.Uri
-import android.util.LruCache
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -27,11 +23,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.HazeState
+import com.sonora.ui.theme.GlassTokens
 import com.sonora.ui.components.liquidGlass
 import com.sonora.core.audio.*
 import com.sonora.data.Track
@@ -39,14 +37,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable fun rememberCoverBitmap(track: Track?, size:Int=600): Bitmap? {
- val context=LocalContext.current
- val resolver=context.contentResolver
- val key="${track?.uri}:${track?.modified}:${track?.pictureOffset}:${track?.pictureLength}:${track?.artworkUri}"
- val bitmap by produceState<Bitmap?>(null,key,size) {
-  value=null
-  value=withContext(Dispatchers.IO) {track?.let {ArtworkLoader.load(resolver,context.applicationContext,it,key,size)}}
+ if (track == null || (track.pictureOffset == null && track.artworkUri == null)) return null
+ val context = LocalContext.current.applicationContext
+ val id = remember(track) { "${track.uri}:${track.modified}:${track.pictureOffset}:${track.pictureLength}:${track.artworkUri}" }
+ return key(id, size) {
+  val hit = remember { ArtworkLoader.cached(id, size) }
+  hit ?: produceState<Bitmap?>(null) {
+   value = withContext(Dispatchers.IO) { ArtworkLoader.load(context.contentResolver, context, track, id, size) }
+  }.value
  }
- return bitmap
 }
 @Composable fun ProfileAvatar(uri: String?,modifier: Modifier=Modifier) {
  val context=LocalContext.current.applicationContext
@@ -61,7 +60,9 @@ import kotlinx.coroutines.withContext
  }
 }
 @Composable fun CoverArt(track: Track?,modifier: Modifier=Modifier,cornerRadius: Dp=14.dp, pixels:Int=600) {
- val bitmap=rememberCoverBitmap(track,pixels)
+ CoverBitmap(rememberCoverBitmap(track,pixels), modifier, cornerRadius)
+}
+@Composable internal fun CoverBitmap(bitmap: Bitmap?, modifier: Modifier, cornerRadius: Dp) {
  Box(modifier.clip(RoundedCornerShape(cornerRadius)).background(Brush.linearGradient(listOf(Color(0xFF302A36),Color(0xFF18191E)))),contentAlignment=Alignment.Center) {
   bitmap?.let {Image(it.asImageBitmap(),"Album artwork",Modifier.fillMaxSize(),contentScale=ContentScale.Crop)} ?: run {
    val color=MaterialTheme.colorScheme.primary
@@ -76,9 +77,31 @@ import kotlinx.coroutines.withContext
  }
 }
 
-enum class Symbol { Home,Wave,Heart,Star,Pin,Album,Chevron,More,Queue,Lyrics,Route,Library,Search,History,Person,SpeakerLow,SpeakerHigh, Play,Pause,Previous,Next,Close,Plus,Down,Back,Refresh,Info,Shuffle,Repeat,Folder,Sun,Sort }
+internal fun isHiResFlac(mime: String?, depth: Int?, rate: Int): Boolean =
+    rate >= 96_000 && (depth ?: 0) >= 24 && when (mime?.substringBefore(';')?.trim()?.lowercase()) {
+        "audio/flac", "audio/x-flac", "application/flac" -> true
+        else -> false
+    }
+
+internal val Track.isHiRes get() = isHiResFlac(mimeType, bitDepth, sampleRate)
+
+@Composable internal fun HiResMark(modifier: Modifier = Modifier, mixed: Boolean = false) {
+    val gold = Color(0xFFFFD887)
+    Column(modifier.clip(RoundedCornerShape(4.dp)).background(gold).padding(1.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("Hi-Res", Modifier.background(Color(0xFF201A10)).padding(horizontal = 3.dp, vertical = 1.dp),
+            color = gold, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp, fontWeight = FontWeight.ExtraBold))
+        Text(if (mixed) "MIX" else "AUDIO", color = Color.Black, style = MaterialTheme.typography.labelSmall.copy(
+            fontSize = 7.sp, lineHeight = 9.sp, letterSpacing = .7.sp, fontWeight = FontWeight.Bold))
+    }
+}
+
+enum class Symbol { Edit,Download,Share,Home,Wave,Heart,Star,Pin,Album,Chevron,More,Queue,Lyrics,Globe,Route,Library,Search,History,Person,SpeakerLow,SpeakerHigh, Play,Pause,Previous,Next,Close,Plus,Down,Back,Refresh,Info,Shuffle,Repeat,Folder,Sun,Sort }
 @Composable fun Glyph(symbol: Symbol,modifier: Modifier=Modifier) {
  val color=LocalContentColor.current
+ val morph = if(symbol == Symbol.Play || symbol == Symbol.Pause)
+  androidx.compose.animation.core.animateFloatAsState(if(symbol == Symbol.Pause) 1f else 0f,
+   androidx.compose.animation.core.tween(if(com.sonora.ui.theme.LocalReducedEffects.current) 0 else 165), label="play morph") else null
  Canvas(modifier.size(24.dp)) {
   val w=size.width;val h=size.height;val stroke=2.dp.toPx()
   fun line(x1: Float,y1: Float,x2: Float,y2: Float)=drawLine(color,Offset(w*x1,h*y1),Offset(w*x2,h*y2),stroke)
@@ -94,6 +117,12 @@ enum class Symbol { Home,Wave,Heart,Star,Pin,Album,Chevron,More,Queue,Lyrics,Rou
    Symbol.More -> {for(x in listOf(.25f,.5f,.75f)) drawCircle(color,stroke,Offset(w*x,h*.5f))}
    Symbol.Queue -> {for(y in listOf(.25f,.5f,.75f)) {line(.2f,y,.65f,y);drawCircle(color,stroke*.6f,Offset(w*.82f,h*y))}}
    Symbol.Lyrics -> {line(.2f,.2f,.8f,.2f);line(.2f,.2f,.2f,.75f);line(.8f,.2f,.8f,.75f);line(.2f,.75f,.4f,.75f);line(.4f,.75f,.4f,.9f);line(.4f,.9f,.58f,.75f);line(.58f,.75f,.8f,.75f);line(.32f,.4f,.68f,.4f);line(.32f,.56f,.6f,.56f)}
+   Symbol.Globe -> {
+    val rim = Stroke(stroke * .82f)
+    drawCircle(color, w*.4f, style=rim)
+    drawOval(color, Offset(w*.33f, h*.1f), androidx.compose.ui.geometry.Size(w*.34f,h*.8f), style=rim)
+    line(.1f,.5f,.9f,.5f)
+   }
    Symbol.Route -> {line(.15f,.2f,.85f,.2f);line(.15f,.2f,.15f,.65f);line(.85f,.2f,.85f,.65f);line(.15f,.65f,.35f,.65f);line(.65f,.65f,.85f,.65f);drawPath(Path().apply {moveTo(w*.5f,h*.5f);lineTo(w*.28f,h*.86f);lineTo(w*.72f,h*.86f);close()},color)}
    Symbol.Library -> {line(.2f,.2f,.2f,.8f);line(.4f,.2f,.4f,.8f);line(.6f,.2f,.8f,.8f)}
    Symbol.Search -> {drawCircle(color,w*.26f,Offset(w*.43f,h*.43f),style=Stroke(stroke));line(.63f,.63f,.86f,.86f)}
@@ -102,12 +131,30 @@ enum class Symbol { Home,Wave,Heart,Star,Pin,Album,Chevron,More,Queue,Lyrics,Rou
    Symbol.Person -> {drawCircle(color,w*.13f,Offset(w*.5f,h*.32f),style=Stroke(stroke));drawArc(color,190f,160f,false,Offset(w*.2f,h*.53f),androidx.compose.ui.geometry.Size(w*.6f,h*.6f),style=Stroke(stroke))}
    Symbol.SpeakerLow,Symbol.SpeakerHigh -> {drawPath(Path().apply {moveTo(w*.15f,h*.4f);lineTo(w*.3f,h*.4f);lineTo(w*.5f,h*.23f);lineTo(w*.5f,h*.77f);lineTo(w*.3f,h*.6f);lineTo(w*.15f,h*.6f);close()},color);if(symbol==Symbol.SpeakerHigh) {drawArc(color,-55f,110f,false,Offset(w*.35f,h*.16f),androidx.compose.ui.geometry.Size(w*.55f,h*.68f),style=Stroke(stroke))}}
 
-   Symbol.Play -> triangle(.3f,.8f)
-   Symbol.Pause -> {drawRoundRect(color,Offset(w*.24f,h*.2f),androidx.compose.ui.geometry.Size(w*.17f,h*.6f),androidx.compose.ui.geometry.CornerRadius(w*.025f));drawRoundRect(color,Offset(w*.59f,h*.2f),androidx.compose.ui.geometry.Size(w*.17f,h*.6f),androidx.compose.ui.geometry.CornerRadius(w*.025f))}
+   Symbol.Play, Symbol.Pause -> {
+    val t = requireNotNull(morph).value
+    fun mix(a:Float,b:Float) = a + (b-a)*t
+    fun segment(left:Float,right:Float,a:Float,b:Float) {
+     drawPath(Path().apply {
+      moveTo(left*w,a*h)
+      lineTo(right*w,b*h)
+      lineTo(right*w,(1f-b)*h)
+      lineTo(left*w,(1f-a)*h)
+      close()
+     },color)
+    }
+    if (t == 0f) triangle(.3f,.8f) else {
+     segment(mix(.3f,.24f),mix(.55f,.41f),.2f,mix(.35f,.2f))
+     segment(mix(.55f,.59f),mix(.8f,.76f),mix(.35f,.2f),mix(.5f,.2f))
+    }
+   }
    Symbol.Next -> {triangle(.22f,.72f);line(.78f,.2f,.78f,.8f)}
    Symbol.Previous -> {triangle(.78f,.28f);line(.22f,.2f,.22f,.8f)}
    Symbol.Close -> {line(.25f,.25f,.75f,.75f);line(.75f,.25f,.25f,.75f)}
    Symbol.Plus -> {line(.5f,.2f,.5f,.8f);line(.2f,.5f,.8f,.5f)}
+   Symbol.Edit -> {line(.22f,.7f,.72f,.2f);line(.72f,.2f,.82f,.3f);line(.82f,.3f,.32f,.8f);line(.32f,.8f,.17f,.83f);line(.17f,.83f,.22f,.7f);line(.6f,.32f,.7f,.42f)}
+   Symbol.Download -> {line(.5f,.12f,.5f,.66f);line(.28f,.45f,.5f,.67f);line(.5f,.67f,.72f,.45f);line(.16f,.84f,.84f,.84f)}
+   Symbol.Share -> {line(.2f,.5f,.78f,.21f);line(.2f,.5f,.78f,.79f);drawCircle(color,w*.13f,Offset(.2f*w,.5f*h));drawCircle(color,w*.13f,Offset(.78f*w,.21f*h));drawCircle(color,w*.13f,Offset(.78f*w,.79f*h))}
    Symbol.Down -> {line(.2f,.35f,.5f,.65f);line(.5f,.65f,.8f,.35f)}
    Symbol.Back -> {line(.6f,.2f,.3f,.5f);line(.3f,.5f,.6f,.8f)}
    Symbol.Refresh -> {drawArc(color,40f,280f,false,Offset(w*.2f,h*.2f),androidx.compose.ui.geometry.Size(w*.6f,h*.6f),style=Stroke(stroke));line(.8f,.22f,.8f,.5f);line(.8f,.5f,.56f,.5f)}
@@ -132,8 +179,8 @@ fun Track.formatLabel(): String = buildList {
  bitDepth?.let {add("$it-bit")};if(sampleRate>0) add("${rateLabel(sampleRate)} kHz")
 }.joinToString(" · ")
 @OptIn(ExperimentalHazeApi::class)
-@Composable fun GlassSurface(modifier: Modifier=Modifier,onClick: (() -> Unit)?=null,shape: RoundedCornerShape=RoundedCornerShape(28.dp),hazeState: HazeState?=null,content: @Composable ()->Unit) {
- val glass = modifier.liquidGlass(shape, Color(0xC8141418), hazeState)
+@Composable fun GlassSurface(modifier: Modifier=Modifier,onClick: (() -> Unit)?=null,shape: RoundedCornerShape=GlassTokens.panel,hazeState: HazeState?=null,content: @Composable ()->Unit) {
+ val glass = modifier.liquidGlass(shape, GlassTokens.fill, hazeState)
  val color = MaterialTheme.colorScheme.onSurface
  if (onClick == null) Surface(glass, shape, Color.Transparent, contentColor = color, content = content)
  else Surface(onClick, glass, shape = shape, color = Color.Transparent, contentColor = color, content = content)
@@ -169,6 +216,6 @@ private fun encoding(value: String?): String=when(value) {"21"->"PCM 24 packed";
 @Composable private fun PathStage(label: String,value: String) {
  Column(verticalArrangement=Arrangement.spacedBy(5.dp)) {
   Text(label,style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
-  Text(value,style=MaterialTheme.typography.bodyMedium,fontFamily=FontFamily.Monospace)
+  Text(value,style=MaterialTheme.typography.bodyMedium)
  }
 }

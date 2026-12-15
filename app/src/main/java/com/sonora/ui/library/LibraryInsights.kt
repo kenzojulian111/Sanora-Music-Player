@@ -31,3 +31,7 @@ fun listeningInsights(tracks: List<Track>, history: List<PlayHistoryEntity>): Li
 }
 
 fun albumKey(track: Track): String = "${track.album}\u0000${track.albumArtist.ifBlank { track.artist }}"
+
+internal fun Track.hasCover() = pictureLength > 0 || !artworkUri.isNullOrBlank()
+
+internal fun List<Track>.albumCover() = firstOrNull { it.hasCover() } ?: first()

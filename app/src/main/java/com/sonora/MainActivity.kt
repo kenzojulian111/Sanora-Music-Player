@@ -31,7 +31,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(statusBarStyle=SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),navigationBarStyle=SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         volumeControlStream=android.media.AudioManager.STREAM_MUSIC
-        diagnosticIntent(intent)
+        if (savedInstanceState == null) diagnosticIntent(intent)
         setContent {
             val model: PlayerViewModel = viewModel()
             val context = LocalContext.current
@@ -55,26 +55,22 @@ class MainActivity : ComponentActivity() {
                 onDispose { owner.lifecycle.removeObserver(observer) }
             }
             val library by model.library.collectAsStateWithLifecycle()
-            val playback by model.playback.collectAsStateWithLifecycle()
-            val signal by model.diagnostics.collectAsStateWithLifecycle()
+            val playback = model.playback.collectAsStateWithLifecycle()
+            val signal by model.diagnostics.collectAsStateWithLifecycle(com.sonora.core.audio.AudioSignalPathDiagnostics())
             val backend by model.backend.collectAsStateWithLifecycle()
             val appSettings by model.settings.collectAsStateWithLifecycle()
             val backupStatus by model.backupStatus.collectAsStateWithLifecycle()
-            val events by model.replayEvents.collectAsStateWithLifecycle()
-            val range by model.replayRange.collectAsStateWithLifecycle()
-            val years by model.replayYears.collectAsStateWithLifecycle()
             val query by model.searchQuery.collectAsStateWithLifecycle()
             val searchResults by model.searchResults.collectAsStateWithLifecycle()
-            val replay=remember(events,library.tracks) {com.sonora.data.history.ReplayAnalytics.calculate(events,library.tracks)}
             val folderPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {uri -> uri?.let(model::addFolder)}
             val backupExportPicker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {uri -> uri?.let(model::exportBackup)}
             val backupImportPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri -> uri?.let(model::importBackup)}
-            SonoraTheme {
+            SonoraTheme(appSettings.reducedEffects) {
                 SonoraAppScaffold(library,playback,signal,backend,hasPermission,
                     onPermission={launcher.launch(permission)},
                     onSettings={startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,"package:$packageName".toUri()))},
                     onRefresh={model.refresh(hasPermission)},onAddFolder={folderPicker.launch(null)},onRemoveFolder=model::removeFolder,onPlay=model::play,onPlaySelection=model::playSelection,onPlayGroup=model::playGroup,onEnqueue=model::enqueue,
-                    replay=replay,replayRange=range,replayYears=years,onReplayRange=model::replayRange,
+                    replay=model.replay,replayYears=model.replayYears,onReplayRange=model::replayRange,
                     onToggle=model::toggle,onSeek=model::seek,onNext=model::next,onPrevious=model::previous,
                     onFavorite=model::favorite,onCreatePlaylist=model::createPlaylist,onAddToPlaylist=model::addToPlaylist,onPinPlaylist=model::pinPlaylist,
                     onQueueSelect=model::selectQueue,onMoveQueue=model::moveQueueItem,onRepeat=model::repeat,onShuffle=model::shuffle,onBackend=model::selectBackend,

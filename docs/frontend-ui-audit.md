@@ -1,6 +1,6 @@
 # SONORA frontend UI audit
 
-**Device:** Redmi Note 13 Pro 5G (`2312DRA50G`, ADB `18c5350e`), 1220 × 2712 logical capture, Android 16/API 36 as recorded in the existing device validation notes.  
+**Device:** Redmi Note 13 Pro 5G (`2312DRA50G`), 1220 × 2712 logical capture, Android 16/API 36 as recorded in the existing device validation notes.
 **Audit date:** 12 December 2026.  
 **Scope:** `:app` Compose UI, a live launch and hierarchy capture, source review, and requested app build/test/lint tasks.
 

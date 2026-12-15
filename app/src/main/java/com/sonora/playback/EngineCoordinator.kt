@@ -5,6 +5,7 @@ import android.provider.OpenableColumns
 import android.net.Uri
 import android.util.Log
 import com.sonora.core.audio.*
+import com.sonora.data.openQobuzDescriptor
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
@@ -14,6 +15,8 @@ enum class ActiveEngineType { NATIVE_FLAC, MEDIA3_FALLBACK }
 
 /** Process bus only; playback policy and engine construction belong to PlaybackService. */
 object PlaybackRuntime {
+    // A recreated service can start preparing before its predecessor finishes closing on IO.
+    internal val outputOwner = Mutex()
     val diagnostics = MutableStateFlow(AudioSignalPathDiagnostics())
     val backend = MutableStateFlow(OutputBackend.Auto)
     val fallback = MutableStateFlow(false)
@@ -32,7 +35,11 @@ object PlaybackRuntime {
 class EngineCoordinator(
     private val context: Context, private val scope: CoroutineScope,
     private val createEngine: (Boolean) -> SonoraPlaybackEngine = { native ->
-        if (native) NativeFlacPlaybackEngine(context, lowLatency = PlaybackRuntime.nativeLowLatency.value) else Media3FallbackEngine(context)
+        if (native) NativeFlacPlaybackEngine(
+            context,
+            lowLatency = PlaybackRuntime.nativeLowLatency.value,
+            descriptorOpener = { uri -> openQobuzDescriptor(context, uri) },
+        ) else Media3FallbackEngine(context)
     },
     private val flacProbe: (suspend (Uri) -> Boolean)? = null,
 ) {
@@ -43,10 +50,23 @@ class EngineCoordinator(
     private var currentMime: String? = null
     private var forceFallback = PlaybackRuntime.fallback.value
     private var pendingNext: Uri? = null
-    private var playbackRequested = false
+    private var queuedGeneration = 0L
+    private val playbackRequested = MutableStateFlow(false)
+    private val transientLoss = MutableStateFlow(false)
+    internal val focusSuppressed = transientLoss.asStateFlow()
+    private val canPlay get() = playbackRequested.value && !transientLoss.value
+    private var generation = 0L
+    private var routeChange: Job? = null
+    private var preparing: Job? = null
+    private var outputs = emptyMap<Int, Int>()
+    private data class Checkpoint(val uri: Uri, val head: PlaybackProgress, val sourceRate: Int?)
+    private var checkpoint: Checkpoint? = null
     val transitions = MutableSharedFlow<TrackTransitionEvent>(extraBufferCapacity = 4)
     private val mutableState = MutableStateFlow(EngineState.Idle)
     val playbackState = mutableState.asStateFlow()
+    internal val needsWake = combine(playbackRequested, playbackState, transientLoss) { requested, state, suppressed ->
+        requested && !suppressed && (state == EngineState.Playing || state == EngineState.Draining)
+    }.distinctUntilChanged()
     val state = playbackState
     private val mutableProgress = MutableStateFlow(PlaybackProgress())
     val progress = mutableProgress.asStateFlow()
@@ -68,18 +88,21 @@ class EngineCoordinator(
             if (old is NativeFlacPlaybackEngine) withContext(Dispatchers.IO) { old.close() }
             else withContext(Dispatchers.Main.immediate) { old?.close() }
         } finally {
+            if (old != null) publishDiagnostics(old.diagnostics.value)
             engineType.value = null
+            val ownership = PlaybackRuntime.outputOwner
+            if (ownership.holdsLock(this@EngineCoordinator)) ownership.unlock(this@EngineCoordinator)
         }
         Log.i("SonoraCoordinator", "previous engine fully closed")
     }
 
-    private suspend fun isFlac(uri: Uri, trackMime: String? = null) = withContext(Dispatchers.IO) {
+    private suspend fun isFlac(uri: Uri, trackMime: String? = null) = boundedProviderRead {
         val resolver = context.contentResolver
-        if (EngineRouting.prefersNative(trackMime, uri.lastPathSegment) { false }) return@withContext true
+        if (EngineRouting.prefersNative(trackMime, uri.lastPathSegment) { false }) return@boundedProviderRead true
         val displayName = runCatching { resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getString(0) else null
         } }.getOrNull()
-        if (EngineRouting.prefersNative(null, displayName) { false }) return@withContext true
+        if (EngineRouting.prefersNative(null, displayName) { false }) return@boundedProviderRead true
         EngineRouting.prefersNative(runCatching { resolver.getType(uri) }.getOrNull(), null) {
             runCatching {
                 resolver.openInputStream(uri)?.use { input ->
@@ -96,24 +119,57 @@ class EngineCoordinator(
         }
     }
 
-    suspend fun openTrack(uri: Uri, forceMedia3: Boolean = PlaybackRuntime.fallback.value, trackMime: String? = null): Result<SourceStreamInfo> = mutex.withLock {
-        openLocked(uri, forceMedia3, trackMime)
+    private fun invalidateRoute(): Long {
+        routeChange?.cancel()
+        routeChange = null
+        return ++generation
     }
 
-    private suspend fun openLocked(uri: Uri, forceMedia3: Boolean, trackMime: String? = currentMime): Result<SourceStreamInfo> {
+    suspend fun openTrack(uri: Uri, forceMedia3: Boolean = PlaybackRuntime.fallback.value, trackMime: String? = null): Result<SourceStreamInfo> {
+        invalidateRoute()
+        playbackRequested.value = false
+        return mutex.withLock {
+            checkpoint = null
+            openLocked(uri, forceMedia3, trackMime)
+        }
+    }
+
+    private suspend fun openLocked(uri: Uri, forceMedia3: Boolean, trackMime: String? = currentMime, restore: Checkpoint? = null): Result<SourceStreamInfo> {
+        // Stop can interrupt a suspended provider or player open without cancelling the session's queue loop.
+        return try {
+            coroutineScope {
+                preparing = coroutineContext.job
+                prepareLocked(uri, forceMedia3, trackMime, restore)
+            }
+        } catch (e: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            // Media3 uses a timeout for preparation. Its expiry must end buffering.
+            if (e is TimeoutCancellationException) {
+                playbackRequested.value = false
+                mutableError.value = "Source preparation timed out"
+                mutableState.value = EngineState.Error
+            }
+            Result.failure(e)
+        } finally {
+            preparing = null
+        }
+    }
+
+    private suspend fun prepareLocked(uri: Uri, forceMedia3: Boolean, trackMime: String?, restore: Checkpoint?): Result<SourceStreamInfo> {
         try {
             disposeLocked()
             mutableState.value = EngineState.Prepared
-            mutableProgress.value = PlaybackProgress()
+            mutableProgress.value = restore?.head ?: PlaybackProgress()
             mutableError.value = null
-            PlaybackRuntime.diagnostics.value = AudioSignalPathDiagnostics()
             current = uri
             currentMime = trackMime
             pendingNext = null
             forceFallback = forceMedia3
             currentCoroutineContext().ensureActive()
-            val native = !forceMedia3 && (flacProbe?.invoke(uri) ?: isFlac(uri, trackMime))
+            val native = uri.scheme == "qobuz" || (!forceMedia3 && (flacProbe?.invoke(uri) ?: isFlac(uri, trackMime)))
             // Construction is synchronous on the service looper; ownership is recorded before open suspends.
+            PlaybackRuntime.outputOwner.lock(this)
+            PlaybackRuntime.diagnostics.value = AudioSignalPathDiagnostics()
             val selected = createEngine(native)
             engine = selected
             engineType.value = if (native) ActiveEngineType.NATIVE_FLAC else ActiveEngineType.MEDIA3_FALLBACK
@@ -122,27 +178,36 @@ class EngineCoordinator(
                 PlaybackRuntime.backend.value=DeviceAudioProfileStore(context).load(com.sonora.audio.HardwareAudioProfiler.inspect(audio)).backend
             }
             val result = selected.open(uri, preferredNativeBackend.value)
+            currentCoroutineContext().ensureActive()
+            if (result.isSuccess && restore != null) {
+                val head = restore.head
+                val info = result.getOrThrow()
+                if (selected is FrameSeekable && restore.sourceRate == info.sampleRate && info.sampleRate > 0) {
+                    if (head.actualPlaybackFrame > 0) selected.seekToFrame(head.actualPlaybackFrame).getOrThrow()
+                } else if (head.positionMs > 0) selected.seekToMs(head.positionMs).getOrThrow()
+                currentCoroutineContext().ensureActive()
+            }
             publish(selected)
             if (result.isFailure) {
                 disposeLocked()
+                playbackRequested.value = false
                 mutableError.value = result.exceptionOrNull()?.message ?: "Cannot open source"
                 mutableState.value = EngineState.Error
                 return result
             }
             observers = listOf(
                 scope.launch { selected.transitions.collect {
-                    mutex.withLock { if (engine === selected) {
-                        current = it.uri; currentMime = "audio/flac"; pendingNext = null
-                        Log.i("SonoraCoordinator", "track-transition uri=${it.uri} seamless=${it.seamless} generation=${it.generation}")
-                        transitions.emit(it)
-                    } }
+                    mutex.withLock { if (engine === selected) transitionLocked(it) }
                 } },
                 scope.launch { selected.playbackState.collect { if (engine === selected) {
-                    if (it == EngineState.Error) mutableError.value = selected.diagnostics.value.detail.ifBlank { "Playback failed" }
+                    if (it == EngineState.Error) {
+                        playbackRequested.value = false
+                        mutableError.value = selected.diagnostics.value.detail.ifBlank { "Playback failed" }
+                    }
                     mutableState.value = it
                 } } },
                 scope.launch { selected.progress.collect { if (engine === selected) mutableProgress.value = it } },
-                scope.launch { selected.diagnostics.collect { if (engine === selected) PlaybackRuntime.diagnostics.value = it } },
+                scope.launch { selected.diagnostics.collect { if (engine === selected) publishDiagnostics(it) } },
             )
             Log.i("SonoraCoordinator", "open engine=${engineType.value} success=${result.isSuccess}; other renderer closed")
             return result
@@ -151,7 +216,8 @@ class EngineCoordinator(
             throw e
         } catch (e: Exception) {
             disposeLocked()
-            mutableError.value = e.message
+            playbackRequested.value = false
+            mutableError.value = e.message ?: "Cannot open or restore source"
             mutableState.value = EngineState.Error
             return Result.failure(e)
         }
@@ -160,57 +226,147 @@ class EngineCoordinator(
     private fun publish(selected: SonoraPlaybackEngine) {
         mutableState.value = selected.playbackState.value
         mutableProgress.value = selected.progress.value
-        PlaybackRuntime.diagnostics.value = selected.diagnostics.value
+        publishDiagnostics(selected.diagnostics.value)
     }
+
+    private fun publishDiagnostics(value: AudioSignalPathDiagnostics) {
+        if (PlaybackRuntime.coordinator?.let { it !== this } == true) return
+        PlaybackRuntime.diagnostics.value = if (engineType.value == ActiveEngineType.MEDIA3_FALLBACK) {
+            value.copy(fallbackReason = if (forceFallback) "Media3 selected manually"
+                else "Media3 selected because the source was not identified as FLAC")
+        } else value
+    }
+    private suspend fun transitionLocked(event: TrackTransitionEvent) {
+        if (pendingNext != event.uri || event.generation <= queuedGeneration) return
+        current = event.uri
+        currentMime = if (engineType.value == ActiveEngineType.NATIVE_FLAC) "audio/flac" else null
+        pendingNext = null
+        transitions.emit(event)
+    }
+
     suspend fun setNextTrack(uri: Uri?, trackMime: String? = null): Result<SourceStreamInfo> = mutex.withLock {
         val selected = engine ?: return@withLock Result.failure(IllegalStateException("No open track"))
         // A different engine always requires a full sequential handoff through openLocked.
-        if (uri != null && ((!forceFallback && (flacProbe?.invoke(uri) ?: isFlac(uri, trackMime))) != (engineType.value == ActiveEngineType.NATIVE_FLAC))) {
-            return@withLock Result.failure(IllegalArgumentException("Next track requires engine handoff"))
+        if (uri != null) {
+            val native = try {
+                uri.scheme == "qobuz" || (!forceFallback && (flacProbe?.invoke(uri) ?: isFlac(uri, trackMime)))
+            } catch (e: java.io.IOException) {
+                return@withLock Result.failure(e)
+            }
+            if (native != (engineType.value == ActiveEngineType.NATIVE_FLAC)) {
+                return@withLock Result.failure(IllegalArgumentException("Next track requires engine handoff"))
+            }
         }
+        val beforeQueue = selected.progress.value.seekGeneration
         selected.setNextTrack(uri).onSuccess {
+            queuedGeneration = beforeQueue
             pendingNext = uri
             Log.i("SonoraCoordinator", "next-track-preopened uri=$uri sourceRate=${it.sampleRate} channels=${it.channels}")
         }.onFailure { Log.i("SonoraCoordinator", "next-track-preopen-rejected uri=$uri reason=${it.message}") }
     }
-    fun play() { playbackRequested = true; scope.launch { mutex.withLock {
-        val selected=engine ?: return@withLock
-        if(selected.playbackState.value in listOf(EngineState.Stopped,EngineState.Error)) {
-            current?.let {openLocked(it,forceFallback)}
-        }
-        engine?.play()
-    } } }
-    fun pause() { playbackRequested = false; scope.launch { mutex.withLock { engine?.pause() } } }
+    fun play() {
+        playbackRequested.value = true
+        startRequestedPlayback(restart = true)
+    }
+
+    private fun startRequestedPlayback(restart: Boolean) {
+        val version = generation
+        scope.launch { mutex.withLock {
+            if (version != generation || !canPlay || routeChange?.isActive == true && engineType.value == ActiveEngineType.NATIVE_FLAC) return@withLock
+            if (state.value == EngineState.Stopped || state.value == EngineState.Error) {
+                if (!restart) return@withLock
+                current?.let { openLocked(it, forceFallback) }
+            }
+            if (version == generation && canPlay) engine?.play()
+        } }
+    }
+
+    internal fun setFocusSuppressed(suppressed: Boolean) {
+        if (suppressed == transientLoss.value) return
+        transientLoss.value = suppressed
+        if (suppressed) pauseOutput() else if (playbackRequested.value) startRequestedPlayback(restart = false)
+    }
+
+    private fun pauseOutput() {
+        scope.launch { mutex.withLock {
+            val selected = engine ?: return@withLock
+            // Preserve EOF and error so the next play/seek can reopen the source.
+            if (!canPlay && selected.playbackState.value != EngineState.Stopped &&
+                selected.playbackState.value != EngineState.Error) selected.pause()
+        } }
+    }
+
+    fun pause() {
+        playbackRequested.value = false
+        transientLoss.value = false
+        pauseOutput()
+    }
     fun resume() = play()
-    suspend fun seekToMs(ms: Long): Result<Unit> = mutex.withLock {
-        seekLocked { it.seekToMs(ms) }
-    }
-    suspend fun seekToFrame(frame: Long, rate: Int): Result<Unit> = mutex.withLock {
-        seekLocked { (it as? NativeFlacPlaybackEngine)?.seekToFrame(frame) ?: it.seekToMs(if (rate > 0) frame * 1000 / rate else 0) }
-    }
-    private suspend fun seekLocked(seek: suspend (SonoraPlaybackEngine) -> Result<Unit>): Result<Unit> {
-        val playing = state.value in listOf(EngineState.Playing, EngineState.Draining)
-        if (pendingNext != null) {
-            val uri = current ?: return Result.failure(IllegalStateException("No open track"))
-            val result = openLocked(uri, forceFallback)
-            if (result.isFailure) return Result.failure(result.exceptionOrNull()!!)
+    suspend fun seekToMs(ms: Long) = seek { it.seekToMs(ms) }
+    suspend fun seekToFrame(frame: Long, rate: Int) = seek {
+        val sourceRate = it.diagnostics.value.source?.sampleRate
+        when {
+            it is FrameSeekable && (rate <= 0 || sourceRate == rate) -> it.seekToFrame(frame)
+            rate > 0 -> it.seekToMs(frame * 1000 / rate)
+            else -> Result.failure(IllegalArgumentException("Missing source rate for frame seek"))
         }
-        val selected = engine ?: return Result.failure(IllegalStateException("No open track"))
-        val result = seek(selected)
-        if (playing && selected.playbackState.value == EngineState.Prepared) selected.play()
-        publish(selected)
-        return result.onFailure { mutableError.value = it.message }
     }
-    fun stop() { playbackRequested = false; scope.launch { mutex.withLock { engine?.stop() } } }
-    fun refreshRoute() { scope.launch { mutex.withLock { engine?.refreshRoute() } } }
-    private var routeChange: Job? = null
+    private suspend fun seek(move: suspend (SonoraPlaybackEngine) -> Result<Unit>): Result<Unit> {
+        val reroute = routeChange?.isActive == true
+        val version = invalidateRoute()
+        return mutex.withLock {
+            val uri = current ?: return@withLock Result.failure(IllegalStateException("No open track"))
+            if (pendingNext != null || checkpoint != null || state.value == EngineState.Stopped ||
+                reroute && engineType.value == ActiveEngineType.NATIVE_FLAC) {
+                checkpoint = null
+                val result = openLocked(uri, forceFallback)
+                if (result.isFailure) return@withLock Result.failure(result.exceptionOrNull()!!)
+            }
+            val selected = engine ?: return@withLock Result.failure(IllegalStateException("No open track"))
+            val result = move(selected)
+            if (result.isSuccess && version == generation && canPlay && selected.playbackState.value == EngineState.Prepared) selected.play()
+            publish(selected)
+            result.onFailure { playbackRequested.value = false; selected.pause(); mutableError.value = it.message ?: "Seek failed" }
+        }
+    }
+    fun stop() {
+        playbackRequested.value = false
+        transientLoss.value = false
+        invalidateRoute()
+        cancelPendingOpen()
+        scope.launch { mutex.withLock {
+            checkpoint = null
+            pendingNext = null
+            disposeLocked()
+            mutableError.value = null
+            mutableProgress.value = PlaybackProgress()
+            mutableState.value = EngineState.Stopped
+        } }
+    }
+    internal fun cancelPendingOpen() {
+        preparing?.cancel()
+    }
+    internal fun outputsChanged(connected: Map<Int, Int>) {
+        val previous = outputs
+        outputs = connected
+        if (previous == connected || current == null) return
+        val signal = diagnostics.value
+        val active = signal.clientStream.routedDeviceId ?: signal.platformRoute.profile?.deviceId
+        val added = connected.any { (id, type) -> previous[id] != type }
+        if (!added && active != null && active in connected) {
+            scope.launch { mutex.withLock { engine?.refreshRoute() } }
+        } else routeChanged()
+    }
+
     fun routeChanged() {
-        routeChange?.cancel()
+        if (current == null) return
+        val version = invalidateRoute()
         routeChange=scope.launch {
             delay(150)
             mutex.withLock {
-                routeChange=null
-                if (engineType.value == ActiveEngineType.NATIVE_FLAC) reopenLocked() else engine?.refreshRoute()
+                if (generation != version || current == null) return@withLock
+                if (engineType.value == ActiveEngineType.NATIVE_FLAC || checkpoint != null) reopenLocked(version)
+                else engine?.refreshRoute()
             }
         }
     }
@@ -235,27 +391,51 @@ class EngineCoordinator(
             if (engineType.value == ActiveEngineType.NATIVE_FLAC) reopenLocked()
         }
     } } }
-    private suspend fun reopenLocked() {
-        val uri = current ?: return
-        val previous = engine
-        val head = previous?.progress?.value ?: progress.value
-        val sampleRate = previous?.diagnostics?.value?.source?.sampleRate
-        val playing = playbackRequested
-        val result = openLocked(uri, forceFallback)
-        if (result.isSuccess) {
-            val selected=engine ?: return
-            if (selected.playbackState.value == EngineState.Error || selected.playbackState.value == EngineState.Stopped) return
-            if (selected is NativeFlacPlaybackEngine && sampleRate == result.getOrNull()?.sampleRate) selected.seekToFrame(head.actualPlaybackFrame)
-            else selected.seekToMs(head.positionMs)
-            if (playing) selected.play()
+    private suspend fun reopenLocked(version: Long = invalidateRoute()) {
+        if (current == null) return
+        if (checkpoint == null) {
+            val previous = engine ?: return
+            if (previous.playbackState.value == EngineState.Stopped) return
+            if (previous.playbackState.value == EngineState.Error) playbackRequested.value = false
+            val head = try {
+                previous.pauseForRouteChange()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                disposeLocked()
+                playbackRequested.value = false
+                mutableError.value = e.message ?: "Failed to pause output"
+                mutableState.value = EngineState.Error
+                return
+            }
+            if (previous.playbackState.value == EngineState.Stopped) return
+            if (previous.playbackState.value == EngineState.Error) playbackRequested.value = false
+            // Native refresh can cross a gapless boundary before its event acquires this mutex.
+            pendingNext?.let { next ->
+                if (head.seekGeneration > queuedGeneration) transitionLocked(TrackTransitionEvent(next, true, head.seekGeneration))
+            }
+            checkpoint = Checkpoint(current ?: return, head, previous.diagnostics.value.source?.sampleRate)
         }
+        // Keep the paused head across cancellation, even if the replacement has already opened at zero.
+        val restore = requireNotNull(checkpoint)
+        val result = openLocked(restore.uri, forceFallback, restore = restore)
+        checkpoint = null
+        if (result.isSuccess && generation == version && canPlay &&
+            state.value != EngineState.Error && state.value != EngineState.Stopped) engine?.play()
     }
-    suspend fun release() = mutex.withLock {
-        routeChange?.cancel()
-        playbackRequested = false
-        disposeLocked()
-        current = null
-        pendingNext = null
-        mutableState.value = EngineState.Idle
+    suspend fun release() {
+        invalidateRoute()
+        cancelPendingOpen()
+        playbackRequested.value = false
+        transientLoss.value = false
+        mutex.withLock {
+            disposeLocked()
+            current = null
+            checkpoint = null
+            pendingNext = null
+            mutableError.value = null
+            mutableProgress.value = PlaybackProgress()
+            mutableState.value = EngineState.Idle
+        }
     }
 }

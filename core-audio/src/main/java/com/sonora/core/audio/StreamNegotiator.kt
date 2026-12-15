@@ -1,34 +1,55 @@
 package com.sonora.core.audio
 
+import android.media.AudioFormat.*
 import com.sonora.audio.*
 
 internal data class StreamPlan(val tier:Int,val backend:OutputBackend,val rate:Int,val encoding:Int,val perfect:Boolean=false)
 
 internal object StreamNegotiator {
-    fun plans(source:SourceStreamInfo, profile:HardwareProfile, backend:OutputBackend, api:Int, lock:Boolean=true):List<StreamPlan> = buildList {
-        val bits=source.bitsPerSample ?: 32
-        val mask=if(source.channels==1) 4 else 12
-        val formats=when {bits<=16 -> listOf(2,22); bits<=24 -> listOf(21,22,2);else -> listOf(22,2)}
-        val direct=backend!=OutputBackend.AAudio
-        val oboe=backend!=OutputBackend.DirectPcm
-        fun attempt(rate:Int, fallback:Int=0) {
-            if(direct && api>=34 && lock) for(enc in formats) {
-                if(enc==2 && bits>16) continue
-                if(MixerMode(rate,enc,mask) in profile.bitPerfectModes) add(StreamPlan(if(fallback==0) 1 else fallback,OutputBackend.DirectPcm,rate,enc,true))
+    fun plans(source: SourceStreamInfo, profile: HardwareProfile, backend: OutputBackend, api: Int, lock: Boolean = true): List<StreamPlan> = buildList {
+        val bits = source.bitsPerSample ?: 32
+        require(source.sampleRate > 0 && bits in 4..32 && source.channels in 1..2) { "Invalid FLAC output format" }
+        val mask = if (source.channels == 1) CHANNEL_OUT_MONO else CHANNEL_OUT_STEREO
+        val formats = buildList {
+            if (bits <= 16) add(ENCODING_PCM_16BIT)
+            if (api >= 31) {
+                if (bits <= 24) add(ENCODING_PCM_24BIT_PACKED)
+                add(ENCODING_PCM_32BIT)
             }
-            val integers=formats.filter {api>=31 || it !in 21..22}
-            for(encodings in listOf(integers,listOf(4))) {
-                val tier=if(fallback!=0) fallback else if(4 in encodings) 3 else 2
-                if(direct) for(enc in encodings) add(StreamPlan(tier,OutputBackend.DirectPcm,rate,enc))
-                if(oboe) for(enc in encodings) add(StreamPlan(tier,OutputBackend.AAudio,rate,enc))
+            add(ENCODING_PCM_FLOAT)
+            if (bits > 16) add(ENCODING_PCM_16BIT)
+        }
+        val usb = profile.connected && profile.deviceClass == HardwareDeviceClass.USB_DAC
+        val backends = when {
+            backend != OutputBackend.Auto -> listOf(backend)
+            usb || profile.deviceClass == HardwareDeviceClass.WIRELESS_OR_DIGITAL -> listOf(OutputBackend.DirectPcm, OutputBackend.AAudio)
+            else -> listOf(OutputBackend.AAudio, OutputBackend.DirectPcm)
+        }
+        val mixer = if (api >= 34 && usb && OutputBackend.DirectPcm in backends) profile.bitPerfectModes else emptyList()
+        fun attempt(rate: Int, fallback: Int? = null) {
+            if (lock && mixer.isNotEmpty()) for (encoding in formats) {
+                if (encoding == ENCODING_PCM_FLOAT || (encoding == ENCODING_PCM_16BIT && bits > 16)) continue
+                if (MixerMode(rate, encoding, mask) in mixer) {
+                    add(StreamPlan(fallback ?: 1, OutputBackend.DirectPcm, rate, encoding, true))
+                }
+            }
+            for (encoding in formats) {
+                val tier = fallback ?: if (encoding == ENCODING_PCM_FLOAT) 3 else 2
+                for (output in backends) add(StreamPlan(tier, output, rate, encoding))
             }
         }
+
+        // An advertised device list may omit a valid client stream rate.
         attempt(source.sampleRate)
-        if(direct || oboe) {
-            val family=if(source.sampleRate%44100==0) 44100 else 48000
-            val candidates=profile.supportedSampleRates.filter {it>0 && it<source.sampleRate && it%family==0 && source.sampleRate%it==0 && it!=profile.nativeMixerRateHz}.distinct().sortedDescending()
-            candidates.forEach {attempt(it,4)}
-            if(source.sampleRate!=profile.nativeMixerRateHz) attempt(profile.nativeMixerRateHz,5)
+        val advertised = buildSet {
+            addAll(profile.supportedSampleRates)
+            if (OutputBackend.DirectPcm in backends) {
+                val modes = if (api >= 33) profile.directModes else emptyList()
+                val usbModes = if (api >= 34 && usb) profile.mixerModes + mixer else emptyList()
+                for (mode in modes + usbModes) if (mode.mask == mask && mode.encoding in formats) add(mode.rate)
+            }
         }
+        advertised.filter { it in 1 until source.sampleRate }.sortedDescending().forEach { attempt(it, 4) }
+        profile.nativeMixerRateHz?.takeIf { it in 1 until source.sampleRate && it !in advertised }?.let { attempt(it, 5) }
     }
 }

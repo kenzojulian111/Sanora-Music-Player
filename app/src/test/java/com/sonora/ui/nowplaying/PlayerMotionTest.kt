@@ -5,6 +5,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlayerMotionTest {
+    @Test fun releaseDirectionOverridesDistanceButIgnoresJitter() {
+        assertFalse(shouldOpenPlayer(.01f, -900f, 420f))
+        assertFalse(shouldOpenPlayer(.15f, -100f, 420f))
+        assertTrue(shouldOpenPlayer(.15f, -900f, 420f))
+        assertTrue(shouldOpenPlayer(.42f, 0f, 420f))
+        assertFalse(shouldOpenPlayer(.42f, 900f, 420f))
+    }
+
     @Test fun shortDragsSettleAndDownwardFlingsDismiss() {
         assertFalse(shouldDismissPlayer(.08f, .1f))
         assertTrue(shouldDismissPlayer(.24f, 0f))

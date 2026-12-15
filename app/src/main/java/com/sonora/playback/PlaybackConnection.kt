@@ -17,6 +17,9 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
 
 internal fun nextRepeat(mode:Int)=when(mode) {
     Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
@@ -29,6 +32,7 @@ class PlaybackConnection(context: Context) {
     val state = mutableState.asStateFlow()
     private var controller: MediaController? = null
     private var closed = false
+    private var keys = emptyList<String>()
     private var queue = emptyList<Track>()
     private val future = MediaController.Builder(context,
         SessionToken(context, ComponentName(context, PlaybackService::class.java))).buildAsync()
@@ -45,7 +49,15 @@ class PlaybackConnection(context: Context) {
         }
     }
     suspend fun observeProgress(lifecycle: Lifecycle) = lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-        while (true) { publish(); delay(if (controller?.isPlaying == true) 100L else 500L) }
+        // Media3 publishes pause, seek and track changes through onEvents even while idle.
+        publish()
+        state.map { it.playing }.distinctUntilChanged().collectLatest { playing ->
+            if (playing) while (true) {
+                delay(100)
+                val player = controller ?: break
+                if (player.isPlaying) mutableState.value = mutableState.value.copy(positionMs = player.currentPosition.coerceAtLeast(0))
+            }
+        }
     }
     init {
         future.addListener({
@@ -61,6 +73,7 @@ class PlaybackConnection(context: Context) {
         }, ContextCompat.getMainExecutor(context))
     }
     private fun refreshQueue(p: Player) {
+        keys = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).entryKey(it) }
         queue = (0 until p.mediaItemCount).map { index ->
             val item = p.getMediaItemAt(index)
             Track(item.mediaId, "", item.mediaMetadata.title?.toString() ?: "Untitled",
@@ -71,11 +84,11 @@ class PlaybackConnection(context: Context) {
         val p = controller ?: return
         mutableState.value = mutableState.value.copy(connected = true, playing = p.isPlaying,
             buffering = p.playbackState == Player.STATE_BUFFERING,
-            currentId = p.currentMediaItem?.mediaId,
+            currentId = p.currentMediaItem?.mediaId, queueIndex = p.currentMediaItemIndex,
             title = p.mediaMetadata.title?.toString() ?: "No track selected",
             artist = p.mediaMetadata.artist?.toString() ?: "",
             repeatMode = p.repeatMode, shuffle = p.shuffleModeEnabled, album = p.mediaMetadata.albumTitle?.toString() ?: "", artworkUri = p.mediaMetadata.artworkUri?.toString(),
-            positionMs = p.currentPosition.coerceAtLeast(0), durationMs = p.duration.coerceAtLeast(0), queue = queue)
+            positionMs = p.currentPosition.coerceAtLeast(0), durationMs = p.duration.coerceAtLeast(0), queue = queue, entryKeys = keys)
     }
     fun play(tracks: List<Track>, id: String) {
         val index = QueueRules.selectedIndex(tracks.map { it.id }, id) ?: return
@@ -87,6 +100,7 @@ class PlaybackConnection(context: Context) {
     private fun mediaItem(track: Track): MediaItem = MediaItem.Builder().setMediaId(track.id).setUri(track.uri).setMimeType(track.mimeType)
         .setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist).setAlbumTitle(track.album)
             .setArtworkUri(track.artworkUri?.let(Uri::parse)).setExtras(Bundle().apply {
+                putString("queueEntry", java.util.UUID.randomUUID().toString())
                 putLong("startFrame",track.startFrame);putLong("endFrame",track.endFrame ?: -1);putInt("sourceRate",track.sampleRate)
                 putLong("startMs",if(track.sampleRate>0) track.startFrame*1000/track.sampleRate else 0)
                 putLong("endMs",if(track.sampleRate>0 && track.endFrame!=null) track.endFrame*1000/track.sampleRate else -1)
@@ -101,8 +115,17 @@ class PlaybackConnection(context: Context) {
     fun next() { controller?.let { if (it.hasNextMediaItem()) it.seekToNextMediaItem() } }
     fun previous() { controller?.seekToPrevious() }
     fun selectQueue(index: Int) { controller?.let { if (index in 0 until it.mediaItemCount) { it.seekToDefaultPosition(index); it.prepare(); it.play() } } }
-    fun moveQueueItem(fromIndex: Int,toIndex: Int) {controller?.let {if(fromIndex in 0 until it.mediaItemCount && toIndex in 0 until it.mediaItemCount) it.moveMediaItem(fromIndex,toIndex)}}
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        val player = controller ?: return
+        val upcoming = (player.currentMediaItemIndex + 1) until player.mediaItemCount
+        if (fromIndex in upcoming && toIndex in upcoming && fromIndex != toIndex &&
+            keys.size == player.mediaItemCount && keys.indices.all { player.getMediaItemAt(it).entryKey(it) == keys[it] }) {
+            player.moveMediaItem(fromIndex, toIndex)
+        }
+    }
     fun repeat() {controller?.let {it.repeatMode=nextRepeat(it.repeatMode)}}
     fun shuffle() {controller?.let {it.shuffleModeEnabled=!it.shuffleModeEnabled}}
     fun close() { closed = true; controller?.removeListener(listener); MediaController.releaseFuture(future); controller = null }
 }
+
+internal fun MediaItem.entryKey(index: Int) = mediaMetadata.extras?.getString("queueEntry") ?: "$index:$mediaId"

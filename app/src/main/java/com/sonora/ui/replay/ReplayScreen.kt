@@ -6,7 +6,12 @@ import androidx.core.graphics.createBitmap
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.graphics.LinearGradient
+import android.graphics.Shader
+import androidx.compose.ui.graphics.toArgb
+import com.sonora.ui.nowplaying.PlayerArtwork
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -51,6 +56,14 @@ import java.io.File
 @Composable fun ReplayScreen(summary: ReplaySummary,range: ReplayRange,years: List<Int>,onRange: (ReplayRange)->Unit,
  onBack: ()->Unit,onPlay: (List<Track>)->Unit,onProfile: ()->Unit,profileName: String = "Local Listener",profileAvatar: String? = null) {
  val context=LocalContext.current;val scope=rememberCoroutineScope()
+
+ val lead = summary.songs.firstOrNull()?.track ?: summary.albums.firstOrNull()?.track
+ val cover = rememberCoverBitmap(lead,128)
+ val tint by produceState(Color(0xFF302719),cover) {
+  value=withContext(Dispatchers.Default) {
+   cover?.let { PlayerArtwork.from(it).takeIf { art -> art.wash != null }?.palette?.container } ?: Color(0xFF302719)
+  }
+ }
  var shareError by remember {mutableStateOf<String?>(null)}
  var preview by remember {mutableStateOf<Bitmap?>(null)}
  var rendering by remember {mutableStateOf(false)}
@@ -61,14 +74,14 @@ import java.io.File
    runCatching { withContext(Dispatchers.IO) { writeReplay(context,uri,image) } }.onSuccess { saved=true }.onFailure { shareError=it.message }
   }
  }
- LazyColumn(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF272217),Color.Black))),
-  contentPadding=PaddingValues(start=24.dp,end=24.dp,top=20.dp,bottom=148.dp),verticalArrangement=Arrangement.spacedBy(24.dp)) {
+ LazyColumn(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(tint,Color.Black,Color.Black))),
+  contentPadding=PaddingValues(start=24.dp,end=24.dp,top=20.dp,bottom=LocalDockClearance.current),verticalArrangement=Arrangement.spacedBy(24.dp)) {
   item {Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
    GlassSurface {SymbolButton(Symbol.Back,"Back from Replay",onBack)}
    GlassSurface {IconButton(onProfile) {ProfileAvatar(profileAvatar,Modifier.size(30.dp))}}
   }}
   item {Column(verticalArrangement=Arrangement.spacedBy(5.dp)) {Text("Wrapped",style=MaterialTheme.typography.headlineLarge,fontWeight=FontWeight.Bold);Text(range.subtitle,style=MaterialTheme.typography.titleMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)}}
-  item {LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {(years.map {ReplayRange(it)}+ReplayRange.Lifetime).forEach {r -> item {FilterChip(range==r,{onRange(r)},label={Text(r.label)},colors=FilterChipDefaults.filterChipColors(selectedContainerColor=Color.White,selectedLabelColor=Color.Black))}}}}
+  item {LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {(years.map {ReplayRange(it)}+ReplayRange.Lifetime).forEach {r -> item {FilterChip(range==r,{onRange(r)},label={Text(r.label)},colors=FilterChipDefaults.filterChipColors(selectedContainerColor=MaterialTheme.colorScheme.primary,selectedLabelColor=Color.Black))}}}}
   item {
    Text("Your listening experience",style=MaterialTheme.typography.titleLarge)
    Spacer(Modifier.height(14.dp))
@@ -98,7 +111,7 @@ import java.io.File
     summary.peakDay?.let {Text("Your biggest day was $it with ${durationLabel(summary.peakDayMs)} of listening",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)}
     OutlinedButton({scope.launch {
      rendering=true; saved=false; shareError=null
-     try { preview=renderReplay(context,summary,range,profileName,profileAvatar) }
+     try { preview=renderReplay(context,summary,range,profileName,profileAvatar,tint.toArgb()) }
      catch(error: java.io.IOException) { shareError=error.message }
      finally { rendering=false }
     }},Modifier.fillMaxWidth(),enabled=!rendering,shape=RoundedCornerShape(18.dp)) {Text("Share my Replay",Modifier.padding(6.dp))}
@@ -107,8 +120,8 @@ import java.io.File
   }
  }
  preview?.let { image ->
-  ModalBottomSheet(onDismissRequest={preview=null},shape=RoundedCornerShape(topStart=28.dp,topEnd=28.dp),containerColor=Color(0xFF16161A)) {
-   Column(Modifier.fillMaxWidth().padding(horizontal=24.dp).padding(bottom=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+  ModalBottomSheet(onDismissRequest={preview=null},sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),shape=RoundedCornerShape(topStart=28.dp,topEnd=28.dp),containerColor=Color(0xFF16161A)) {
+   Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(bottom=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
     Text("Share my Replay",style=MaterialTheme.typography.headlineMedium)
     Text("A full picture with songs, artists, albums, genres, and habits.",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
     Image(image.asImageBitmap(),"Replay summary",Modifier.align(Alignment.CenterHorizontally).heightIn(max=440.dp).fillMaxWidth())
@@ -117,8 +130,8 @@ import java.io.File
       if(Build.VERSION.SDK_INT<29) savePicker.launch("sonora-replay.png") else scope.launch {
        runCatching { withContext(Dispatchers.IO) { saveReplay(context,image) } }.onSuccess { saved=true }.onFailure { shareError=it.message }
       }
-     },Modifier.weight(1f).height(52.dp),enabled=!saved) { Text(if(saved) "Saved" else "Save") }
-     Button({scope.launch {runCatching {shareReplay(context,image)}.onFailure {shareError=it.message}}},Modifier.weight(1f).height(52.dp),colors=ButtonDefaults.buttonColors(containerColor=Color.White,contentColor=Color.Black)) { Text("Share") }
+     },Modifier.weight(1f).height(52.dp),enabled=!saved) { Glyph(Symbol.Download, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(if(saved) "Saved" else "Save") }
+     Button({scope.launch {runCatching {shareReplay(context,image)}.onFailure {shareError=it.message}}},Modifier.weight(1f).height(52.dp),colors=ButtonDefaults.buttonColors(containerColor=Color.White,contentColor=Color.Black)) { Glyph(Symbol.Share, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Share") }
     }
     shareError?.let {Text(it,color=MaterialTheme.colorScheme.error)}
    }
@@ -131,17 +144,22 @@ import java.io.File
   if(genre) {
    val colors=listOf(Color(0xFF78602C),Color(0xFF41464A),Color(0xFF645C43),Color(0xFF3C4A4D),Color(0xFF554C39))
    Box(Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)).background(colors[(number-1)%colors.size]),contentAlignment=Alignment.Center) {Text(rank.name.take(1).uppercase(),style=MaterialTheme.typography.titleLarge)}
-  } else CoverArt(rank.track,Modifier.size(48.dp).then(if(artist) Modifier.clip(CircleShape) else Modifier))
+  } else CoverArt(rank.track,Modifier.size(48.dp).then(if(artist) Modifier.clip(CircleShape) else Modifier),pixels=128)
   Column(Modifier.weight(1f)) {Text(rank.name,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium);Text(rank.subtitle,maxLines=1,overflow=TextOverflow.Ellipsis,color=MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.bodySmall)}
   Column(horizontalAlignment=Alignment.End) {Text(durationLabel(rank.listenedMs),style=MaterialTheme.typography.labelSmall);Text("${rank.plays} plays",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)}
  }
 }
-private suspend fun renderReplay(context: Context,s: ReplaySummary,range: ReplayRange,profileName: String,profileAvatar: String?) = withContext(Dispatchers.IO) {
+private suspend fun renderReplay(context: Context,s: ReplaySummary,range: ReplayRange,profileName: String,profileAvatar: String?, tint: Int) = withContext(Dispatchers.IO) {
   val image=createBitmap(1080,2150);val c=Canvas(image)
   val avatar=profileAvatar?.let {ArtworkLoader.load(context.contentResolver,context,Track("avatar",it,"","","",0,null,it),"avatar:$it")}
-  c.drawColor(android.graphics.Color.rgb(18,18,20))
+  c.drawPaint(Paint().apply { shader=LinearGradient(0f,0f,1080f,1900f,tint,android.graphics.Color.rgb(12,12,14),Shader.TileMode.CLAMP) })
   val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply {color=android.graphics.Color.WHITE;typeface=Typeface.create(androidx.core.content.res.ResourcesCompat.getFont(context,com.sonora.R.font.sonora_roboto),Typeface.BOLD)}
-  fun text(value: String,y: Float,size: Float,x: Float = 80f) {paint.textSize=size;c.drawText(value.take(38),x,y,paint)}
+  fun text(value: String,y: Float,size: Float,x: Float = 80f, width: Float = 1000f - x) {
+   paint.textSize=size
+   val count=paint.breakText(value,true,width,null)
+   val shown=if(count==value.length) value else value.take(paint.breakText(value,true,width-paint.measureText("…"),null))+"…"
+   c.drawText(shown,x,y,paint)
+  }
   text("SONORA",130f,36f);text("Wrapped",270f,100f);text(range.subtitle,345f,38f)
   val circle=Path().apply {addCircle(120f,425f,40f,Path.Direction.CW)}
   c.withSave {
@@ -153,7 +171,7 @@ private suspend fun renderReplay(context: Context,s: ReplaySummary,range: Replay
   paint.color=android.graphics.Color.WHITE;text("${s.plays} local plays",630f,42f)
   suspend fun art(rank: ReplayRank, x: Float, y: Float, size: Float, round: Boolean) {
    val t=rank.track ?: return
-   val bmp=ArtworkLoader.load(context.contentResolver,context,t,"replay:${t.uri}:${t.modified}") ?: return
+   val bmp=ArtworkLoader.load(context.contentResolver,context,t,"replay:${t.uri}:${t.modified}",if (size <= 56f) 128 else 320) ?: return
    val rect=RectF(x,y,x+size,y+size)
    c.withSave {
    if(round) c.clipPath(Path().apply { addCircle(x+size/2,y+size/2,size/2,Path.Direction.CW) })
@@ -165,10 +183,10 @@ private suspend fun renderReplay(context: Context,s: ReplaySummary,range: Replay
   text("Top artists",1170f,42f)
   s.artists.take(5).forEachIndexed {i,r -> val y=1190f+i*57;art(r,80f,y,48f,true);text("${i+1}. ${r.name}",y+35,30f,145f) }
   text("Top albums",1535f,42f)
-  s.albums.take(3).forEachIndexed {i,r -> val x=80f+i*320;art(r,x,1560f,240f,false);text(r.name.take(16),1840f,26f,x) }
+  s.albums.take(3).forEachIndexed {i,r -> val x=80f+i*320;art(r,x,1560f,240f,false);text(r.name,1840f,26f,x,275f) }
   text("Top genres",1910f,42f)
   val genres=s.genres.take(5).map { it.name.take(16) }
-  genres.chunked(3).forEachIndexed { row,names -> names.forEachIndexed { i,name -> text(name,1960f+row*44,27f,80f+i*315) } }
+  genres.chunked(3).forEachIndexed { row,names -> names.forEachIndexed { i,name -> text(name,1960f+row*44,27f,80f+i*315,286f) } }
   s.peakHour?.let { text("Peak listening hour  %02d:00".format(it),2080f,30f) }
   image
 }

@@ -1,90 +1,75 @@
-# SONORA
+<p align="center">
+  <img src="branding/sonora.svg" alt="SONORA logo" width="112">
+</p>
+<h1 align="center">SONORA</h1>
+<p align="center">A local FLAC player for Android with synced lyrics, offline Romaji, and a live view of your audio path.</p>
+<p align="center">
+  <strong><a href="https://github.com/kenzojulian111/Sanora-Music-Player/releases/download/v1.0/SONORA-v1.0.apk">Download SONORA 1.0 for Android · APK</a></strong><br>
+  Android 8.0+ · ARM64 · 29.2 MiB · GPL v3
+</p>
+<p align="center">
+  <a href="https://github.com/kenzojulian111/Sanora-Music-Player/releases/tag/v1.0">Release notes and SHA-256</a> ·
+  <a href="docs/qa-and-performance-report.md">Redmi test results</a> ·
+  <a href="docs/engine-comparison.md">Compare audio engines</a>
+</p>
 
-**A local-first FLAC music player for Android.** SONORA combines a searchable music library, playback history, synchronized lyrics, and a native audio engine with transparent source and output diagnostics.
+| Home | Now Playing | Lyrics focus | Signal Path |
+|:---:|:---:|:---:|:---:|
+| ![Local album and track picks](docs/screenshots/sonora-v1-home-redmi.png) | ![Playing a 24-bit FLAC track](docs/screenshots/sonora-v1-player-redmi.png) | ![Japanese lyrics with Romaji](docs/screenshots/sonora-v1-lyrics-redmi.png) | ![96 kHz source and 48 kHz app stream](docs/screenshots/sonora-v1-signal-redmi.png) |
 
-> The audio engine is under active development. Device validation currently covers bounded playback, seek, pause/resume, and sample-rate switching on a Redmi Note 13 Pro 5G. See [validation notes](docs/).
+Captured on a Redmi Note 13 Pro 5G. Open a screenshot for a closer look, or explore the [album grid](docs/screenshots/sonora-phase8-albums-redmi.png) and [search results](docs/screenshots/sonora-phase8-search-redmi.png).
+
+## Start listening
+
+1. Download **SONORA-v1.0.apk** and open it on your Android device. Follow the installation prompts.
+2. Go to **Library → Local folders (SAF)**, select your music folder, and allow access. SONORA saves the index on your device for future launches.
+3. Play a track and tap the mini-player. Tap the badge below the seek bar to compare the source file, the app stream, and the output Android reports.
+
+**Switching from a debug build?** Export your playlists and listening history in Settings first. Android blocks updates signed with a different key, and uninstalling clears local app data. After installing the release, grant folder access again and restore your JSON backup.
 
 ## Features
 
-- Scan music folders and keep the library in a Room database.
-- Read FLAC metadata and sidecar `.lrc` lyrics and `.cue` sheets.
-- Browse and play tracks with queue and playback history support.
-- Use a native libFLAC decoder with Oboe/AAudio output, with a Direct PCM/AudioTrack backend available for diagnostics.
-- Inspect source, client stream, and platform output information separately.
-- Exercise the native engine in a standalone prototype app.
+- **Local library** · Search by song, album, artist, or genre. Browse CUE albums, mark favorites, reorder the queue, and see your yearly or all-time listening stats in Replay.
+- **Audio** · Play FLAC with libFLAC through Direct PCM (AudioTrack) or AAudio (Oboe). Auto mode uses the formats Android reports for your output. Gapless transitions require matching formats. Media3 handles other supported files.
+- **Lyrics** · Read embedded lyrics or sidecar `.lrc` files, display Romaji offline, and cache lyrics by provider. During playback, controls slide away after five seconds of inactivity in Lyrics. Tap once to bring them back without seeking.
+- **Privacy** · Local playback needs no account. Optional online lyrics searches send details such as the title and artist to the provider you choose. Your music files stay on your device.
 
-Feature availability depends on the selected app/backend path. The standalone `:prototype` app is a diagnostics harness and is not the main player UI.
+The **Hi-Res** badge identifies FLAC files with a bit depth of at least 24 bits and a sample rate of at least 96 kHz. **MIX** means only some tracks on the album qualify. Check Signal Path to see whether the output retains the source rate. On our Redmi, SONORA converted 96 kHz to 48 kHz for both the speaker and wired headphones.
 
-## Project modules
+## Redmi test results
 
-| Module | Purpose |
-| --- | --- |
-| `:app` | SONORA Android player, library scanning, Room storage, and playback service |
-| `:core-audio` | Shared Kotlin/JNI audio layer and native FLAC engine |
-| `:prototype` | Standalone native engine test and diagnostics app |
+| Check | Result |
+|---|---|
+| Redmi 2312DRA50G · Android 16 · HyperOS 3 | 219 tracks, 159 albums, 101 artists |
+| JVM and Android instrumentation tests | 86 passed, 0 failed, 0 skipped |
+| Two native C++ suites | Both passed, including 100 rapid seeks and 50 file switches |
+| Cold launch · debug build | 1,822 and 1,827 ms |
+| 95th percentile frame time · debug build | 13 ms in Albums, 26 ms switching tabs, 48 ms in Lyrics |
+| Native audio counters at inspection | 0 underruns, 0 starvations, 0 decode errors |
 
-## Requirements
+**Version 1.0 limitations** · The APK supports ARM64 only. Lyric animations still drop some frames. SONORA has no standalone USB driver, DSD/DoP output, or USB hardware volume control. Bit-perfect playback depends on the device, route, and Android audio policy.
 
-- Android Studio with Android SDK 36
-- JDK 17
-- Android NDK `27.2.12479018`
-- CMake `3.22.1`
-- Android device or emulator running Android 8.0 (API 26) or later
+The [QA report](docs/qa-and-performance-report.md) compares CPU and memory use for libFLAC and Media3 playing the same FLAC file. The [comparison with UAPP, Neutron, and Poweramp](docs/engine-comparison.md) covers USB drivers, DSP, and output limitations using the developers’ documentation. We have yet to benchmark those three apps on the same device.
 
-The native engine is currently configured for `arm64-v8a`.
+## Build from source
 
-## Build
+Use JDK 17, Android SDK 36, Build Tools 35.0.0, NDK 27.2.12479018, and CMake 3.22.1. Set the SDK path in `ANDROID_HOME` or `local.properties`. On Windows, use `gradlew.bat` in place of `./gradlew`.
 
-On Windows:
-
-```powershell
-.\gradlew.bat :app:assembleDebug :prototype:assembleDebug
-```
-
-On macOS or Linux:
-
-```bash
-./gradlew :app:assembleDebug :prototype:assembleDebug
-```
-
-Install the main app with:
-
-```bash
+~~~sh
+./gradlew :app:assembleDebug :core-audio:testDebugUnitTest :app:testDebugUnitTest :app:lintDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
-```
+~~~
 
-Install the diagnostics app separately with:
+To build a release APK, run `./gradlew :app:assembleRelease` and sign the APK with your own key. The official signing key stays outside this repository.
 
-```bash
-adb install -r prototype/build/outputs/apk/debug/prototype-debug.apk
-```
+| Module | Role |
+|---|---|
+| [:app](app) | Jetpack Compose, Room, SAF, and [MediaSession](docs/app-session-integration.md) |
+| [:core-audio](core-audio) | [Decoding and audio output](docs/core-audio-architecture.md), JNI, and [format negotiation](docs/universal-audio-architecture.md) |
+| [:prototype](prototype) | Separate diagnostics app for native audio tests |
 
-The two apps are separate playback clients. Stop one before testing the other to avoid competing audio sessions.
+[Library, lyrics, and gapless playback](docs/library-and-gapless-engine.md) · [UI blueprint](docs/sonora-blueprint.md) · [UI roadmap and tests](docs/frontend-roadmap.md) · [SVG logo](branding/sonora.svg)
 
-## Audio behavior and diagnostics
+## License and contributions
 
-SONORA reports the properties it can observe at each layer: encoded source, requested and actual client stream, and platform mixer/output route. Android or device firmware may resample or process audio after the client stream. A matching source and client sample rate does not establish the physical DAC rate or bit-perfect output.
-
-The native engine includes lock-free PCM buffering and a decoder worker. Playback controls and lifecycle operations run outside the real-time audio callback. See [core engine notes](docs/core-engine-completion.md) and the [Redmi routing report](docs/redmi-audio-validation.md) for measured behavior and limits.
-
-## Tests and validation
-
-Run the project checks with:
-
-```bash
-./gradlew :core-audio:assembleDebug :app:assembleDebug :app:testDebugUnitTest :app:lintDebug :prototype:assembleDebug
-```
-
-Native test targets and device validation procedures are documented in [`docs/`](docs/). Hardware-specific results should be read with their device, route, and test-scope limits; they are not universal guarantees.
-
-## Dependencies and licenses
-
-SONORA uses AndroidX, Jetpack Compose, Media3, Room, Kotlin Coroutines, Oboe, and libFLAC. Native dependency source and license files are maintained in the project. Review the applicable upstream licenses before redistributing builds.
-
-## Contributing
-
-Issues and pull requests are welcome. Include the Android version, device model, selected audio backend, source format, and relevant diagnostics when reporting playback problems. Do not attach private music files, personal library dumps, or unredacted device logs.
-
-## License
-
-No top-level project license is currently declared. Unless a license is added, the SONORA project code is not granted an open-source redistribution license. Third-party components retain their own licenses.
+SONORA uses the [GNU GPL v3](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for component licenses. When reporting a playback issue, include your device model, Android version, source format, and active backend. Leave out personal library data and raw device logs.

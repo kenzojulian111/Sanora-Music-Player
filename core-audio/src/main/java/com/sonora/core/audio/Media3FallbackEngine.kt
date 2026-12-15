@@ -8,6 +8,8 @@ import android.net.Uri
 import android.os.Looper
 import androidx.media3.common.*
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
@@ -15,7 +17,16 @@ import kotlinx.coroutines.flow.*
 class Media3FallbackEngine(context: Context) : SonoraPlaybackEngine {
     private val audio = context.applicationContext.getSystemService(AudioManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val player = ExoPlayer.Builder(context.applicationContext).setLooper(Looper.getMainLooper()).build().apply {
+    private val processor = SonoraDspAudioProcessor()
+    private val renderers = object : DefaultRenderersFactory(context.applicationContext) {
+        override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean) =
+            DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .setAudioProcessors(arrayOf(processor))
+                .build()
+    }
+    private val player = ExoPlayer.Builder(context.applicationContext, renderers).setLooper(Looper.getMainLooper()).build().apply {
         setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), false)
         setHandleAudioBecomingNoisy(false)
     }
@@ -41,6 +52,9 @@ class Media3FallbackEngine(context: Context) : SonoraPlaybackEngine {
                     nextUri = null
                     if (player.currentMediaItemIndex > 0) player.removeMediaItems(0, player.currentMediaItemIndex)
                 }
+            }
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                if (!closed) update()
             }
             override fun onEvents(player: Player, events: Player.Events) { if (!closed) update() }
         })
@@ -70,8 +84,9 @@ class Media3FallbackEngine(context: Context) : SonoraPlaybackEngine {
             source = SourceStreamInfo(rate, null, format?.channelCount?.takeIf { it > 0 } ?: 0, duration * rate / 1000, format?.sampleMimeType),
             clientStream = ClientStreamInfo("Media3 fallback", sessionId = player.audioSessionId.takeIf { it > 0 }),
             platformRoute = audio.routeInfo(),
+            progress = position.value, sourceScheme = player.currentMediaItem?.localConfiguration?.uri?.scheme,
             fallbackReason = "Media3 selected for non-FLAC or explicit fallback",
-            detail = player.playerError?.message ?: "Media3 source/decoder metadata; client PCM and HAL configuration unavailable. Frame position estimated from Media3 position; no native ring counter.",
+            detail = player.playerError?.message ?: "Media3 ${processor.diagnostics()}. Estimated position. HAL unknown.",
         )
     }
 

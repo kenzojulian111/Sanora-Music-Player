@@ -23,11 +23,17 @@ internal object JapaneseRomajiConverter {
             }
         }
     }
-    fun convert(line:String):String {
+    fun tokens(line:String):List<String> = if(line.any { it in '一'..'鿿' }) tokenizer.tokenize(line).map { it.surface }.filter { word -> word.any { it in '一'..'鿿' } } else emptyList()
+    fun convert(line:String, overrides:Map<String,String> = emptyMap(), furigana:Boolean=false):String {
         if(line.none {it in 'ぁ'..'ヿ' || it in '一'..'鿿'}) return line
         return tokenizer.tokenize(line).map { token ->
-            val reading=token.pronunciation?.takeUnless {it=="*"} ?: token.surface.map {if(it in 'ぁ'..'ゖ') it+96 else it}.joinToString("")
+            val custom=overrides[token.surface]?.map { if(it in 'ぁ'..'ゖ') it+96 else it }?.joinToString("")
+            if(furigana) {
+                val kana=custom ?: token.reading?.takeUnless { it=="*" }
+                return@map if(token.surface.none { it in '一'..'鿿' }) token.surface else token.surface+"「"+(kana?.map { if(it in 'ァ'..'ヶ') it-96 else it }?.joinToString("") ?: "?")+"」"
+            }
+            val reading=custom ?: token.pronunciation?.takeUnless {it=="*"} ?: token.surface.map {if(it in 'ぁ'..'ゖ') it+96 else it}.joinToString("")
             romanize(reading)
-        }.filter(String::isNotBlank).joinToString(" ")
+        }.filter { furigana || it.isNotBlank() }.joinToString(if(furigana) "" else " ")
     }
 }

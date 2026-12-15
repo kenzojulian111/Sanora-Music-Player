@@ -2,6 +2,25 @@ package com.sonora.ui.nowplaying
 
 import com.sonora.core.audio.AudioSignalPathDiagnostics
 import com.sonora.core.audio.RouteDevice
+import com.sonora.core.audio.OutputAttempt
+import com.sonora.core.audio.OutputBackend
+
+internal fun OutputAttempt.description() = buildString {
+    append(if (backend == OutputBackend.AAudio) "AAudio" else "AudioTrack")
+    append(" · $rate Hz · ${pcmLabel(encoding)}")
+    sharing?.let { append(" · $it") }
+    mixer?.let {
+        append("\nMixer preference · ")
+        append(when {
+            it.accepted == false -> "declined"
+            it.accepted == null -> "unavailable"
+            it.readBackMatches == true -> "accepted, readback matches"
+            it.readBackMatches == false -> "accepted, readback differs"
+            else -> "accepted, readback unavailable"
+        })
+    }
+    append("\n" + (detail ?: failure?.name?.lowercase()?.replace('_', ' ') ?: "Opening"))
+}
 
 /** Available devices and the primary-rate hint do not establish the active hardware path. */
 fun AudioSignalPathDiagnostics.activeDevice(): RouteDevice? =
@@ -9,16 +28,30 @@ fun AudioSignalPathDiagnostics.activeDevice(): RouteDevice? =
 
 fun AudioSignalPathDiagnostics.outputName(): String {
     return activeDevice()?.let(com.sonora.audio.HardwareAudioProfiler::name)
-        ?: platformRoute.candidateName?.let {"$it (preferred)"} ?: "Output not reported"
+        ?: platformRoute.candidateName?.let {"$it (candidate)"} ?: "Output not reported"
 }
 
-fun AudioSignalPathDiagnostics.fidelityLabel()=when {
-    platformRoute.tier==5 -> "Platform Mixer"
-    platformRoute.tier==4 -> "64-Bit Resampled Hi-Res"
-    platformRoute.bitPerfect -> "Bit-Perfect Direct HAL"
-    platformRoute.reportedHardwareRate?.let {it!=clientStream.actualRate}==true -> "Platform Mixer"
-    (clientStream.actualRate ?: 0)>48000 -> "Hi-Res Native Stream"
-    else -> "Platform policy"
+internal fun AudioSignalPathDiagnostics.conversion(): String? {
+    val input = source?.sampleRate?.takeIf { it > 0 }
+    val stream = clientStream.actualRate?.takeIf { it > 0 } ?: return null
+    val output = platformRoute.reportedHardwareRate?.takeIf { it > 0 }
+    return buildList {
+        if (input != null && input != stream) {
+            val stage = if (platformRoute.tier in 4..5 && stream < input) "SONORA downsampling" else "Source → client"
+            add("$stage · $input → $stream Hz")
+        }
+        if (output != null && output != stream) add("Client → reported hardware · $stream → $output Hz\nConversion stage unknown")
+    }.joinToString("\n").ifBlank { null }
+}
+
+fun AudioSignalPathDiagnostics.fidelityLabel() = when {
+    clientStream.streamState == "Closed" -> "Stream closed"
+    clientStream.actualRate == null -> if (clientStream.backend.contains("Media3", true)) "Media3" else "Stream not reported"
+    platformRoute.tier in 4..5 -> "SONORA downsampling"
+    conversion() != null -> "Rate mismatch"
+    platformRoute.bitPerfect && platformRoute.gain == 1.0 -> "Bit-perfect preference confirmed"
+    clientStream.actualRate == source?.sampleRate -> "Source-rate stream"
+    else -> "Hardware path unknown"
 }
 
 fun AudioSignalPathDiagnostics.engineName(): String = when {
@@ -32,7 +65,7 @@ fun AudioSignalPathDiagnostics.statusLabel(): String {
     val sourceRate = source?.sampleRate?.takeIf { it > 0 } ?: return "Signal Path"
     val hardware = platformRoute.reportedHardwareRate?.takeIf { it > 0 }
     return when {
-        hardware != null && hardware != sourceRate -> "Mixer ${rateKHz(hardware)}k"
+        hardware != null && hardware != sourceRate -> "Reported ${rateKHz(hardware)}k"
         clientStream.backend == "AudioTrack" -> "Direct PCM"
         source?.mimeType?.contains("flac", true) == true -> "FLAC · Signal Path"
         else -> "Signal Path"
@@ -45,9 +78,9 @@ fun AudioSignalPathDiagnostics.rateExplanation(): String {
     val hardware = platformRoute.reportedHardwareRate?.takeIf { it > 0 }
     return when {
         hardware != null && client != null && hardware != client ->
-            "Android's output path converts the $client Hz client stream to the reported $hardware Hz hardware rate."
+            "Client $client Hz · reported hardware $hardware Hz. Conversion stage unknown."
         hardware != null && sourceRate != null && hardware != sourceRate ->
-            "The $sourceRate Hz source reaches a reported $hardware Hz hardware stream; sample-rate conversion occurs in the output path."
+            "Source $sourceRate Hz · reported hardware $hardware Hz. Conversion stage unknown."
         hardware != null && client != null ->
             "Client and reported hardware rates match at $hardware Hz. This does not establish bit-perfect physical output."
         else -> "Hardware rate is not reported. Android AudioFlinger may resample; the primary rate hint does not verify the active mixer or hardware rate."

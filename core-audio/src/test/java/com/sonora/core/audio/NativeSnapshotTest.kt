@@ -11,18 +11,22 @@ class NativeSnapshotTest {
         positionMs: Long = 1_234,
         generation: Long = 0,
         direct: Boolean = false,
+        rate: Long = 96_000,
+        encoding: Long = 22,
     ) = NativeSnapshot(
         longArrayOf(
             state.ordinal.toLong(), 96_000, 24, 2, 2_880_000, frame, submitted,
             positionMs, 30_000, generation, if (direct) 0 else 96_000, if (direct) 0 else 2,
-            12, 7, 0, 0, 0, 48_000, 2, 1, 0, if (direct) 1 else 0, 0,
+            12, 7, 0, 0, 0, 48_000, 2, 1, 0, if (direct) 1 else 0, 0, rate, encoding,
+            128, 2048, 320, 1, 1, 0, 1000000, 860, 93,
         ),
-        arrayOf("source PCM", "none", "I32", "Exclusive", "None", "I32"),
+        arrayOf("source PCM", "Started", "I32", "Exclusive", "None", "I32"),
     )
 
     @Test fun sourceRateSurvivesBothBackendsAndAnIndependentHardwareRate() {
         for (direct in listOf(false, true)) {
             val snapshot = snapshot(direct = direct)
+            assertEquals(NativePipeline(128,2048,320,1,true,0,1.0,8.6,93),snapshot.pipeline)
             assertEquals(96_000, snapshot.source.sampleRate)
             assertEquals(30_000L, snapshot.source.durationMs)
             assertEquals(96_000, snapshot.client.requestedRate)
@@ -31,6 +35,15 @@ class NativeSnapshotTest {
             assertEquals(48_000, snapshot.hardwareRate)
             assertEquals("None", snapshot.client.requestedPerformanceMode)
         }
+    }
+
+    @Test fun requestSurvivesDifferentSourceClientAndHardwareFields() {
+        val stream = snapshot(rate = 88_200, encoding = 21).client
+        assertEquals(88_200, stream.requestedRate)
+        assertEquals("I24", stream.requestedEncoding)
+        assertEquals(96_000, stream.actualRate)
+        assertEquals("I32", stream.actualEncoding)
+        assertEquals("Started", stream.streamState)
     }
 
     @Test fun pauseAndResumeKeepThePlaybackHeadSeparateFromBufferedFrames() {

@@ -24,7 +24,13 @@ data class ArtistEntity(val name: String,val trackCount: Int)
 @Entity(tableName="folders") data class ScannedFolderEntity(@PrimaryKey val uri: String,val name: String)
 @Entity(tableName="cached_lyrics",primaryKeys=["trackId","providerId"],indices=[Index("trackId")])
 data class CachedLyricsEntity(val trackId:String,val providerId:String,val rawLyrics:String,val romajiJson:String,val cachedAt:Long)
+@Entity(primaryKeys=["trackId","token"])
+data class ReadingOverride(val trackId:String,val token:String,val kana:String)
+
 @Dao interface LibraryDao {
+ @Query("SELECT * FROM ReadingOverride WHERE trackId=:id") suspend fun readings(id:String):List<ReadingOverride>
+ @Upsert suspend fun saveReading(value:ReadingOverride)
+ @Delete suspend fun deleteReading(value:ReadingOverride)
  @Query("SELECT * FROM cached_lyrics WHERE trackId=:trackId AND providerId=:providerId") suspend fun cachedLyrics(trackId:String,providerId:String):CachedLyricsEntity?
  @Query("SELECT * FROM tracks WHERE id=:id") suspend fun trackById(id:String):TrackEntity?
  @Query("SELECT providerId FROM cached_lyrics WHERE trackId=:id") suspend fun cachedProviderIds(id:String):List<String>
@@ -64,13 +70,16 @@ data class CachedLyricsEntity(val trackId:String,val providerId:String,val rawLy
  @Query("DELETE FROM folders WHERE uri=:uri") suspend fun removeFolder(uri: String)
  @Query("DELETE FROM tracks WHERE id IN (:ids)") suspend fun remove(ids: List<String>)
 }
-@Database(entities=[TrackEntity::class,ScannedFolderEntity::class,PlayHistoryEntity::class,FavoriteEntity::class,PlaylistEntity::class,PlaylistTrackEntity::class,com.sonora.data.history.PlaybackHistoryEntity::class,CachedLyricsEntity::class],views=[AlbumEntity::class,ArtistEntity::class],version=6,exportSchema=true)
+@Database(entities=[TrackEntity::class,ScannedFolderEntity::class,PlayHistoryEntity::class,FavoriteEntity::class,PlaylistEntity::class,PlaylistTrackEntity::class,com.sonora.data.history.PlaybackHistoryEntity::class,CachedLyricsEntity::class,ReadingOverride::class,ImportedPlaylistEntity::class,ImportedPlaylistTrackEntity::class],views=[AlbumEntity::class,ArtistEntity::class],version=8,exportSchema=true)
 abstract class LibraryDatabase: RoomDatabase() {
+ abstract fun imports(): ImportDao
  abstract fun library(): LibraryDao
  abstract fun history(): com.sonora.data.history.PlaybackHistoryDao
  companion object {
   @Volatile private var instance: LibraryDatabase?=null
-  fun get(context: Context)=instance ?: synchronized(this) {instance ?: Room.databaseBuilder(context.applicationContext,LibraryDatabase::class.java,"sonora-library.db").addMigrations(object: androidx.room.migration.Migration(1,2) {
+  fun get(context: Context)=instance ?: synchronized(this) {instance ?: Room.databaseBuilder(context.applicationContext,LibraryDatabase::class.java,"sonora-library.db").addMigrations(*MIGRATIONS).build().also {instance=it}}
+
+  val MIGRATIONS = arrayOf<androidx.room.migration.Migration>(object: androidx.room.migration.Migration(1,2) {
    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
     db.execSQL("CREATE TABLE IF NOT EXISTS history (trackId TEXT NOT NULL PRIMARY KEY, playCount INTEGER NOT NULL, totalListenedMs INTEGER NOT NULL, lastPlayedAt INTEGER NOT NULL)")
     db.execSQL("CREATE TABLE IF NOT EXISTS favorites (trackId TEXT NOT NULL PRIMARY KEY)")
@@ -101,6 +110,42 @@ abstract class LibraryDatabase: RoomDatabase() {
     db.execSQL("CREATE TABLE IF NOT EXISTS cached_lyrics (trackId TEXT NOT NULL, providerId TEXT NOT NULL, rawLyrics TEXT NOT NULL, romajiJson TEXT NOT NULL, cachedAt INTEGER NOT NULL, PRIMARY KEY(trackId,providerId))")
     db.execSQL("CREATE INDEX IF NOT EXISTS index_cached_lyrics_trackId ON cached_lyrics(trackId)")
    }
-  }).build().also {instance=it}}
+  },object: androidx.room.migration.Migration(6,7) {
+   override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+    db.execSQL("CREATE TABLE ReadingOverride (trackId TEXT NOT NULL, token TEXT NOT NULL, kana TEXT NOT NULL, PRIMARY KEY(trackId,token))")
+   }
+  },object: androidx.room.migration.Migration(7,8) {
+   override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+    db.execSQL("""CREATE TABLE IF NOT EXISTS imported_playlists (
+  playlist_id TEXT NOT NULL PRIMARY KEY,
+  source_url TEXT NOT NULL,
+  title TEXT NOT NULL,
+  cover_url TEXT,
+  track_count INTEGER NOT NULL,
+  imported_at_epoch_ms INTEGER NOT NULL,
+  last_resolution_pass_at_epoch_ms INTEGER
+)""")
+    db.execSQL("""CREATE TABLE IF NOT EXISTS imported_playlist_tracks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  playlist_id TEXT NOT NULL,
+  position_index INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  artist TEXT NOT NULL,
+  album TEXT,
+  duration_ms INTEGER NOT NULL,
+  isrc TEXT,
+  artwork_url TEXT,
+  normalized_key TEXT NOT NULL,
+  resolved_origin TEXT,
+  resolved_target_id TEXT,
+  resolved_at_epoch_ms INTEGER,
+  resolution_trace TEXT,
+  FOREIGN KEY(playlist_id) REFERENCES imported_playlists(playlist_id) ON DELETE CASCADE
+)""")
+    db.execSQL("""CREATE UNIQUE INDEX IF NOT EXISTS idx_playlist_position ON imported_playlist_tracks(playlist_id, position_index)""")
+    db.execSQL("""CREATE INDEX IF NOT EXISTS idx_normalized_key ON imported_playlist_tracks(normalized_key)""")
+    db.execSQL("""CREATE INDEX IF NOT EXISTS idx_playlist_id ON imported_playlist_tracks(playlist_id)""")
+   }
+  })
  }
 }

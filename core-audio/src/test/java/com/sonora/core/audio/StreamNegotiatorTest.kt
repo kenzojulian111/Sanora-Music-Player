@@ -1,49 +1,145 @@
 package com.sonora.core.audio
 
+import android.media.AudioDeviceInfo.*
 import com.sonora.audio.*
 import org.junit.Assert.*
 import org.junit.Test
 
 class StreamNegotiatorTest {
-    private val profile=HardwareProfile(1,HardwareDeviceClass.USB_DAC,"USB",listOf(44100,48000,88200,96000),listOf(21,22))
+    private val profile = HardwareProfile(1, HardwareDeviceClass.USB_DAC, "USB audio · Model",
+        listOf(44100, 48000, 88200, 96000), listOf(21, 22), deviceType = TYPE_USB_DEVICE, productName = "Model")
+    private val source = SourceStreamInfo(96000, 24, 2)
+    private fun device(type: Int) = RouteDevice(type, type, "", emptyList(), listOf(2), listOf(2))
+
     @Test fun lockAndPeak() {
         val tags=mapOf("REPLAYGAIN_TRACK_GAIN" to listOf("+6 dB"),"REPLAYGAIN_TRACK_PEAK" to listOf("1.25"))
         val usb=DeviceSettings("usb",true,ReplayGainMode.Track)
         assertEquals(1.0,usb.gain(tags),0.0)
         assertEquals(0.8,usb.copy(locked=false).gain(tags),0.00001)
     }
-    @Test fun classifyAndPrioritize() {
-        fun d(type:Int,rates:List<Int> = emptyList())=RouteDevice(type,type,"",rates,listOf(2),listOf(2))
-        val devices=listOf(d(2),d(8),d(4),d(22))
-        assertEquals(HardwareDeviceClass.entries.reversed(),devices.map(HardwareAudioProfiler::classify))
-        assertEquals(HardwareDeviceClass.STANDARD_INTERNAL,HardwareAudioProfiler.classify(d(3,listOf(48000))))
-        assertEquals(d(22),HardwareAudioProfiler.select(devices,null))
-        assertEquals(d(8),HardwareAudioProfiler.select(devices,8))
+
+    @Test fun classifyAudioSinksWithoutInferringDacFromJackOrProductName() {
+        val jack = device(TYPE_WIRED_HEADPHONES)
+        val headset = device(TYPE_WIRED_HEADSET).copy(sampleRates = listOf(48000))
+        val hiRes = jack.copy(sampleRates = listOf(96000))
+        val peripheral = device(TYPE_UNKNOWN).copy(name = "USB DAC")
+        val input = device(TYPE_USB_DEVICE).copy(isSink = false, isSource = true)
+        assertEquals(HardwareDeviceClass.UNKNOWN, HardwareAudioProfiler.classify(peripheral))
+        assertEquals(HardwareDeviceClass.UNKNOWN, HardwareAudioProfiler.classify(input))
+        assertEquals(HardwareDeviceClass.STANDARD_INTERNAL, HardwareAudioProfiler.classify(device(TYPE_BUILTIN_SPEAKER)))
+        assertEquals(HardwareDeviceClass.WIRELESS_OR_DIGITAL, HardwareAudioProfiler.classify(device(TYPE_BLUETOOTH_A2DP)))
+        assertEquals(HardwareDeviceClass.USB_DAC, HardwareAudioProfiler.classify(device(TYPE_USB_HEADSET)))
+        assertEquals(HardwareDeviceClass.WIRED_ANALOG, HardwareAudioProfiler.classify(jack))
+        assertEquals(HardwareDeviceClass.WIRED_ANALOG, HardwareAudioProfiler.classify(headset))
+        assertEquals(HardwareDeviceClass.HI_RES_WIRED_OR_DAP, HardwareAudioProfiler.classify(hiRes))
+        assertEquals("Wired Headphones", HardwareAudioProfiler.name(hiRes))
+        assertEquals("USB audio", HardwareAudioProfiler.name(device(TYPE_USB_DEVICE)))
     }
-    @Test fun exactFormatsAndFamilyFallback() {
-        for(rate in listOf(44100,48000,88200,96000,176400,192000)) for(bits in listOf(16,24,32)) {
-            val plans=StreamNegotiator.plans(SourceStreamInfo(rate,bits,2),profile,OutputBackend.Auto,36)
-            assertEquals(rate,plans.first().rate)
-            assertEquals(mapOf(16 to 2,24 to 21,32 to 22)[bits],plans.first().encoding)
-            assertEquals(rate,plans.first {it.backend==OutputBackend.AAudio}.rate)
-            assertTrue(plans.any {it.tier==3 && it.encoding==4})
-            if(rate>96000) assertEquals(rate/2,plans.first {it.tier==4}.rate)
-            if(rate>96000) assertTrue(plans.any {it.tier==4 && it.backend==OutputBackend.AAudio && it.rate==rate/2})
-            if(rate!=48000) assertEquals(5,plans.last().tier)
+
+    @Test fun routedDeviceTakesPrecedenceAndAStaleIdCannotSelectAnotherDevice() {
+        val input = device(TYPE_USB_DEVICE).copy(isSink = false, isSource = true)
+        val phone = device(TYPE_BUILTIN_SPEAKER)
+        val wired = device(TYPE_WIRED_HEADPHONES)
+        val usb = device(TYPE_USB_HEADSET)
+        val devices = listOf(input, phone, wired, usb)
+        assertEquals(usb, HardwareAudioProfiler.select(devices, null))
+        assertEquals(phone, HardwareAudioProfiler.select(devices, null, phone.id))
+        assertEquals(wired, HardwareAudioProfiler.select(devices, wired.id, phone.id))
+        assertNull(HardwareAudioProfiler.select(devices, input.id))
+        assertNull(HardwareAudioProfiler.select(devices, 999))
+        assertNull(HardwareAudioProfiler.select(listOf(input), null))
+    }
+
+    @Test fun displayNameChangesRetainPreviouslySavedPreferences() {
+        val usbKey = "USB_DAC/USB DAC · Model"
+        assertEquals(usbKey, profile.settingsKey { it == usbKey })
+        assertEquals("USB_DAC/USB audio · Model", profile.settingsKey { false })
+        val jack = profile.copy(deviceType = TYPE_WIRED_HEADPHONES, deviceClass = HardwareDeviceClass.WIRED_ANALOG,
+            displayName = "Wired Headphones", supportedSampleRates = emptyList())
+        val highKey = "HI_RES_WIRED_OR_DAP/Wired Headphones (Hi-Res DAC)"
+        assertEquals(highKey, jack.settingsKey { it == highKey })
+        val standardKey = "STANDARD_INTERNAL/Wired Headset"
+        assertEquals(standardKey, jack.copy(supportedSampleRates = listOf(48000)).settingsKey { it == standardKey })
+    }
+
+    @Test fun unavailableEmptyUnsupportedAndFailedMixerProbesFallBackToRegularPcm() {
+        val defaults = MixerMode(96000, 21, 12)
+        val cases = listOf(
+            MixerStatus.API_UNAVAILABLE to HardwareAudioProfiler.discoverMixer(profile) { null },
+            MixerStatus.EMPTY to HardwareAudioProfiler.discoverMixer(profile) { emptyList() },
+            MixerStatus.UNSUPPORTED to HardwareAudioProfiler.discoverMixer(profile) { listOf(defaults to false) },
+            MixerStatus.PERMISSION_DENIED to HardwareAudioProfiler.discoverMixer(profile) { throw SecurityException() },
+            MixerStatus.FAILED to HardwareAudioProfiler.discoverMixer(profile.copy(bitPerfectModes = listOf(defaults))) { throw IllegalStateException() },
+        )
+        for ((status, p) in cases) {
+            assertEquals(status, p.mixerStatus)
+            val plans = StreamNegotiator.plans(source, p, OutputBackend.Auto, 34)
+            assertEquals(StreamPlan(2, OutputBackend.DirectPcm, 96000, 21), plans.first())
+            assertFalse(plans.any { it.perfect })
         }
     }
-    @Test fun manuallySelectedOboeKeepsAPlatformRateFallback() {
-        val plans=StreamNegotiator.plans(SourceStreamInfo(96000,24,2),profile.copy(supportedSampleRates=listOf(48000)),OutputBackend.AAudio,36)
-        assertTrue(plans.all {it.backend==OutputBackend.AAudio})
-        assertTrue(plans.any {it.tier==5 && it.rate==48000})
+
+    @Test fun mixerSelectionRequiresExactIntegerFormatMaskBackendAndLock() {
+        val stereo = MixerMode(96000, 22, 12)
+        val p = HardwareAudioProfiler.discoverMixer(profile) {
+            listOf(MixerMode(96000, 21, 4) to true, MixerMode(96000, 21, 12) to false,
+                MixerMode(96000, 2, 12) to true, stereo to true)
+        }
+        assertEquals(MixerStatus.AVAILABLE, p.mixerStatus)
+        assertEquals(4, p.mixerModes.size)
+        assertEquals(setOf(CapabilitySource.AUDIO_DEVICE_INFO, CapabilitySource.MIXER_ATTRIBUTES), p.provenance)
+        assertEquals(StreamPlan(1, OutputBackend.DirectPcm, 96000, 22, true),
+            StreamNegotiator.plans(source, p, OutputBackend.Auto, 34).single { it.perfect })
+        assertFalse(StreamNegotiator.plans(source, p, OutputBackend.Auto, 33).any { it.perfect })
+        assertFalse(StreamNegotiator.plans(source, p, OutputBackend.Auto, 34, lock = false).any { it.perfect })
+        assertFalse(StreamNegotiator.plans(source, p, OutputBackend.AAudio, 34).any { it.perfect })
+        assertFalse(StreamNegotiator.plans(source, p.copy(deviceClass = HardwareDeviceClass.WIRED_ANALOG), OutputBackend.Auto, 34).any { it.perfect })
     }
-    @Test fun bitPerfectRequiresApiAndChannelMask() {
-        val p=profile.copy(bitPerfectModes=listOf(MixerMode(96000,21,4),MixerMode(96000,22,12)))
-        val s=SourceStreamInfo(96000,24,2)
-        val plans=StreamNegotiator.plans(s,p,OutputBackend.Auto,34)
-        assertEquals(StreamPlan(1,OutputBackend.DirectPcm,96000,22,true),plans.first())
-        assertFalse(StreamNegotiator.plans(s,p,OutputBackend.Auto,33).any {it.perfect})
-        assertFalse(StreamNegotiator.plans(s,p,OutputBackend.AAudio,36).any {it.backend!=OutputBackend.AAudio})
-        assertEquals(14400000L,SourceStreamInfo(192000,32,2,2764800000L).durationMs)
+
+    @Test fun exactSourceFirstThenHighestLowerRateEvenAcrossClockFamilies() {
+        val p = profile.copy(supportedSampleRates = listOf(48000, -1, 88200, 0, 96000, 96000, 192000), nativeMixerRateHz = 44100)
+        val plans = StreamNegotiator.plans(SourceStreamInfo(176400, 24, 2), p, OutputBackend.Auto, 36)
+        assertEquals(listOf(176400, 96000, 88200, 48000, 44100), plans.map { it.rate }.distinct())
+        assertEquals(listOf(21, 22, 4, 2), plans.takeWhile { it.rate == 176400 }.map { it.encoding }.distinct())
+        assertEquals(plans.distinct(), plans)
+        assertEquals(5, plans.last().tier)
+        assertEquals(14400000L, SourceStreamInfo(192000, 32, 2, 2764800000L).durationMs)
+    }
+
+    @Test fun missingRateListsAndHigherPrimaryRatesNeverAddAnUpsample() {
+        val p = profile.copy(supportedSampleRates = emptyList())
+        assertEquals(setOf(CapabilitySource.AUDIO_DEVICE_INFO), p.provenance)
+        assertTrue(StreamNegotiator.plans(source, p, OutputBackend.Auto, 36).all { it.rate == 96000 })
+        val low = SourceStreamInfo(44100, 16, 2)
+        val primary = profile.copy(nativeMixerRateHz = 48000)
+        val plans = StreamNegotiator.plans(low, primary, OutputBackend.AAudio, 36)
+        assertTrue(plans.all { it.rate == 44100 && it.backend == OutputBackend.AAudio })
+        assertEquals(2, plans.first().encoding)
+        val fallback = StreamNegotiator.plans(source, p.copy(nativeMixerRateHz = 48000), OutputBackend.AAudio, 36)
+        assertEquals(listOf(96000, 48000), fallback.map { it.rate }.distinct())
+        assertTrue(fallback.all { it.backend == OutputBackend.AAudio })
+    }
+
+    @Test fun internalAndWiredAutoPreferOboeWithoutLosingPrecision() {
+        for (type in listOf(HardwareDeviceClass.WIRED_ANALOG, HardwareDeviceClass.HI_RES_WIRED_OR_DAP, HardwareDeviceClass.STANDARD_INTERNAL)) {
+            val p = profile.copy(deviceClass = type)
+            for ((bits, first) in mapOf(16 to 2, 24 to 21, 32 to 22)) {
+                val plans = StreamNegotiator.plans(source.copy(bitsPerSample = bits), p, OutputBackend.Auto, 36)
+                assertEquals(StreamPlan(2, OutputBackend.AAudio, 96000, first), plans.first())
+            }
+            val legacy = StreamNegotiator.plans(source, p, OutputBackend.DirectPcm, 30)
+            assertEquals(listOf(4, 2), legacy.map { it.encoding }.distinct())
+            assertTrue(legacy.all { it.backend == OutputBackend.DirectPcm })
+        }
+    }
+
+    @Test fun onlyApplicableProfilesProvideExtraRateCandidates() {
+        val p = profile.copy(supportedSampleRates = listOf(48000),
+            directModes = listOf(MixerMode(88200, 21, 12), MixerMode(64000, 21, 4), MixerMode(80000, 6, 12)),
+            mixerModes = listOf(MixerMode(32000, 22, 12)))
+        fun rates(api: Int) = StreamNegotiator.plans(source, p, OutputBackend.Auto, api).map { it.rate }.distinct()
+        assertEquals(listOf(96000, 48000), rates(32))
+        assertEquals(listOf(96000, 88200, 48000), rates(33))
+        assertEquals(listOf(96000, 88200, 48000, 32000), rates(34))
     }
 }

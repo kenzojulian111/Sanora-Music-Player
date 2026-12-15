@@ -1,29 +1,76 @@
 package com.sonora.data
 
-data class LyricLine(val timeMs: Long, val text: String)
+data class LyricMark(val timeMs: Long, val offset: Int)
+data class LyricLine(val timeMs: Long, val text: String, val marks: List<LyricMark> = emptyList()) {
+    fun sungOffset(position: Long): Float {
+        val index = marks.indexOfLast { it.timeMs <= position }
+        if (index < 0) return 0f
+        val mark = marks[index]
+        val next = marks.getOrNull(index + 1) ?: return text.length.toFloat()
+        val progress = (position - mark.timeMs).toFloat() / (next.timeMs - mark.timeMs)
+        return mark.offset + progress * (next.offset - mark.offset)
+    }
+}
 
 object LrcParser {
     private val timestamp = Regex("\\[(\\d+):(\\d{2})(?:[.:](\\d{1,3}))?]")
     private val offsetTag = Regex("\\[offset:([+-]?\\d+)]", RegexOption.IGNORE_CASE)
+
+    private val word = Regex("<(\\d+):(\\d{2})(?:[.:](\\d{1,3}))?>")
+
+    private fun timestampMs(match: MatchResult, offset: Long): Long? {
+        val minutes = match.groupValues[1].toLongOrNull() ?: return null
+        val seconds = match.groupValues[2].toInt().takeIf { it < 60 } ?: return null
+        val fraction = match.groupValues[3].padEnd(3, '0').toLong()
+        return try {
+            Math.addExact(Math.addExact(Math.multiplyExact(minutes, 60_000L), seconds * 1000L + fraction), offset).coerceAtLeast(0)
+        } catch (_: ArithmeticException) { null }
+    }
+
+    private fun timedBody(body: String, offset: Long, start: Long): LyricLine {
+        if ('<' !in body) return LyricLine(start, body)
+        val marks = mutableListOf<LyricMark>()
+        val text = buildString {
+            var cursor = 0
+            for (match in word.findAll(body)) {
+                append(body, cursor, match.range.first)
+                cursor = match.range.last + 1
+                val time = timestampMs(match, offset) ?: continue
+                if (time < (marks.lastOrNull()?.timeMs ?: start)) continue
+                marks.add(LyricMark(time, length))
+            }
+            append(body, cursor, body.length)
+        }
+        return LyricLine(start, text, marks)
+    }
 
     fun parse(text: String): List<LyricLine> {
         if (text.length > 1024 * 1024) return emptyList()
         val offset = offsetTag.find(text)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
         return text.lineSequence().filter { it.length <= 16 * 1024 }.flatMap { line ->
             val body = line.replace(timestamp, "").trim()
-            timestamp.findAll(line).mapNotNull { match ->
-                val fraction = match.groupValues[3].padEnd(3, '0').take(3).toLongOrNull() ?: 0L
-                val minutes = match.groupValues[1].toLongOrNull() ?: return@mapNotNull null
-                val seconds = match.groupValues[2].toLongOrNull()?.takeIf { it in 0..59 } ?: return@mapNotNull null
-                val time = try {
-                    Math.addExact(Math.addExact(Math.multiplyExact(minutes, 60_000L), seconds * 1_000L + fraction), offset)
-                } catch (_: ArithmeticException) { return@mapNotNull null }
-                LyricLine(time.coerceAtLeast(0), body)
+            val times = timestamp.findAll(line).mapNotNull { timestampMs(it, offset) }.toList()
+            val first = times.firstOrNull() ?: return@flatMap emptySequence()
+            val parsed = timedBody(body, offset, first)
+            if (times.size.toLong() * parsed.marks.size > 16384) return@flatMap emptySequence()
+            times.asSequence().map { time ->
+                if (time == first) parsed else parsed.copy(timeMs = time, marks = parsed.marks.mapNotNull { mark ->
+                    val delta = mark.timeMs - first
+                    if (Long.MAX_VALUE - time < delta) null else mark.copy(timeMs = time + delta)
+                })
             }
         }.take(10_000).sortedBy { it.timeMs }.toList()
     }
 
-    fun activeIndex(lines: List<LyricLine>, positionMs: Long): Int = lines.indexOfLast { it.timeMs <= positionMs }
+    fun activeIndex(lines: List<LyricLine>, positionMs: Long): Int {
+        var low = 0
+        var high = lines.size
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (lines[mid].timeMs <= positionMs) low = mid + 1 else high = mid
+        }
+        return low - 1
+    }
 }
 
 data class CueTrack(val number: Int, val title: String, val performer: String, val startFrame: Long, val endFrame: Long)
@@ -80,8 +127,8 @@ object CueParser {
                     require(entries.none { it.number == number } && entries.size < 1000) { "Duplicate or excessive CUE tracks" }
                     current = Entry(number).also(entries::add)
                 }
-                "TITLE" -> if (current == null) title = value else current!!.title = value
-                "PERFORMER" -> if (current == null) performer = value else current!!.performer = value
+                "TITLE" -> if (current == null) title = value else current.title = value
+                "PERFORMER" -> if (current == null) performer = value else current.performer = value
                 "INDEX" -> {
                     val fields = value.split(Regex("\\s+"))
                     if (fields.size == 2 && fields[0] == "01") {

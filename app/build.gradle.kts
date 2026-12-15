@@ -1,15 +1,44 @@
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose"); id("org.jetbrains.kotlin.kapt") }
 android {
+ sourceSets.getByName("androidTest").assets.srcDir("$projectDir/schemas")
  namespace = "com.sonora"
  buildToolsVersion = "35.0.0"
  compileSdk = 36
- defaultConfig { testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; applicationId = "com.sonora"; minSdk = 26; targetSdk = 36; versionCode = 1; versionName = "1.0" }
+ defaultConfig {
+  testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+  applicationId = "com.sonora"
+  if (providers.gradleProperty("isolatedQa").orNull == "true") applicationId = "com.sonora.streamingqa"
+  fun publicId(key: String) = providers.gradleProperty(key).orNull.orEmpty().also {
+      require(it.matches(Regex("[a-zA-Z0-9._-]*")))
+  }
+  for (key in listOf("SPOTIFY_CLIENT_ID", "GOOGLE_WEB_CLIENT_ID", "SPOTIFY_REDIRECT_HOST")) {
+      buildConfigField("String", key, "\"${publicId(key)}\"")
+  }
+  manifestPlaceholders["redirectHostName"] = publicId("SPOTIFY_REDIRECT_HOST").ifBlank { "disabled.invalid" }
+  manifestPlaceholders["redirectSchemeName"] = "https"
+  minSdk = 26
+  targetSdk = 36
+  versionCode = 3
+  versionName = "1.2.0"
+  ndk { abiFilters += "arm64-v8a" }
+ }
  packaging.resources.merges += setOf("META-INF/CONTRIBUTORS.md", "META-INF/LICENSE.md")
  buildFeatures { compose = true; buildConfig = true }
  compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 
 }
 dependencies {
+ // Keep Room's generated serializers and their default interface methods in the same DEX.
+ debugImplementation("androidx.room:room-migration:2.8.4")
+ testImplementation("org.json:json:20240303")
+ implementation("com.squareup.okhttp3:okhttp:5.3.2")
+ implementation("androidx.security:security-crypto:1.1.0")
+ implementation("com.spotify.android:app-remote:0.8.0@aar")
+ implementation("com.spotify.android:auth:2.1.0")
+ implementation("com.google.code.gson:gson:2.11.0")
+ implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
+ implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+ androidTestImplementation("androidx.room:room-testing:2.8.4")
  androidTestImplementation(platform("androidx.compose:compose-bom:2025.11.01"))
  androidTestImplementation("androidx.compose.ui:ui-test-junit4")
  androidTestImplementation("androidx.test:runner:1.7.0")

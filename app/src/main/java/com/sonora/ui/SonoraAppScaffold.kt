@@ -5,7 +5,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.core.content.edit
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -20,27 +20,44 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.sonora.core.audio.*
 import com.sonora.data.Track
 import com.sonora.data.history.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
+import com.sonora.player.ReplayState
 import com.sonora.player.LibraryState
 import com.sonora.player.SonoraSettings
 import com.sonora.playback.PlaybackState
 import com.sonora.ui.profile.ProfilePopoverSheet
 import com.sonora.ui.settings.SettingsScreen
+import com.sonora.ui.theme.GlassTokens
+import com.sonora.ui.theme.LocalReducedEffects
+import com.sonora.ui.components.dockGlass
 import com.sonora.ui.components.topChromeInsets
 import com.sonora.ui.home.HomeScreen
 import com.sonora.ui.library.*
@@ -48,24 +65,40 @@ import com.sonora.ui.library.CollectionDetailScreen
 import com.sonora.ui.nowplaying.*
 import com.sonora.ui.replay.ReplayScreen
 import dev.chrisbanes.haze.ExperimentalHazeApi
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
+
+import com.sonora.ui.components.backdrop.backdrops.*
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.foundation.selection.selectableGroup
+import kotlin.math.roundToInt
 
 internal val panelEasing = CubicBezierEasing(.215f, .61f, .355f, 1f)
-internal val sheetSpring = spring<Float>(dampingRatio = .86f, stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow)
+internal val sheetSpring = spring<Float>(dampingRatio = GlassTokens.damping, stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow)
 
-private data class SonoraRoute(val root: Int, val destination: String?, val selection: String?, val wrapped: Boolean)
+internal val LocalDockClearance = compositionLocalOf { 148.dp }
+
+private data class SonoraRoute(val root: Int, val destination: String?, val selection: String?, val wrapped: Boolean) : java.io.Serializable
 
 @Composable
-@OptIn(ExperimentalHazeApi::class)
+@OptIn(ExperimentalHazeApi::class, androidx.compose.animation.ExperimentalSharedTransitionApi::class)
 fun SonoraAppScaffold(
-    library: LibraryState, playback: PlaybackState, signal: AudioSignalPathDiagnostics, backend: OutputBackend,
+    library: LibraryState, playbackState: State<PlaybackState>, signal: AudioSignalPathDiagnostics, backend: OutputBackend,
     hasPermission: Boolean, onPermission: () -> Unit, onSettings: () -> Unit,
     onRefresh: () -> Unit, onAddFolder: () -> Unit, onRemoveFolder: (String) -> Unit,
     onPlay: (String) -> Unit, onPlaySelection: (List<Track>, String) -> Unit, onPlayGroup: (List<Track>, Boolean) -> Unit,
     onEnqueue: (String, Boolean) -> Unit, onToggle: () -> Unit, onSeek: (Long) -> Unit,
     onNext: () -> Unit, onPrevious: () -> Unit, onQueueSelect: (Int) -> Unit, onMoveQueue: (Int, Int) -> Unit,
-    replay: ReplaySummary, replayRange: ReplayRange, replayYears: List<Int>, onReplayRange: (ReplayRange) -> Unit,
+    replay: StateFlow<ReplayState>, replayYears: StateFlow<List<Int>>, onReplayRange: (ReplayRange) -> Unit,
     onFavorite: (String) -> Unit, onCreatePlaylist: (String) -> Unit,
     onAddToPlaylist: (String, String) -> Unit, onPinPlaylist: (String) -> Unit,
     onRepeat: () -> Unit, onShuffle: () -> Unit, onBackend: (OutputBackend) -> Unit,
@@ -75,15 +108,16 @@ fun SonoraAppScaffold(
     onExportBackup: () -> Unit, onImportBackup: () -> Unit,
 ) {
     val context = LocalContext.current
-    val hazeState = remember { HazeState() }
+    val backdrop = rememberLayerBackdrop()
+    val effects = !LocalReducedEffects.current
     val profilePrefs = remember(context) { context.getSharedPreferences("sonora_local_profile", android.content.Context.MODE_PRIVATE) }
     var profileName by rememberSaveable { mutableStateOf(profilePrefs.getString("displayName", "Local Listener") ?: "Local Listener") }
     var profileAvatar by rememberSaveable { mutableStateOf(profilePrefs.getString("avatarUri", null)) }
+    val pageState = rememberSaveableStateHolder()
     var root by rememberSaveable { mutableIntStateOf(0) }
-    var destination by rememberSaveable { mutableStateOf<String?>(null) }
-    var selection by rememberSaveable { mutableStateOf<String?>(null) }
+    var pages by rememberSaveable { mutableStateOf(emptyList<SonoraRoute>()) }
+    val current = pages.lastOrNull() ?: SonoraRoute(root, null, null, false)
     var now by rememberSaveable { mutableStateOf(false) }
-    var wrapped by rememberSaveable { mutableStateOf(false) }
     var autoplay by rememberSaveable { mutableStateOf(false) }
     var autoplayQueuedFor by rememberSaveable { mutableStateOf<String?>(null) }
     var create by remember { mutableStateOf(false) }
@@ -91,10 +125,15 @@ fun SonoraAppScaffold(
     var profile by remember { mutableStateOf(false) }
     var signalInfo by remember { mutableStateOf<Track?>(null) }
     var removeFolder by remember { mutableStateOf<String?>(null) }
-    val track = library.tracks.find { it.id == playback.currentId }
-    val currentQueueIndex = playback.queue.indexOfFirst { it.id == playback.currentId }
-    val upcomingCount = if (currentQueueIndex >= 0) playback.queue.size - currentQueueIndex - 1 else playback.queue.size
-    LaunchedEffect(autoplay, playback.currentId, playback.queue.size, library.tracks.size) {
+    // Position ticks belong to the progress indicator and expanded player only.
+    val playback by remember(playbackState) { derivedStateOf { playbackState.value.copy(positionMs = 0L) } }
+    val track = remember(library.tracks, playback.currentId) { library.tracks.find { it.id == playback.currentId } }
+    val thumbnail = key(playback.currentId) { rememberCoverBitmap(track, 128) }
+    val density = LocalDensity.current
+    val forward = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
+    var dockHeight by remember { mutableIntStateOf(0) }
+    LaunchedEffect(autoplay, playback.currentId, playback.queueIndex, playback.queue, library.tracks.size) {
+        val upcomingCount = playback.queue.size - playback.firstUpcoming
         val currentId = playback.currentId
         if (!autoplay) autoplayQueuedFor = null
         else if (currentId != null && upcomingCount == 0 && autoplayQueuedFor != currentId) {
@@ -105,89 +144,127 @@ fun SonoraAppScaffold(
             }
         }
     }
-    fun open(page: String, id: String? = null) { destination = page; selection = id; wrapped = false }
-    fun openWrapped() { onReplayRange(ReplayRange.Yearly); wrapped = true; destination = null }
+    fun open(page: String, id: String? = null) {
+        val route = SonoraRoute(root, page, id, page == "replay")
+        val previous = pages.indexOf(route)
+        pages = if (previous < 0) pages + route else pages.take(previous + 1)
+    }
+    fun openWrapped() { onReplayRange(ReplayRange.Yearly); open("replay") }
     fun back() {
-        when {
-            wrapped -> wrapped = false
-            destination in listOf("album", "cueAlbum") -> { destination = if (root == 2) null else if (destination == "cueAlbum") "cue" else "albums"; selection = null }
-            destination == "artist" -> { destination = "artists"; selection = null }
-            destination == "folder" -> { destination = "folders"; selection = null }
-            destination == "playlist" -> { destination = "playlists"; selection = null }
-            destination != null -> { destination = null; selection = null }
-            else -> root = 0
+        if (pages.isEmpty()) root = 0 else pages = pages.dropLast(1)
+    }
+    BackHandler(pages.isNotEmpty() || root != 0) { back() }
+    val motion = rememberPlayerMotion(now) { now = it }
+    LaunchedEffect(playback.currentId != null) {
+        if (playback.currentId == null) {
+            motion.miniCover = androidx.compose.ui.geometry.Rect.Zero
+            motion.close()
         }
     }
-    BackHandler(wrapped || destination != null || root != 0) { back() }
     Surface(
-        Modifier.fillMaxSize().hazeSource(hazeState),
+        Modifier.fillMaxSize().onSizeChanged { motion.height = it.height.coerceAtLeast(1).toFloat() },
         color = MaterialTheme.colorScheme.background,
         contentColor = MaterialTheme.colorScheme.onBackground,
     ) {
-        Box(Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxSize().topChromeInsets()) {
-                AnimatedContent(
-                    targetState = SonoraRoute(root, destination, selection, wrapped),
-                    transitionSpec = {
-                        val direction = when {
-                            initialState.root != targetState.root -> targetState.root.compareTo(initialState.root)
-                            initialState.wrapped || targetState.destination == null && !targetState.wrapped -> -1
-                            else -> 1
+        // Keep the catalog measured for drag-to-dismiss, but skip drawing it behind the opaque player.
+        Box(Modifier.fillMaxSize()
+            .then(if (now) Modifier.clearAndSetSemantics {} else Modifier)
+            .drawWithContent { if (!now || motion.progress < 1f) drawContent() }) {
+            CompositionLocalProvider(LocalDockClearance provides with(density) { dockHeight.toDp() }) {
+                Box(Modifier.fillMaxSize().then(if (effects) Modifier.layerBackdrop(backdrop) else Modifier).background(Color.Black).topChromeInsets()) {
+                    androidx.compose.animation.SharedTransitionLayout {
+                    val shared = this
+                    AnimatedContent(
+                        targetState = current,
+                        transitionSpec = {
+                            val direction = forward * when {
+                                initialState.root != targetState.root -> targetState.root.compareTo(initialState.root)
+                                initialState.wrapped || targetState.destination == null && !targetState.wrapped -> -1
+                                else -> 1
+                            }
+                            if (!effects) fadeIn(tween(120)) togetherWith fadeOut(tween(90))
+                            else (fadeIn(tween(200)) + slideInHorizontally(tween(220)) { direction * with(density) { 10.dp.roundToPx() } }) togetherWith
+                                (fadeOut(tween(140)) + slideOutHorizontally(tween(160)) { -direction * with(density) { 6.dp.roundToPx() } })
+                        },
+                        label = "root-page-transition",
+                    ) { route ->
+                        val page = this
+                        CompositionLocalProvider(LocalAlbumMotion provides if (effects) AlbumMotion(shared, page) else null) {
+                        val content = @Composable {
+                            when {
+                                route.wrapped -> {
+                                    val stats by replay.collectAsStateWithLifecycle()
+                                    val years by replayYears.collectAsStateWithLifecycle()
+                                    ReplayScreen(stats.summary, stats.range, years, onReplayRange, { back() },
+                                        { onPlayGroup(it, false) }, { profile = true }, profileName, profileAvatar)
+                                }
+                                route.destination == "settings" -> SettingsScreen(
+                                    library, signal, backend, appSettings, backupStatus, { back() }, onAppSettings, onBackend,
+                                    onRefresh, onFullRescan, onAddFolder, onRemoveFolder, onExportBackup, onImportBackup,
+                                    profileName, profileAvatar, { profile = true }, { openWrapped() }, track?.bitrate,
+                                )
+                                route.destination in listOf("album", "cueAlbum", "playlist", "liked") -> CollectionDetailScreen(
+                                    destination = requireNotNull(route.destination),
+                                    selection = route.selection,
+                                    library = library,
+                                    currentId = playback.currentId,
+                                    onBack = { back() },
+                                    onPlay = onPlaySelection,
+                                    onPlayAll = onPlayGroup,
+                                    onEnqueue = onEnqueue,
+                                    onInfo = { signalInfo = it },
+                                    onFavorite = onFavorite,
+                                    onCreatePlaylist = { create = true },
+                                )
+                                route.destination != null || route.root in 2..3 -> LibraryBrowseScreen(
+                                    route.destination ?: if (route.root == 2) "albums" else "search", route.selection, library, playback.currentId, query, onQuery, searchResults,
+                                    { back() }, { page, id -> open(page, id) }, onPlaySelection, onPlayGroup, onRefresh, onAddFolder,
+                                    { removeFolder = it }, { create = true }, onPinPlaylist, hasPermission, onPermission, onSettings,
+                                    playing = playback.playing && !now,
+                                    showBack = !(route.destination == null && route.root in 2..3),
+                                )
+                                route.root == 0 -> HomeScreen(library, { openWrapped() }, { profile = true }, { onPlayGroup(it, false) }, onPlay, { open("album", it) }, onEnqueue, { signalInfo = it }, onAddFolder, profileAvatar, playback.currentId, playback.playing && !now, { root = 2 })
+                                else -> LibraryHome(library, { section -> open(listOf("tracks", "albums", "artists", "folders", "cue")[section]) },
+                                    { open("liked") }, { open("playlist", it) }, { create = true }, { open("playlists") }, { onPlaySelection(listOf(it), it.id) }, { openWrapped() }, { profile = true }, profileName, profileAvatar)
+                            }
                         }
-                        (fadeIn(tween(180)) + slideInHorizontally(tween(260, easing = panelEasing)) { direction * it / 12 }) togetherWith
-                            (fadeOut(tween(130)) + slideOutHorizontally(tween(210, easing = panelEasing)) { -direction * it / 18 })
-                    },
-                    label = "root-page-transition",
-                ) { route ->
-                when {
-                    route.wrapped -> ReplayScreen(replay, replayRange, replayYears, onReplayRange, { wrapped = false }, { onPlayGroup(it, false) }, { profile = true }, profileName, profileAvatar)
-                    route.destination == "settings" -> SettingsScreen(
-                        library, signal, backend, appSettings, backupStatus, { destination = null }, onAppSettings, onBackend,
-                        onRefresh, onFullRescan, onAddFolder, onRemoveFolder, onExportBackup, onImportBackup,
-                    )
-                    route.destination in listOf("album", "cueAlbum", "playlist", "liked") -> CollectionDetailScreen(
-                        destination = requireNotNull(route.destination),
-                        selection = route.selection,
-                        library = library,
-                        currentId = playback.currentId,
-                        onBack = { back() },
-                        onPlay = onPlaySelection,
-                        onPlayAll = onPlayGroup,
-                        onEnqueue = onEnqueue,
-                        onInfo = { signalInfo = it },
-                        onFavorite = onFavorite,
-                        onCreatePlaylist = { create = true },
-                    )
-                    route.destination != null || route.root in 2..3 -> LibraryBrowseScreen(
-                        route.destination ?: if (route.root == 2) "albums" else "search", route.selection, library, playback.currentId, query, onQuery, searchResults,
-                        { back() }, { page, id -> open(page, id) }, onPlaySelection, onPlayGroup, onRefresh, onAddFolder,
-                        { removeFolder = it }, { create = true }, onPinPlaylist, hasPermission, onPermission, onSettings,
-                        showBack = !(route.destination == null && route.root in 2..3),
-                    )
-                    route.root == 0 -> HomeScreen(library, { openWrapped() }, { profile = true }, { onPlayGroup(it, false) }, onPlay, { open("album", it) }, onEnqueue, { signalInfo = it }, onAddFolder, profileAvatar)
-                    else -> LibraryHome(library, { section -> open(listOf("tracks", "albums", "artists", "folders", "cue")[section]) },
-                        { open("liked") }, { open("playlist", it) }, { create = true }, { open("playlists") }, { openWrapped() }, { profile = true }, profileName, profileAvatar)
-                }
+                        if (route.destination == null && !route.wrapped) pageState.SaveableStateProvider(route.root, content)
+                        else content()
+                        }
+                    }
+                    }
                 }
             }
-            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .72f)))).navigationBarsPadding().padding(top = 12.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (library.loading) Column(Modifier.padding(horizontal = 24.dp, vertical = 4.dp)) {
-                Text(library.scanMessage.ifBlank { "Scanning local library…" }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-            }
-            library.error?.let { Text(it, Modifier.padding(horizontal = 24.dp, vertical = 6.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                if (playback.currentId != null) MiniPlayerBar(playback, track, { now = true }, onToggle, onNext, hazeState)
-                FloatingNavigation(root, hazeState) { root = it; destination = null; selection = null; wrapped = false }
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .onSizeChanged { dockHeight = it.height }
+                    .navigationBarsPadding().padding(top = 12.dp, bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(GlassTokens.gap),
+            ) {
+                if (library.loading) Column(Modifier.padding(horizontal = 24.dp, vertical = 4.dp)) {
+                    Text(library.scanMessage.ifBlank { "Scanning local library…" }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+                }
+                library.error?.let { Text(it, Modifier.padding(horizontal = 24.dp, vertical = 6.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                if (playback.currentId != null) MiniPlayerBar(
+                    playback, thumbnail, motion::open, onToggle, onNext, backdrop, motion, onPrevious,
+                    coverModifier = Modifier.onGloballyPositioned { motion.miniCover = it.boundsInRoot() }
+                        .graphicsLayer { alpha = (1f - motion.progress / .12f).coerceIn(0f, 1f) },
+                ) { if (now && motion.progress >= 1f) 0L else playbackState.value.positionMs }
+                FloatingNavigation(root, backdrop) { root = it; pages = emptyList() }
             }
         }
     }
-    if (now) Dialog(onDismissRequest = {}, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnBackPress = false, dismissOnClickOutside = false)) {
+    if (now) {
         NowPlayingScreen(playback, track, signal, backend, playback.currentId in library.favorites,
-            { playback.currentId?.let(onFavorite) }, { more = true }, { now = false }, onToggle, onSeek, onNext, onPrevious, onRepeat, onShuffle, onBackend, onQueueSelect, library.tracks,
+            { playback.currentId?.let(onFavorite) }, { more = true }, motion, onToggle, onSeek, onNext, onPrevious, onRepeat, onShuffle, onBackend, onQueueSelect, library.tracks,
             onMoveQueue = onMoveQueue, autoPlay = autoplay, onAutoPlay = { autoplay = it },
+            theme = appSettings.playerTheme, onTheme = { onAppSettings(appSettings.copy(playerTheme = it)) },
             dynamicArtworkTint = appSettings.dynamicArtworkTint,
             showTechnicalSpecs = appSettings.showTechnicalSpecs,
-            showReplayGainInfo = appSettings.showReplayGainInfo)
+            showReplayGainInfo = appSettings.showReplayGainInfo, thumbnail = thumbnail,
+            positionMs = { playbackState.value.positionMs },
+        )
     }
     if (create) {
         var name by remember { mutableStateOf("") }
@@ -208,13 +285,13 @@ fun SonoraAppScaffold(
         onAvatarChange = { value -> profileAvatar = value; profilePrefs.edit { putString("avatarUri", value) } },
         onWrapped = { profile = false; openWrapped() },
         onRescan = { onRefresh() },
-        onSettings = { profile = false; destination = "settings"; selection = null; wrapped = false },
+        onSettings = { profile = false; open("settings") },
         onDismiss = { profile = false },
     )
     signalInfo?.let { item ->
         AlertDialog(onDismissRequest = { signalInfo = null }, title = { Text("Source file") },
             text = { Text("${item.title}\n${item.formatLabel()}\n${if (item.channelCount > 0) "${item.channelCount} channels" else "Channels not reported"}\n\nLive output diagnostics are available while this track is playing.") },
-            confirmButton = { TextButton({ signalInfo = null; onPlay(item.id); now = true }) { Text("Play & view signal path") } },
+            confirmButton = { TextButton({ signalInfo = null; onPlay(item.id); motion.open() }) { Text("Play & view signal path") } },
             dismissButton = { TextButton({ signalInfo = null }) { Text("Done") } })
     }
     removeFolder?.let { uri -> AlertDialog(onDismissRequest = { removeFolder = null }, title = { Text("Remove saved folder?") },
@@ -223,47 +300,144 @@ fun SonoraAppScaffold(
 }
 
 @Composable
-fun MiniPlayerBar(playback: PlaybackState, track: Track?, onOpen: () -> Unit, onToggle: () -> Unit, onNext: () -> Unit, hazeState: HazeState) {
-    GlassSurface(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(54.dp), shape = RoundedCornerShape(16.dp), hazeState = hazeState) {
-        Column(Modifier.fillMaxSize()) {
-            Row(Modifier.weight(1f).fillMaxWidth().clickable(onClick = onOpen).padding(start = 8.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                CoverArt(track, Modifier.size(38.dp), cornerRadius = 10.dp, pixels=128)
-                Column(Modifier.weight(1f).padding(horizontal = 9.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Text(playback.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, lineHeight = 17.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))
-                    Text(playback.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 14.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                IconButton(onToggle, Modifier.semantics { contentDescription = if (playback.playing) "Pause playback" else "Start playback" }) {
-                    AnimatedContent(
-                        targetState = playback.playing,
-                        transitionSpec = { fadeIn(tween(130)) togetherWith fadeOut(tween(90)) },
-                        label = "mini-player-play-pause",
-                    ) { playing -> Glyph(if (playing) Symbol.Pause else Symbol.Play) }
-                }
-                SymbolButton(Symbol.Next, "Next track", onNext, playback.queue.size > 1)
+fun MiniPlayerBar(
+    playback: PlaybackState, thumbnail: android.graphics.Bitmap?, onOpen: () -> Unit, onToggle: () -> Unit,
+    onNext: () -> Unit, backdrop: LayerBackdrop, pull: MiniPlayerPull, onPrevious: () -> Unit,
+    modifier: Modifier = Modifier, coverModifier: Modifier = Modifier,
+    positionMs: () -> Long = { playback.positionMs },
+) {
+    val presses = remember { MutableInteractionSource() }
+    val pressed by presses.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) .98f else 1f, tween(if (pressed) 80 else 160), label = "mini-player press")
+    Box(modifier.fillMaxWidth().padding(horizontal = GlassTokens.gutter).height(maxOf(54.dp, with(LocalDensity.current) { 31.sp.toDp() + 12.dp }))
+        .miniPlayerGestures(pull, onNext, onPrevious)
+        .semantics { customActions = listOf(CustomAccessibilityAction("Previous track") { onPrevious(); true }) }
+        .graphicsLayer { scaleX = scale; scaleY = scale }
+        .dockGlass(GlassTokens.mini, backdrop)
+        .clickable(interactionSource = presses, indication = null, onClickLabel = "Open Now Playing", onClick = onOpen)) {
+        Row(Modifier.fillMaxSize().padding(start = 8.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            CoverBitmap(thumbnail, coverModifier.size(38.dp), cornerRadius = 10.dp)
+            Column(Modifier.weight(1f).padding(horizontal = 9.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                MiniPlayerLine(playback.title, MaterialTheme.typography.titleSmall.copy(
+                    fontSize = 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold), Color.White)
+                MiniPlayerLine(playback.artist, MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 12.sp, lineHeight = 14.sp), Color.White.copy(alpha = .9f))
             }
-            LinearProgressIndicator(progress = { if (playback.durationMs > 0) (playback.positionMs.toFloat() / playback.durationMs).coerceIn(0f, 1f) else 0f },
-                modifier = Modifier.fillMaxWidth().height(2.dp), color = Color.White.copy(alpha = .65f), trackColor = Color.White.copy(alpha = .06f), gapSize = 0.dp, drawStopIndicator = {})
+            Glyph(Symbol.Down, Modifier.size(16.dp).graphicsLayer { rotationZ = 180f })
+            IconButton(onToggle, Modifier.semantics {
+                contentDescription = if (playback.playing) "Pause playback" else "Start playback"
+            }) {
+                if (playback.buffering) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                else Glyph(if (playback.playing) Symbol.Pause else Symbol.Play)
+            }
+            SymbolButton(Symbol.Next, "Next track", onNext, playback.queue.size > 1)
         }
+        LinearProgressIndicator(
+            progress = { if (playback.durationMs > 0) (positionMs().toFloat() / playback.durationMs).coerceIn(0f, 1f) else 0f },
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp),
+            color = Color.White.copy(alpha = .65f), trackColor = Color.White.copy(alpha = .06f),
+            gapSize = 0.dp, drawStopIndicator = {},
+        )
     }
 }
 
 @Composable
-private fun FloatingNavigation(selected: Int, hazeState: HazeState, onSelect: (Int) -> Unit) {
-    GlassSurface(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(58.dp), shape = RoundedCornerShape(29.dp), hazeState = hazeState) {
-        val indicator by animateFloatAsState(selected.toFloat(), spring(dampingRatio = .82f, stiffness = androidx.compose.animation.core.Spring.StiffnessMedium), label = "active tab")
-        BoxWithConstraints(Modifier.fillMaxSize().padding(5.dp)) {
-        val tabWidth = maxWidth / 4
-        Box(Modifier.offset { IntOffset((tabWidth * indicator).roundToPx(), 0) }.width(tabWidth).fillMaxHeight().background(Color.White.copy(alpha = .13f), RoundedCornerShape(24.dp)))
-        Row(Modifier.fillMaxSize()) {
-            listOf("Home" to Symbol.Home, "Library" to Symbol.Library, "Albums" to Symbol.Album, "Search" to Symbol.Search).forEachIndexed { index, (label, icon) ->
-                Surface(onClick = { onSelect(index) }, selected = selected == index, modifier = Modifier.weight(1f).fillMaxHeight(), shape = RoundedCornerShape(24.dp),
-                    color = Color.Transparent, contentColor = if (selected == index) Color.White else MaterialTheme.colorScheme.onSurfaceVariant) {
-                    Column(Modifier.fillMaxSize().padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Glyph(icon, Modifier.size(19.dp)); Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp))
+private fun MiniPlayerLine(text: String, style: TextStyle, color: Color) {
+    var overflow by remember(text) { mutableStateOf(false) }
+    val fade = if (!overflow) Modifier else Modifier
+        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithCache {
+            val width = minOf(size.width * .4f, 36.dp.toPx())
+            val rtl = layoutDirection == LayoutDirection.Rtl
+            val mask = Brush.horizontalGradient(listOf(Color.Black, Color.Transparent),
+                startX = if (rtl) width else size.width - width, endX = if (rtl) 0f else size.width)
+            onDrawWithContent { drawContent(); drawRect(mask, blendMode = BlendMode.DstIn) }
+        }
+    Text(text, modifier = fade, style = style, color = color, maxLines = 1, softWrap = false,
+        onTextLayout = { overflow = it.didOverflowWidth })
+}
+
+@Composable
+internal fun FloatingNavigation(selected: Int, backdrop: LayerBackdrop, onSelect: (Int) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val pill = remember { GlassPillMotion(scope, selected) }
+    val bar = rememberLayerBackdrop()
+    val tabs = rememberLayerBackdrop()
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val haptic = LocalHapticFeedback.current
+    val choose by rememberUpdatedState(onSelect)
+    val fill = Color(0x24FFFFFF)
+    val lifted = !LocalReducedEffects.current && android.os.Build.VERSION.SDK_INT >= 33 && !pill.isFlat
+    val reduceMotion = LocalReducedEffects.current || scope.coroutineContext[MotionDurationScale]?.scaleFactor == 0f
+    LaunchedEffect(selected, reduceMotion) {
+        pill.reduceMotion = reduceMotion
+        if (reduceMotion) pill.snapTo(selected) else pill.animateTo(selected)
+    }
+
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = GlassTokens.gutter).height(maxOf(58.dp, with(LocalDensity.current) { 12.sp.toDp() + 34.dp }))) {
+        val step = (maxWidth - 10.dp) / 4
+        SideEffect { pill.stepDp = step.value }
+        val rest = with(LocalDensity.current) { Size(step.toPx(), GlassTokens.touch.toPx()) }
+        val raised = rest * (67f / 48f)
+        val placement = Modifier.matchParentSize().padding(5.dp).pillPlacement(
+            center = {
+                val index = if (rtl) 3f - pill.position else pill.position
+                Offset((index + .5f) * rest.width, rest.height / 2)
+            },
+            size = { pill.liveSize(rest, raised) },
+        )
+        Box(Modifier.fillMaxSize().dockGlass(CircleShape, backdrop, if (lifted) bar else null)) {
+            if (!lifted) Box(placement.background(fill, CircleShape))
+            Row(Modifier.fillMaxSize().padding(5.dp).selectableGroup()
+                .then(if (lifted) Modifier.layerBackdrop(tabs) else Modifier)
+                .pointerInput(rtl, haptic) {
+                    var position = 0f
+                    var target = 0
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            position = pill.position.coerceIn(0f, 3f)
+                            target = position.roundToInt()
+                            pill.startDrag()
+                        },
+                        onDragCancel = { pill.release(pill.index) },
+                        onDragEnd = {
+                            val changed = target != pill.index
+                            pill.release(target)
+                            if (changed) choose(target)
+                        },
+                    ) { change, dx ->
+                        change.consume()
+                        position += dx * (if (rtl) -4f else 4f) / size.width
+                        val bounded = position.coerceIn(0f, 3f)
+                        pill.dragTo(bounded)
+                        if (target != bounded.roundToInt()) {
+                            target = bounded.roundToInt()
+                            haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        }
                     }
-                }
+                }) {
+                listOf("Home" to Symbol.Home, "Library" to Symbol.Library, "Albums" to Symbol.Album, "Search" to Symbol.Search)
+                    .forEachIndexed { index, (label, icon) ->
+                        val active = selected == index
+                        val presses = remember { MutableInteractionSource() }
+                        val pressed by presses.collectIsPressedAsState()
+                        val scale by animateFloatAsState(when {
+                            pressed -> .92f
+                            active -> 1.08f
+                            else -> 1f
+                        }, spring(.82f, 900f), label = "tab icon")
+                        Surface(onClick = { onSelect(index) }, selected = active, interactionSource = presses,
+                            modifier = Modifier.weight(1f).fillMaxHeight().semantics { role = Role.Tab }, shape = CircleShape,
+                            color = Color.Transparent, contentColor = if (active) GlassTokens.selected else GlassTokens.inactive) {
+                            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)) {
+                                Glyph(icon, Modifier.size(19.dp).graphicsLayer { scaleX = scale; scaleY = scale })
+                                Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp), maxLines = 1)
+                            }
+                        }
+                    }
             }
         }
-        }
+        if (lifted) GlassSelectionPill(pill, fill, backdrop, bar, tabs, placement)
     }
 }

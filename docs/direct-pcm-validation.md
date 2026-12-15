@@ -1,10 +1,12 @@
 # Direct PCM prototype: implementation and Redmi verification
 
+> Historical test. Raw device logs are kept locally. See the [v1.0 results](qa-and-performance-report.md) for the current build.
+
 ## Result
 
 **Implemented, built, installed, played, and inspected on Redmi. The requested DIRECT 96 kHz routing was NOT obtained.** Public support queries report direct bitstream support, but the active PCM track goes to a 48 kHz MIXER thread. These are separate findings, not contradictory success claims.
 
-Device: ADB `18c5350e`, status device, Redmi Note 13 Pro 5G / `2312DRA50G`, Android 16/API 36. Tests use `tools/fixtures/test-24-96000.flac`, 30 seconds, FLAC 24-bit/96 kHz/stereo. User confirmed audible sound for this Direct PCM test. This is listening confirmation, not a fidelity measurement. Original `com.sonora` was force-stopped; no properties, root settings, policy files, gain or vendor effects were changed.
+Device: ADB, status device, Redmi Note 13 Pro 5G / `2312DRA50G`, Android 16/API 36. Tests use `tools/fixtures/test-24-96000.flac`, 30 seconds, FLAC 24-bit/96 kHz/stereo. User confirmed audible sound for this Direct PCM test. This is listening confirmation, not a fidelity measurement. Original `com.sonora` was force-stopped; no properties, root settings, policy files, gain or vendor effects were changed.
 
 ## Implementation
 
@@ -33,7 +35,7 @@ Support packed24=4 (DIRECT_BITSTREAM_SUPPORTED) I32=4 (DIRECT_BITSTREAM_SUPPORTE
 
 Neither result is DIRECT_NOT_SUPPORTED or an offload bit. PCM encoding 21 (packed24) was selected. The framework constant name BITSTREAM_SUPPORTED does not mean this FLAC file was passed as compressed bitstream: libFLAC still decodes it to PCM.
 
-Final APK run: [logcat](device-logs/direct-final-logcat.txt), [AudioFlinger](device-logs/direct-final-flinger.txt), [audio policy](device-logs/direct-final-policy.txt). Session correlation:
+Final APK run: logcat, AudioFlinger, audio policy. Session correlation:
 
 ```text
 CLIENT AudioTrack rate=96000 channels=2 encoding=21 bufferFrames=30752 underruns=0 session=18945 routedDevice=2088
@@ -62,13 +64,13 @@ The policy log independently assigns session 18945 to output 37, flags 0x8 (deep
 
 The mismatch supports downstream framework resampling 96->48 kHz. In contrast to the previous AAudio run on AudioOut_D, this run uses deep-buffer AudioOut_25, whose reported processing format is packed24. Effect internals may still use float; vendor Volume listener and other effects remain visible. No bit-perfect or AudioFlinger bypass claim is made. No hidden/reflection API was used to force a private DIRECT flag; PERFORMANCE_MODE_NONE and successful support queries do not themselves request/guarantee that flag.
 
-Initial full run session 18929 completed with `Direct PCM EOF drained` and AudioTrack destructor/release logs. See [complete initial log](device-logs/direct-playback-complete-logcat.txt). Observed underruns, ring starvation, and decode errors were 0. Final-run completion is captured in final log. Activity did not crash during these runs.
+Initial full run session 18929 completed with `Direct PCM EOF drained` and AudioTrack destructor/release logs. See complete initial log. Observed underruns, ring starvation, and decode errors were 0. Final-run completion is captured in final log. Activity did not crash during these runs.
 
 ## Build and tests
 
-- `gradlew.bat :prototype:assembleDebug :prototype:lintDebug --console=plain`: **BUILD SUCCESSFUL in 19s**, 52 actionable tasks (3 executed / 49 up-to-date). [Build log](device-logs/direct-build.txt).
+- `gradlew.bat :prototype:assembleDebug :prototype:lintDebug --console=plain`: **BUILD SUCCESSFUL in 19s**, 52 actionable tasks (3 executed / 49 up-to-date). Build log.
 - Lint: **0 errors, 10 warnings**. Seven existing warnings remain; three InlinedApi warnings concern API31 encoding constants after a runtime API31 check, which lint does not infer through Kotlin check(). Kotlin also warns about the deprecated API29 boolean fallback. No warnings were suppressed.
-- Native tests run on ARM64 Redmi: **PASS, 18 assertions**, including packed24/I32 min/max/zero/negative packing plus existing alignment and fallback policy tests. [Test output](device-logs/direct-native-tests.txt). These are not fidelity or stress tests.
+- Native tests run on ARM64 Redmi: **PASS, 18 assertions**, including packed24/I32 min/max/zero/negative packing plus existing alignment and fallback policy tests. Test output. These are not fidelity or stress tests.
 - APK: `prototype/build/outputs/apk/debug/prototype-debug.apk`, SHA256 `D0183CB856A2D122CE50DF6C2085FA6967EAD263916B520E392ADC34B5522D8D`. Reinstalled successfully after the final build.
 
 ## Files changed

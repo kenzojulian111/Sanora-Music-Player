@@ -1,6 +1,12 @@
 ﻿package com.sonora.ui.library
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -26,7 +32,7 @@ fun LibraryBrowseScreen(
     onPlay: (List<Track>, String) -> Unit, onPlayGroup: (List<Track>, Boolean) -> Unit,
     onRefresh: () -> Unit, onAddFolder: () -> Unit, onRemoveFolder: (String) -> Unit,
     onCreate: () -> Unit, onPin: (String) -> Unit, hasPermission: Boolean,
-    onPermission: () -> Unit, onSettings: () -> Unit, showBack: Boolean = true,
+    onPermission: () -> Unit, onSettings: () -> Unit, showBack: Boolean = true, playing: Boolean,
 ) {
     val title = when (destination) {
         "tracks" -> "All tracks"; "albums" -> "Albums"; "artists" -> "Artists"
@@ -54,19 +60,41 @@ fun LibraryBrowseScreen(
             searchResults
         } else tracks
     }
+    val groups = remember(destination, displayed) {
+        if (destination == "albums" || destination == "cue") displayed.groupBy(::albumKey).entries.sortedBy { it.key.lowercase() }
+        else emptyList()
+    }
+    val hiResAlbums = remember(groups) { groups.filter { album -> album.value.any { it.isHiRes } } }
+    var hiResOnly by rememberSaveable(destination) { mutableStateOf(false) }
+    val filtered = hiResOnly && hiResAlbums.isNotEmpty()
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 16.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (showBack) SymbolButton(Symbol.Back, "Back to Library", onBack) else Spacer(Modifier.width(48.dp))
-            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (showBack) SymbolButton(Symbol.Back, "Back to Library", onBack) else Spacer(Modifier.width(12.dp))
+            Text(title, Modifier.weight(1f), style = if (showBack) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (hiResAlbums.isNotEmpty()) FilterChip(
+                selected = filtered, onClick = { hiResOnly = !filtered },
+                label = { Text("Hi-Res · ${hiResAlbums.size}", maxLines = 1) },
+                shape = RoundedCornerShape(50), border = null,
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = .12f),
+                    labelColor = MaterialTheme.colorScheme.primary, selectedContainerColor = MaterialTheme.colorScheme.primary,
+                    selectedLabelColor = Color.Black,
+                ),
+            )
             if (destination == "playlists") SymbolButton(Symbol.Plus, "Create local playlist", onCreate)
             else if (destination == "playlist") {
                 val pinned = library.playlists.find { it.id == selection }?.pinned == true
                 SymbolButton(Symbol.Pin, if (pinned) "Unpin playlist" else "Pin playlist", { selection?.let(onPin) })
             } else SymbolButton(Symbol.Refresh, "Rescan local library", onRefresh)
         }
-        if (destination == "search") OutlinedTextField(
-            query, onQuery, Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
-            placeholder = { Text("Tracks, albums, artists") }, singleLine = true,
+        val focus = LocalFocusManager.current
+        if (destination == "search") TextField(
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+            colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant),
+            value=query, onValueChange=onQuery, modifier=Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
+            placeholder = { Text("Search library and imports") }, singleLine = true,
             leadingIcon = { Glyph(Symbol.Search) }, shape = RoundedCornerShape(22.dp),
             trailingIcon = { if (query.isNotEmpty()) SymbolButton(Symbol.Close, "Clear search", { onQuery("") }) },
         )
@@ -79,24 +107,19 @@ fun LibraryBrowseScreen(
         }
         when (destination) {
             "albums", "cue" -> {
-                val groups = remember(displayed) { displayed.groupBy(::albumKey).toSortedMap() }
                 if (groups.isEmpty()) EmptyCollection(if (destination == "cue") "No CUE albums yet" else "Your albums live here", "Add a music folder to discover embedded artwork, metadata, and CUE sheets.", onAddFolder)
-                else LazyVerticalGrid(GridCells.Adaptive(144.dp), contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 148.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
-                    gridItems(groups.entries.toList(), key = { it.key }) { (key, tracks) ->
-                        Column(Modifier.clickable { onOpen(if (destination == "cue") "cueAlbum" else "album", key) }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            CoverArt(tracks.first(), Modifier.fillMaxWidth().aspectRatio(1f), cornerRadius = 20.dp)
-                            Text(tracks.first().album, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(tracks.first().albumArtist.ifBlank { tracks.first().artist }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                else key(filtered) { LazyVerticalGrid(GridCells.Fixed(2), contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = LocalDockClearance.current), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+                    gridItems(if (filtered) hiResAlbums else groups, key = { it.key }) { (key, tracks) ->
+                        AlbumCard(tracks) { onOpen(if (destination == "cue") "cueAlbum" else "album", key) }
                     }
-                }
+                } }
             }
-            "artists" -> LazyColumn(contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 148.dp)) {
+            "artists" -> LazyColumn(contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = LocalDockClearance.current)) {
                 val groups = library.tracks.groupBy { it.artist }.toSortedMap()
                 if (groups.isEmpty()) item { EmptyCollection("Meet your artists", "Scan local music to browse by artist.", onAddFolder) }
                 items(groups.entries.toList(), key = { it.key }) { (artist, tracks) -> CollectionRow(artist, "${tracks.size} tracks", tracks.first(), Symbol.Person) { onOpen("artist", artist) } }
             }
-            "folders" -> LazyColumn(contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 148.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            "folders" -> LazyColumn(contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 12.dp, bottom = LocalDockClearance.current), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 item {
                     Text("Music stays on your device. Folder access is remembered for future scans.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(14.dp))
@@ -114,41 +137,42 @@ fun LibraryBrowseScreen(
                     } }
                 }
             }
-            "playlists" -> LazyVerticalGrid(GridCells.Fixed(2), contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 148.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+            "playlists" -> LazyVerticalGrid(GridCells.Fixed(2), contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = LocalDockClearance.current), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
                 item { PlaylistCard("Liked Music", library.tracks.filter { it.id in library.favorites }, { onOpen("liked", null) }, liked = true) }
-                gridItems(library.playlists, key = { it.id }) { playlist ->
-                    val byId = library.tracks.associateBy { it.id }
-                    val tracks = library.playlistTracks.filter { it.playlistId == playlist.id }.mapNotNull { byId[it.trackId] }
-                    PlaylistCard(playlist.name, tracks, { onOpen("playlist", playlist.id) }, pinned = playlist.pinned)
+                gridItems(library.playlists.sortedByDescending { it.pinned }, key = { it.id }) { playlist ->
+                    PlaylistCard(playlist.name, library.playlistSongs(playlist.id), { onOpen("playlist", playlist.id) }, pinned = playlist.pinned)
                 }
             }
+            "search" -> SearchResults(query.trim(), displayed, library, currentId, playing, onOpen, onPlay)
             else -> if (displayed.isEmpty()) {
-                if (destination == "search") EmptyCollection(if (query.isBlank()) "Find your next listen" else "No local matches", if (query.isBlank()) "Search the music in your local library." else "Try another title, artist, or album.")
-                else EmptyCollection(if (destination == "liked") "Keep your favorites close" else "Nothing here yet", if (destination == "liked") "Tap the star in Now Playing to save a track." else "Add music from your device or choose tracks for this playlist.", if (destination in listOf("tracks", "folder")) onAddFolder else null)
-            } else LazyColumn(contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 148.dp)) {
-                items(displayed, key = { it.id }) { track -> LocalTrackRow(track, track.id == currentId) { onPlay(displayed, track.id) } }
+                EmptyCollection(if (destination == "liked") "Keep your favorites close" else "Nothing here yet", if (destination == "liked") "Tap the star in Now Playing to save a track." else "Add music from your device or choose tracks for this playlist.", if (destination in listOf("tracks", "folder")) onAddFolder else null)
+            } else LazyColumn(contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = LocalDockClearance.current)) {
+                items(displayed, key = { it.id }) { track -> LocalTrackRow(track, track.id == currentId, playing) { onPlay(displayed, track.id) } }
             }
         }
     }
 }
 
 @Composable
-fun LocalTrackRow(track: Track, active: Boolean, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        CoverArt(track, Modifier.size(52.dp), cornerRadius = 12.dp, pixels=128)
+fun LocalTrackRow(track: Track, active: Boolean, playing: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        CompactCover(track, active && playing)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
             Text("${track.artist} · ${track.formatLabel()}", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        SourcePill("LOCAL")
+        Spacer(Modifier.width(6.dp))
         Text(time(track.durationMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
-private fun CollectionRow(title: String, subtitle: String, track: Track?, symbol: Symbol, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        if (track != null) CoverArt(track, Modifier.size(54.dp)) else GlassSurface(Modifier.size(54.dp)) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Glyph(symbol) } }
+private fun CollectionRow(title: String, subtitle: String, track: Track?, symbol: Symbol, album: List<Track>? = null, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (track != null) CoverArt(track, Modifier.size(48.dp), cornerRadius = if (symbol == Symbol.Person) 24.dp else 8.dp, pixels = 128) else GlassSurface(Modifier.size(54.dp)) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Glyph(symbol) } }
         Column(Modifier.weight(1f)) { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium); Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (album != null) AlbumHiResMark(album)
         Glyph(Symbol.Chevron, Modifier.size(16.dp))
     }
 }
@@ -169,5 +193,81 @@ private fun EmptyCollection(title: String, detail: String, action: (() -> Unit)?
         Text(title, style = MaterialTheme.typography.titleLarge)
         Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         if (action != null) OutlinedButton(action) { Text("Add Music Folder") }
+    }
+}
+
+private enum class LocalFilter { All, Songs, Albums, Artists, Playlists }
+
+@Composable
+internal fun SearchResults(
+    query: String, songs: List<Track>, library: LibraryState, currentId: String?, playing: Boolean,
+    onOpen: (String, String?) -> Unit, onPlay: (List<Track>, String) -> Unit,
+) {
+    var filter by rememberSaveable { mutableStateOf(LocalFilter.All) }
+    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(LocalFilter.entries) { category ->
+            FilterChip(selected = category == filter, onClick = { filter = category }, label = { Text(category.name, style = MaterialTheme.typography.labelMedium) },
+                shape = RoundedCornerShape(50), border = null, colors = FilterChipDefaults.filterChipColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant, selectedContainerColor = Color.White,
+                    selectedLabelColor = Color.Black, labelColor = MaterialTheme.colorScheme.onSurface))
+        }
+    }
+    if (query.isBlank()) {
+        EmptyCollection("Find your next listen", "Search your library and imported playlists.")
+        return
+    }
+    val albumGroups = remember(library.tracks) { library.tracks.groupBy(::albumKey) }
+    val albums = remember(songs, query) { songs.filter { it.album.contains(query, true) }.distinctBy(::albumKey) }
+    val artists = remember(songs, query) { songs.filter { it.artist.contains(query, true) }.distinctBy { it.artist } }
+    val playlists = remember(library.playlists, query) { library.playlists.filter { it.name.contains(query, true) } }
+    val all = filter == LocalFilter.All
+    val limit = if (all) 3 else Int.MAX_VALUE
+    key(query, filter) {
+        LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = LocalDockClearance.current)) {
+            if (all || filter == LocalFilter.Songs || filter == LocalFilter.Playlists) item {
+                ImportedPlaylists(query, all || filter == LocalFilter.Songs, all || filter == LocalFilter.Playlists) {
+                    onPlay(listOf(it), it.id)
+                }
+            }
+            if ((all || filter == LocalFilter.Albums) && albums.isNotEmpty()) {
+                if (all) item { SearchHeading("Albums") { filter = LocalFilter.Albums } }
+                items(albums.take(limit), key = { "album:" + albumKey(it) }) { track ->
+                    val key = albumKey(track)
+                    val album = albumGroups[key]
+                    CollectionRow(track.album, track.albumArtist.ifBlank { track.artist }, album?.albumCover() ?: track, Symbol.Album, album) { onOpen("album", key) }
+                }
+            }
+            if ((all || filter == LocalFilter.Artists) && artists.isNotEmpty()) {
+                if (all) item { SearchHeading("Artists") { filter = LocalFilter.Artists } }
+                items(artists.take(limit), key = { "artist:" + it.artist }) { track ->
+                    CollectionRow(track.artist, "Artist", track, Symbol.Person) { onOpen("artist", track.artist) }
+                }
+            }
+            if ((all || filter == LocalFilter.Playlists) && playlists.isNotEmpty()) {
+                if (all) item { SearchHeading("Playlists") { filter = LocalFilter.Playlists } }
+                items(playlists.take(limit), key = { "playlist:" + it.id }) { playlist ->
+                    val tracks = library.playlistSongs(playlist.id)
+                    CollectionRow(playlist.name, "${tracks.size} tracks", tracks.firstOrNull(), Symbol.Library) { onOpen("playlist", playlist.id) }
+                }
+            }
+            if ((all || filter == LocalFilter.Songs) && songs.isNotEmpty()) {
+                if (all) item { SearchHeading("Songs") { filter = LocalFilter.Songs } }
+                items(songs, key = { "song:" + it.id }) { track -> LocalTrackRow(track, track.id == currentId, playing) { onPlay(songs, track.id) } }
+            }
+            if (when (filter) {
+                LocalFilter.All -> songs.isEmpty() && playlists.isEmpty()
+                LocalFilter.Albums -> albums.isEmpty()
+                LocalFilter.Artists -> artists.isEmpty()
+                LocalFilter.Playlists -> playlists.isEmpty()
+                LocalFilter.Songs -> songs.isEmpty()
+            }) item { EmptyCollection("No local matches", "Try a different search or category.") }
+        }
+    }
+}
+
+@Composable private fun SearchHeading(label: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+        Glyph(Symbol.Chevron, Modifier.size(16.dp))
     }
 }

@@ -9,6 +9,8 @@
  */
 package com.sonora.ui.components.backdrop
 
+import android.os.Build
+import androidx.annotation.RequiresApi
 import org.intellij.lang.annotations.Language
 
 sealed interface RuntimeShaderCache {
@@ -21,6 +23,7 @@ internal class RuntimeShaderCacheImpl : RuntimeShaderCache {
     private val runtimeShaders = mutableMapOf<String, RuntimeShader>()
 
     override fun obtainRuntimeShader(key: String, string: String): RuntimeShader {
+        if (Build.VERSION.SDK_INT < 33) error("AGSL requires Android 13")
         return runtimeShaders.getOrPut(key) { RuntimeShader(string) }
     }
 

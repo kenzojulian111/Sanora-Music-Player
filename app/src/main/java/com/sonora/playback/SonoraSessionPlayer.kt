@@ -15,7 +15,8 @@ import kotlinx.coroutines.sync.withLock
 
 /** Media3 session facade; this class never decodes or renders PCM. */
 class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val scope: CoroutineScope,
- private val requestFocus: ()->Boolean, private val recordListening: (String,Long,Long)->Unit = {_,_,_->}): SimpleBasePlayer(Looper.getMainLooper()) {
+ private val requestFocus: ()->Boolean, private val recordListening: (String,Long,Long)->Unit = {_,_,_->},
+ private val abandonFocus: ()->Unit = {}): SimpleBasePlayer(Looper.getMainLooper()) {
  private val controls=Mutex()
  private var items=emptyList<MediaItem>()
  private var index=0
@@ -31,7 +32,9 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
  private var lastHistoryPosition=0L
  private var historyCounted=false
  private var historyAccumulated=0L
- private var openVersion=0L
+ private var playVersion=0L
+ private var sourceVersion=0L
+ private var seekVersion=0L
  private val positionSupplier=SimpleBasePlayer.PositionSupplier {
   (coordinator.progress.value.positionMs-startMs()).coerceIn(0,duration().coerceAtLeast(0))
  }
@@ -52,30 +55,20 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
   }}}
   scope.launch { coordinator.activeEngineType.collectLatest { invalidateState() } }
   scope.launch { coordinator.playbackState.collectLatest { invalidateState() } }
+  scope.launch { coordinator.focusSuppressed.collectLatest { invalidateState() } }
 
-  scope.launch { coordinator.error.collectLatest { invalidateState() } }
+  scope.launch { coordinator.error.collectLatest { error ->
+   if (error != null) pauseSession()
+   invalidateState()
+  } }
   scope.launch {
-  var observedEnd=false
   while(isActive) {
    if(!PlaybackRuntime.gaplessPreopen.value && queuedIndex!=null) {
     controls.withLock {
      discardCommittedNext()
     }
    }
-   if(PlaybackRuntime.gaplessPreopen.value && prepared && !opening && ready && !nextAttempted && queuedIndex==null && coordinator.state.value in listOf(EngineState.Playing,EngineState.Draining)) {
-    nextAttempted=true
-    // Preopen promptly: short files can be fully decoded before the last two wall-clock seconds.
-    val candidate=if(repeat==REPEAT_MODE_ONE) index else if(index+1<items.size) index+1 else if(repeat==REPEAT_MODE_ALL && items.isNotEmpty()) 0 else -1
-    val next=items.getOrNull(candidate)
-    if(next!=null && (next.mediaMetadata.extras?.getLong("startMs",0) ?: 0)==0L && (items[index].mediaMetadata.extras?.getLong("endMs",-1) ?: -1)<0) {
-     controls.withLock {
-      val nextUri=next.localConfiguration!!.uri
-      val result=coordinator.setNextTrack(nextUri,next.localConfiguration?.mimeType)
-      if(result.isSuccess) queuedIndex=candidate
-      android.util.Log.i("SonoraSessionPlayer", "queue-next index=$candidate success=${result.isSuccess} reason=${result.exceptionOrNull()?.message}")
-     }
-    }
-   }
+   if(ready && !nextAttempted && !opening) controls.withLock { preopenNext() }
    val now=android.os.SystemClock.elapsedRealtime()
    val id=items.getOrNull(index)?.mediaId
    val currentPosition=coordinator.progress.value.positionMs
@@ -88,14 +81,28 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
     if(historyAccumulated>=1000) {id?.let {recordListening(it,0,historyAccumulated)};historyAccumulated=0}
    }
    historyAt=now;lastHistoryPosition=currentPosition
-   val ended=coordinator.state.value==EngineState.Stopped && prepared && !opening
-   val end=items.getOrNull(index)?.mediaMetadata?.extras?.getLong("endMs",-1) ?: -1
-   val cueEnd=end>0 && coordinator.progress.value.positionMs>=end
-   if((ended || cueEnd) && ready && !observedEnd) {observedEnd=true;controls.withLock {advance()}}
-   if(!ended && !cueEnd) observedEnd=false
+   if (atEnd()) controls.withLock { if (atEnd()) advance() }
    invalidateState();delay(100)
   }
  }}
+ private suspend fun preopenNext() {
+  if (!PlaybackRuntime.gaplessPreopen.value || !prepared || !ready || nextAttempted || queuedIndex!=null || coordinator.focusSuppressed.value) return
+  if (coordinator.state.value!=EngineState.Playing && coordinator.state.value!=EngineState.Draining) return
+  nextAttempted=true
+  // Short files can be fully decoded before the last two wall-clock seconds.
+  val candidate=if(repeat==REPEAT_MODE_ONE) index else if(index+1<items.size) index+1 else if(repeat==REPEAT_MODE_ALL) 0 else return
+  val next=items.getOrNull(candidate) ?: return
+  if ((next.mediaMetadata.extras?.getLong("startMs",0) ?: 0)!=0L || (items[index].mediaMetadata.extras?.getLong("endMs",-1) ?: -1)>=0) return
+  val config=next.localConfiguration ?: return
+  val result=coordinator.setNextTrack(config.uri,config.mimeType)
+  if(result.isSuccess) queuedIndex=candidate
+  android.util.Log.i("SonoraSessionPlayer", "queue-next index=$candidate success=${result.isSuccess} reason=${result.exceptionOrNull()?.message}")
+ }
+ private fun atEnd(): Boolean {
+  if (!ready || opening || !prepared || coordinator.focusSuppressed.value || coordinator.error.value != null) return false
+  val end=items.getOrNull(index)?.mediaMetadata?.extras?.getLong("endMs",-1) ?: -1
+  return coordinator.state.value==EngineState.Stopped || end>0 && coordinator.progress.value.positionMs>=end
+ }
  private fun startMs()=items.getOrNull(index)?.mediaMetadata?.extras?.getLong("startMs",0) ?: 0
  private fun duration(): Long {
   val end=items.getOrNull(index)?.mediaMetadata?.extras?.getLong("endMs",-1) ?: -1
@@ -118,12 +125,13 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
    playlistData=items.mapIndexed { i,item -> val currentCover=cover?.takeIf {i==index && item.mediaId==coverId}
     val display=if(currentCover==null) item else item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon()
      .setArtworkData(currentCover,MediaMetadata.PICTURE_TYPE_FRONT_COVER).build()).build()
-    MediaItemData.Builder("$i:${item.mediaId}").setMediaItem(display)
+    MediaItemData.Builder(item.entryKey(i)).setMediaItem(display)
     .setIsSeekable(i==index && canSeek).setDurationUs(if(i==index && duration>0) duration*1000 else C.TIME_UNSET).build() }
   }
   val result=State.Builder().setAvailableCommands(commands)
    .setPlaylist(playlistData)
    .setPlayWhenReady(ready,PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+   .setPlaybackSuppressionReason(if(coordinator.focusSuppressed.value) PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS else PLAYBACK_SUPPRESSION_REASON_NONE)
    .setPlaybackState(playback).setRepeatMode(repeat).setShuffleModeEnabled(shuffle)
    .setContentPositionMs(positionSupplier)
    .setIsLoading(playback==STATE_BUFFERING)
@@ -139,22 +147,48 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
   return future
  }
  private suspend fun open(position: Long=0) {
+  val version=sourceVersion
   val item=items.getOrNull(index) ?: return
   val uri=item.localConfiguration?.uri ?: return
-  queuedIndex=null;nextAttempted=false;opening=true;val version=++openVersion
+  queuedIndex=null;nextAttempted=false;opening=true
   prepared=false
   val result=try {coordinator.openTrack(uri,PlaybackRuntime.fallback.value,item.localConfiguration?.mimeType)} finally {opening=false}
-  if(version!=openVersion) return
+  if(version!=sourceVersion) return
   prepared=result.isSuccess
   if(result.isSuccess) {
    val extras=item.mediaMetadata.extras;val frame=extras?.getLong("startFrame",0) ?: 0;val rate=extras?.getInt("sourceRate",0) ?: 0
-   if(frame>0 && position==0L) coordinator.seekToFrame(frame,rate) else if(position+startMs()>0) coordinator.seekToMs(position+startMs());if(ready && requestFocus()) coordinator.play()}
+   prepared=when {
+    frame>0 && position==0L -> coordinator.seekToFrame(frame,rate).isSuccess
+    position+startMs()>0 -> coordinator.seekToMs(position+startMs()).isSuccess
+    else -> true
+   }
+   if(prepared && ready && version==sourceVersion) playWithFocus()
+  }
  }
- override fun handleSetMediaItems(mediaItems: List<MediaItem>,startIndex: Int,startPositionMs: Long): ListenableFuture<*> = action {
-  items=mediaItems;index=if(items.isEmpty()) 0 else startIndex.coerceIn(0,items.lastIndex);prepared=false
-  if(items.isNotEmpty()) open(startPositionMs.takeIf {it!=C.TIME_UNSET} ?: 0) else coordinator.stop()
+ private fun playWithFocus() {
+  if(requestFocus()) coordinator.play() else ready=false
  }
- override fun handlePrepare(): ListenableFuture<*> = action {if(!prepared && items.isNotEmpty()) open()}
+ private fun pauseSession() {
+  playVersion++
+  ready=false
+  coordinator.pause()
+  abandonFocus()
+ }
+ override fun handleSetMediaItems(mediaItems: List<MediaItem>,startIndex: Int,startPositionMs: Long): ListenableFuture<*> {
+  val version=++sourceVersion
+  seekVersion++
+  coordinator.cancelPendingOpen()
+  return action {
+   items=mediaItems;index=if(items.isEmpty()) 0 else startIndex.coerceIn(0,items.lastIndex);prepared=false
+   queuedIndex=null;nextAttempted=false
+   if(version!=sourceVersion) return@action
+   if(items.isNotEmpty()) open(startPositionMs.takeIf {it!=C.TIME_UNSET} ?: 0) else {pauseSession();coordinator.release()}
+  }
+ }
+ override fun handlePrepare(): ListenableFuture<*> {
+  val version=sourceVersion
+  return action {if(version==sourceVersion && !prepared && items.isNotEmpty()) open()}
+ }
  override fun handleAddMediaItems(index: Int,mediaItems: List<MediaItem>): ListenableFuture<*> = action {
   if(mediaItems.isEmpty()) return@action
   val position=(coordinator.progress.value.positionMs-startMs()).coerceAtLeast(0)
@@ -166,18 +200,27 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
   queuedIndex=null;nextAttempted=false
   if(committed) open(position)
  }
- override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> = action {
-  ready=playWhenReady
-  if(ready) {
-   if(!prepared || coordinator.state.value==EngineState.Stopped) open()
-   if(prepared && requestFocus()) coordinator.play() else if(prepared) ready=false
-  } else coordinator.pause()
+ override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+  // A noisy or user pause must revoke play even while a suspended open holds controls.
+  if(!playWhenReady) pauseSession()
+  val version=playVersion
+  val source=sourceVersion
+  return action {
+   if(!playWhenReady || version!=playVersion) return@action
+   ready=true
+   if(source!=sourceVersion) return@action
+   if(!prepared || coordinator.error.value!=null || coordinator.state.value==EngineState.Stopped) open() else playWithFocus()
+  }
  }
- override fun handleSeek(mediaItemIndex: Int,positionMs: Long,seekCommand: Int): ListenableFuture<*> = action {
-  val target=mediaItemIndex.coerceIn(0,(items.size-1).coerceAtLeast(0))
-  val ms=positionMs.takeIf {it!=C.TIME_UNSET} ?: 0
-  // A committed decoder boundary must be discarded by reopen before a manual seek/skip.
-  if(queuedIndex!=null) {queuedIndex=null;index=target;open(ms)} else if(target!=index) {index=target;open(ms)} else coordinator.seekToMs(ms+startMs())
+ override fun handleSeek(mediaItemIndex: Int,positionMs: Long,seekCommand: Int): ListenableFuture<*> {
+  val version=++seekVersion
+  return action {
+   if(version!=seekVersion || items.isEmpty()) return@action
+   val target=mediaItemIndex.coerceIn(0,items.lastIndex)
+   val ms=positionMs.takeIf {it!=C.TIME_UNSET} ?: 0
+   // A committed decoder boundary must be discarded by reopen before a manual seek/skip.
+   if(!prepared || queuedIndex!=null || target!=index) {index=target;open(ms)} else coordinator.seekToMs(ms+startMs())
+  }
  }
  private suspend fun advance() {
   if(repeat==REPEAT_MODE_ONE) {open();return}
@@ -187,12 +230,21 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
    if(previousItem?.localConfiguration?.uri==nextItem.localConfiguration?.uri && (nextItem.mediaMetadata.extras?.getLong("startFrame",0) ?: 0)>0 && queuedIndex==null) {
     index=next;nextAttempted=false
     val extras=nextItem.mediaMetadata.extras!!
-    coordinator.seekToFrame(extras.getLong("startFrame"),extras.getInt("sourceRate"));coordinator.play()
+    if(coordinator.seekToFrame(extras.getLong("startFrame"),extras.getInt("sourceRate")).isSuccess && ready) coordinator.play()
    } else {index=next;open()}
-  } else if(repeat==REPEAT_MODE_ALL) {index=0;open()} else {ready=false;coordinator.pause()}
+  } else if(repeat==REPEAT_MODE_ALL) {index=0;open()} else pauseSession()
  }
- override fun handleStop(): ListenableFuture<*> = action {ready=false;prepared=false;coordinator.stop()}
- override fun handleRelease(): ListenableFuture<*> = action {ready=false;coordinator.release()}
+ override fun handleStop(): ListenableFuture<*> {
+  sourceVersion++;seekVersion++
+  playVersion++;ready=false;coordinator.stop();abandonFocus()
+  return action {prepared=false;queuedIndex=null;nextAttempted=false}
+ }
+ override fun handleRelease(): ListenableFuture<*> {
+  sourceVersion++;seekVersion++
+  coordinator.cancelPendingOpen()
+  pauseSession()
+  return action {coordinator.release()}
+ }
   private suspend fun discardCommittedNext() {if(queuedIndex!=null && coordinator.setNextTrack(null).isSuccess) queuedIndex=null}
   override fun handleSetRepeatMode(repeatMode: Int): ListenableFuture<*> = action {repeat=repeatMode;discardCommittedNext();nextAttempted=false}
  private var coverId:String?=null

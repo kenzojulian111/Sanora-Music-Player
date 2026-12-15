@@ -1,4 +1,3 @@
-// Adapted from Mochy Music (realidkroo), GPL-3.0.
 package com.sonora.ui.theme
 
 import androidx.compose.ui.graphics.Color
