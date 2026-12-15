@@ -10,6 +10,7 @@
 <p align="center">
   <a href="https://github.com/kenzojulian111/Sanora-Music-Player/releases/tag/v1.0">Release notes and SHA-256</a> ·
   <a href="#start-listening">Quick start</a> ·
+  <a href="#version-benchmarks">Benchmarks</a> ·
   <a href="#compare-players">Compare players</a> ·
   <a href="#build-from-source">Build from source</a>
 </p>
@@ -60,6 +61,19 @@ Spotify supplies the track list. Playback depends on a match in your library or 
 - **Privacy** · Local playback needs no account. Optional online lyrics searches send details such as the title and artist to the provider you choose. Your music files stay on your device.
 
 The **Hi-Res** badge identifies FLAC files with a bit depth of at least 24 bits and a sample rate of at least 96 kHz. **MIX** means only some tracks on the album qualify. Check Signal Path to see whether the output retains the source rate.
+
+## Version benchmarks
+
+![Redmi debug builds compared. The local v1.2.1 build took longer to launch and render frames during tab switches and album scrolling. Memory use was slightly lower in both scenarios.](docs/screenshots/redmi-versions.png)
+
+<details>
+<summary>How we measured startup, frame time and memory</summary>
+
+We repeated the [v1.0 UI tests](docs/qa-and-performance-report.md#startup-and-ui-performance) on the same Redmi using the installed v1.2.1 debug build. For v1.0 we used the revised UI rows. We averaged `am start -W` TotalTime after force-stopping the app before each launch.
+
+After a warm-up, we reset `gfxinfo` before each scenario. We cycled through Home → Library → Albums → Search → Home, then tested the album grid separately with alternating 400 ms swipes. We sampled total PSS with `dumpsys meminfo` after each scenario. The sessions ran on different days, so background activity and cache state may account for some of the difference.
+
+</details>
 
 ## Compare players
 
