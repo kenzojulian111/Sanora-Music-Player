@@ -1,4 +1,16 @@
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose"); id("com.google.devtools.ksp") }
+
+// Release signing (optional, gitignored keystore.properties + *.jks at repo
+// root): when present, the release build is signed with it; when absent,
+// assembleRelease stays unsigned. See keystore.properties.example.
+val releaseProps = mutableMapOf<String, String>()
+rootProject.file("keystore.properties").takeIf { it.exists() }?.useLines { lines ->
+    lines.forEach { line ->
+        val parts = line.split("=", limit = 2)
+        if (parts.size == 2) releaseProps[parts[0].trim()] = parts[1].trim()
+    }
+}
+val hasReleaseKey = releaseProps["storeFile"] != null
 android {
  sourceSets.getByName("androidTest").assets.srcDir("$projectDir/schemas")
  namespace = "com.sonora"
@@ -42,6 +54,24 @@ android {
    if (providers.gradleProperty("sonoraUniversal").orNull == "true") {
     abiFilters += listOf("armeabi-v7a", "x86", "x86_64")
    }
+  }
+ }
+ signingConfigs {
+  create("release") {
+   if (hasReleaseKey) {
+    storeFile = rootProject.file(releaseProps.getValue("storeFile"))
+    storePassword = releaseProps["storePassword"]
+    keyAlias = releaseProps["keyAlias"]
+    keyPassword = releaseProps["keyPassword"]
+   }
+  }
+ }
+ buildTypes {
+  release {
+   isMinifyEnabled = true
+   isShrinkResources = true
+   proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+   if (hasReleaseKey) signingConfig = signingConfigs.getByName("release")
   }
  }
  packaging.resources.merges += setOf("META-INF/CONTRIBUTORS.md", "META-INF/LICENSE.md")
