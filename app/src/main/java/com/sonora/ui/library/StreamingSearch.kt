@@ -9,8 +9,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import com.sonora.addon.AddonSong
 import com.sonora.player.AddonSearchUiState
+import com.sonora.ui.GlassSurface
+import com.sonora.playback.DriveLink
 import com.sonora.player.YtmSearchUiState
 import com.sonora.ui.time
 import com.sonora.ytm.YtmSong
@@ -150,4 +156,57 @@ internal fun LazyListScope.streamingSearchItems(
             }
         }
     }
+}
+
+/** Card at the top of Search that opens the Drive link import dialog. */
+@androidx.compose.runtime.Composable
+internal fun DriveImportSection(onPlayDrive: (String) -> Unit) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    GlassSurface(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Google Drive", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Paste a shared Drive link and stream it like a local track.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton({ open = true }, Modifier.fillMaxWidth()) { Text("Import Drive link") }
+        }
+    }
+    if (open) DriveImportDialog({ open = false }, onPlayDrive)
+}
+
+/** Paste-a-link import for a shared Google Drive audio file, like Import Spotify. */
+@androidx.compose.runtime.Composable
+internal fun DriveImportDialog(onDismiss: () -> Unit, onPlayDrive: (String) -> Unit) {
+    var link by rememberSaveable { mutableStateOf("") }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Import Drive link") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    link, { link = it; error = null },
+                    label = { Text("Google Drive shared-file link") },
+                    placeholder = { Text("https://drive.google.com/file/d/...") },
+                    isError = error != null,
+                )
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                Text(
+                    "The file must be shared as anyone with the link. It streams like a local track.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
+        confirmButton = {
+            TextButton({
+                val id = DriveLink.parseId(link)
+                if (id == null) error = "That does not look like a Google Drive shared-file link."
+                else { onPlayDrive(id); onDismiss() }
+            }) { Text("Import") }
+        },
+    )
 }

@@ -64,9 +64,6 @@ fun LibraryHome(
             }
         }
         item {
-            ImportedPlaylists(onPlay = onImportedPlay)
-        }
-        item {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Listening experience", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)

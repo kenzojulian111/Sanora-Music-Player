@@ -67,7 +67,10 @@ fun LibraryBrowseScreen(
             "artist" -> library.tracks.filter { it.artist == selection }
             "folder" -> library.tracks.filter { it.folder == selection }
             "cue" -> library.tracks.filter { it.endFrame != null }
-            else -> library.tracks
+            // Streamed plays are registered in the library only so Recents,
+            // Replay and search can count them; keep them out of the local
+            // browse lists (tracks/albums/artists/cue share this branch).
+            else -> library.tracks.filter { it.folder != "Streamed" }
         }
         if (destination == "search") {
             searchResults
@@ -161,6 +164,7 @@ fun LibraryBrowseScreen(
             }
             "search" -> key(query) {
                 LazyColumn(Modifier.fillMaxSize()) {
+                    item(key = "drive-import") { DriveImportSection(onPlayDrive) }
                     searchResultsItems(
                         query.trim(), displayed, library, searchAlbumGroups, currentId, playing, onOpen, onPlay,
                         searchFilter, { searchFilter = it },

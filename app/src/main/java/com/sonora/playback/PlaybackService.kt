@@ -119,7 +119,13 @@ class PlaybackService: MediaSessionService() {
     val now=System.currentTimeMillis()
     if(count>0) plays.begin(id,now)
     plays.add(id,ms,now)?.let {(event,delta) ->
-     db.withTransaction {db.history().put(event.copy(title = snap?.title.orEmpty(), artist = snap?.artist.orEmpty(), album = snap?.album.orEmpty(), artworkUri = snap?.artworkUri));db.library().record(id,if(event.listenedDurationMs==delta) 1 else 0,delta,now)}
+     db.withTransaction {db.history().put(event.copy(title = snap?.title.orEmpty(), artist = snap?.artist.orEmpty(), album = snap?.album.orEmpty(), artworkUri = snap?.artworkUri))
+      // Streamed tracks (YouTube Music, addons, Drive) are not in the local
+      // library; registering the snapshot once they have genuinely played
+      // lets Recents and Replay count them like local songs.
+      if (snap != null && snap.folder == "Streamed" && db.library().trackById(id) == null) {
+       db.library().put(listOf(com.sonora.data.TrackEntity.from(snap)))
+      };db.library().record(id,if(event.listenedDurationMs==delta) 1 else 0,delta,now)}
     }
    }
   }

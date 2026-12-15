@@ -95,9 +95,6 @@ fun HomeScreen(
                     mostPlayed, Color(0xFF39302A)) { if (mostPlayed.isNotEmpty()) onPlay(mostPlayed) else moodMessage = "Listen to a local track for at least 15 seconds to start your mix." } }
             }
         }
-        item {
-            ImportedPlaylists { onPlay(listOf(it)) }
-        }
         // YouTube Music home feed (signed-in only; sections simply do not
         // render with no data, so a signed-out or offline Home is unchanged).
         // Layout follows the shelf's own shape, like the real thing: wide
@@ -211,7 +208,13 @@ fun HomeScreen(
                 // next page peeks in from the right edge.
                 val columns = remember(recent) { recent.chunked(8) }
                 val pager = rememberPagerState(pageCount = { columns.size })
-                HorizontalPager(pager, contentPadding = PaddingValues(horizontal = 24.dp), pageSpacing = 16.dp, modifier = Modifier.fillMaxWidth().height((64 * minOf(4, (recent.size + 1) / 2) - 8).dp)) { page ->
+                // Vertical cards: square cover + title/artist block. The pager
+                // height must fit those rows or they overlap each other.
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val cellWidth = (maxWidth - 48.dp - 12.dp) / 2
+                    val rowHeight = cellWidth + 60.dp
+                    val rows = minOf(4, (recent.size + 1) / 2)
+                    HorizontalPager(pager, contentPadding = PaddingValues(horizontal = 24.dp), pageSpacing = 16.dp, modifier = Modifier.fillMaxWidth().height(rowHeight * rows + 8.dp * (rows - 1))) { page ->
                     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         columns[page].chunked(2).forEach { pair ->
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -220,6 +223,7 @@ fun HomeScreen(
                             }
                         }
                     }
+                }
                 }
                 if (columns.size > 1) Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.Center) { repeat(columns.size) { i -> Box(Modifier.padding(horizontal = 3.dp).size(4.dp).clip(CircleShape).background(if (pager.currentPage == i) Color.White else Color(0xFF45454C))) } }
             }
@@ -291,22 +295,48 @@ fun HomeScreen(
 
 @Composable private fun RecentRow(track: Track, active: Boolean, playing: Boolean, onPlay: () -> Unit, onEnqueue: (Boolean) -> Unit, onInfo: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).combinedClickable(onClick = onPlay, onLongClick = { menu = true }), verticalAlignment = Alignment.CenterVertically) {
-        CompactCover(track, active && playing)
-        SourcePill("LOCAL")
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(track.title, color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-            Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+    // Vertical card for the two-column Recents grid: cover on top with the
+    // source pill and menu overlaid, title/artist below. (A horizontal row
+    // here squeezed the text column to a few pixels in a half-width cell.)
+    Column(Modifier.fillMaxWidth().combinedClickable(onClick = onPlay, onLongClick = { menu = true })) {
         Box {
-            SymbolButton(Symbol.More, "Options for ${track.title}", { menu = true })
-            DropdownMenu(menu, { menu = false }) {
-                DropdownMenuItem(text = { Text("Play Next") }, onClick = { onEnqueue(true); menu = false })
-                DropdownMenuItem(text = { Text("Add to Queue") }, onClick = { onEnqueue(false); menu = false })
-                DropdownMenuItem(text = { Text("View Signal Info") }, onClick = { onInfo(); menu = false })
+            CoverArt(track, Modifier.fillMaxWidth().aspectRatio(1f), cornerRadius = 12.dp, pixels = 400)
+            Box(Modifier.align(Alignment.BottomStart).padding(8.dp)) { SourcePill(sourceLabel(track)) }
+            Box(Modifier.align(Alignment.TopEnd)) {
+                SymbolButton(Symbol.More, "Options for ${track.title}", { menu = true })
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem(text = { Text("Play Next") }, onClick = { onEnqueue(true); menu = false })
+                    DropdownMenuItem(text = { Text("Add to Queue") }, onClick = { onEnqueue(false); menu = false })
+                    DropdownMenuItem(text = { Text("View Signal Info") }, onClick = { onInfo(); menu = false })
+                }
+            }
+            if (active && playing) {
+                Text(
+                    "♪", Modifier.align(Alignment.BottomEnd).padding(8.dp),
+                    color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium,
+                )
             }
         }
+        Text(
+            track.title,
+            Modifier.padding(top = 8.dp),
+            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            track.artist,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
+}
+
+private fun sourceLabel(track: Track): String = when {
+    track.id.startsWith("ytm:") || track.uri.startsWith("ytm:") -> "YTM"
+    track.id.startsWith("qobuz:") || track.uri.startsWith("qobuz:") -> "QOBUZ"
+    track.id.startsWith("addon:") || track.uri.startsWith("addon:") -> "ADDON"
+    track.id.startsWith("drive:") || track.uri.startsWith("drive:") -> "DRIVE"
+    else -> "LOCAL"
 }
 
 private fun YtmShelfItem.toYtmSong(): YtmSong = YtmSong(
