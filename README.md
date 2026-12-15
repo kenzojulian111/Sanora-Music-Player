@@ -2,22 +2,36 @@
   <img src="branding/sonora.svg" alt="SONORA logo" width="112">
 </p>
 <h1 align="center">SONORA</h1>
-<p align="center">A local FLAC player for Android with synced lyrics, offline Romaji, and a live view of your audio path.</p>
+<p align="center">Play your FLAC library on Android, follow synced lyrics with offline Romaji, and see where the sample rate changes.</p>
 <p align="center">
   <strong><a href="https://github.com/kenzojulian111/Sanora-Music-Player/releases/download/v1.0/SONORA-v1.0.apk">Download SONORA 1.0 for Android · APK</a></strong><br>
   Android 8.0+ · ARM64 · 29.2 MiB · GPL v3
 </p>
 <p align="center">
   <a href="https://github.com/kenzojulian111/Sanora-Music-Player/releases/tag/v1.0">Release notes and SHA-256</a> ·
-  <a href="docs/qa-and-performance-report.md">Redmi test results</a> ·
-  <a href="docs/engine-comparison.md">Compare audio engines</a>
+  <a href="#start-listening">Quick start</a> ·
+  <a href="#compare-players">Compare players</a> ·
+  <a href="#build-from-source">Build from source</a>
 </p>
 
-| Home | Now Playing | Lyrics focus | Signal Path |
-|:---:|:---:|:---:|:---:|
-| ![Local album and track picks](docs/screenshots/sonora-v1-home-redmi.png) | ![Playing a 24-bit FLAC track](docs/screenshots/sonora-v1-player-redmi.png) | ![Japanese lyrics with Romaji](docs/screenshots/sonora-v1-lyrics-redmi.png) | ![96 kHz source and 48 kHz app stream](docs/screenshots/sonora-v1-signal-redmi.png) |
+## Inside SONORA
 
-Captured on a Redmi Note 13 Pro 5G. Open a screenshot for a closer look, or explore the [album grid](docs/screenshots/sonora-phase8-albums-redmi.png) and [search results](docs/screenshots/sonora-phase8-search-redmi.png).
+| Home | Albums | Vinyl | Poster |
+|:---:|:---:|:---:|:---:|
+| ![Home with album picks and song mixes](docs/screenshots/player-home.jpg) | ![Album grid with FLAC bit depth labels](docs/screenshots/player-albums.jpg) | ![Vinyl layout with record and tonearm](docs/screenshots/player-vinyl.jpg) | ![Poster layout with artwork above playback controls](docs/screenshots/player-poster.jpg) |
+
+These screens show the **1.2.1 development build**. The [published APK](https://github.com/kenzojulian111/Sanora-Music-Player/releases/tag/v1.0) is **1.0**.
+
+<details>
+<summary>See Vinyl in landscape and compare the original v1.0 screens</summary>
+
+![Landscape Vinyl with the record on the left and playback controls on the right](docs/screenshots/player-landscape.jpg)
+
+| v1.0 Home | Now Playing | Synced lyrics | Signal Path |
+|:---:|:---:|:---:|:---:|
+| ![Local album picks](docs/screenshots/sonora-v1-home-redmi.png) | ![Playing 24-bit FLAC](docs/screenshots/sonora-v1-player-redmi.png) | ![Japanese lyrics with Romaji](docs/screenshots/sonora-v1-lyrics-redmi.png) | ![96 kHz source and 48 kHz app stream](docs/screenshots/sonora-v1-signal-redmi.png) |
+
+</details>
 
 ## Start listening
 
@@ -27,12 +41,16 @@ Captured on a Redmi Note 13 Pro 5G. Open a screenshot for a closer look, or expl
 
 **Switching from a debug build?** Export your playlists and listening history in Settings first. Android blocks updates signed with a different key, and uninstalling clears local app data. After installing the release, grant folder access again and restore your JSON backup.
 
-## What's New Since v1.0
+## What changed since v1.0?
 
-- **Streaming & Waterfall Playback**: Added Qobuz FLAC streaming (`QobuzApiClient`, `HttpFlacInputSource` with `libFLAC`), YouTube Music WebView cookie login + `InnerTube` (`YtmInnerTubeClient`, `YtmCatalogProvider`, Opus/AAC stream resolution), and automatic **Local FLAC → Qobuz → YouTube Music** waterfall resolution.
-- **Stateless Spotify Playlist Import**: Import public Spotify playlists without logging in to Spotify (`SpotifyPublicPlaylistParser`) and match tracks against your local library or connected streaming providers.
-- **DSP & Equalizer Bridge**: Added `SonoraDspAudioProcessor` (Media3 → `PcmRing` passthrough and optional EQ) alongside the Squig Equalizer sheet.
-- **Connected Services UI**: Manage Qobuz, YouTube Music (with profile switching), and MediaSession Companion directly from Settings.
+| | v1.0 APK | v1.2.1 source |
+|---|---|---|
+| Now Playing | Original player with lyrics and queue | Choose Default, Vinyl or Poster, with a two-pane landscape view |
+| Playlists | Build playlists from local tracks | Import public Spotify playlists without a Spotify login and match tracks by title, artist and duration |
+| Sources | Local music folders | The resolver checks local FLAC first, then Qobuz and YouTube Music when available |
+| Audio controls | Auto routing, Direct PCM and AAudio | Adds the Squig equalizer and DSP controls |
+
+Spotify supplies the track list. Playback depends on a match in your library or a connected service. See the [1.2 engineering notes](docs/CHANGELOG_1.2.md) for implementation and device tests.
 
 ## Features
 
@@ -41,26 +59,30 @@ Captured on a Redmi Note 13 Pro 5G. Open a screenshot for a closer look, or expl
 - **Lyrics** · Read embedded lyrics or sidecar `.lrc` files, display Romaji offline, and cache lyrics by provider. During playback, controls slide away after five seconds of inactivity in Lyrics. Tap once to bring them back without seeking.
 - **Privacy** · Local playback needs no account. Optional online lyrics searches send details such as the title and artist to the provider you choose. Your music files stay on your device.
 
-The **Hi-Res** badge identifies FLAC files with a bit depth of at least 24 bits and a sample rate of at least 96 kHz. **MIX** means only some tracks on the album qualify. Check Signal Path to see whether the output retains the source rate. On our Redmi, SONORA converted 96 kHz to 48 kHz for both the speaker and wired headphones.
+The **Hi-Res** badge identifies FLAC files with a bit depth of at least 24 bits and a sample rate of at least 96 kHz. **MIX** means only some tracks on the album qualify. Check Signal Path to see whether the output retains the source rate.
 
-## Redmi test results
+## Compare players
 
-| Check | Result |
-|---|---|
-| Redmi 2312DRA50G · Android 16 · HyperOS 3 | 219 tracks, 159 albums, 101 artists |
-| JVM and Android instrumentation tests | 86 passed, 0 failed, 0 skipped |
-| Two native C++ suites | Both passed, including 100 rapid seeks and 50 file switches |
-| Cold launch · debug build | 1,822 and 1,827 ms |
-| 95th percentile frame time · debug build | 13 ms in Albums, 26 ms switching tabs, 48 ms in Lyrics |
-| Native audio counters at inspection | 0 underruns, 0 starvations, 0 decode errors |
+| Player | Audio output | When to consider it |
+|---|---|---|
+| **SONORA v1.0** | AudioTrack or AAudio through Android | You want local FLAC, synced Romaji and a visible signal path. |
+| [USB Audio Player PRO](https://www.extreamsd.com/index.php/products/usb-audio-player-pro) | Dedicated USB driver and HiRes support on selected phones | You use an external USB DAC or play DSD files. |
+| [Neutron](https://neutroncode.com/apps/player) | Direct USB output and 32/64-bit audio processing | You use parametric EQ, crossfeed or a network library. |
+| [Poweramp](https://powerampapp.com/) | AAudio, Hi-Res and USB Exclusive Driver | You switch between devices with different EQ presets. |
+
+The [full comparison](docs/engine-comparison.md) uses developer documentation for the other players. Only SONORA was benchmarked on this phone.
+
+### Native FLAC vs. Media3 in SONORA v1.0
+
+[![Redmi benchmark showing lower median app CPU for Media3 and lower median memory for libFLAC. Open the full QA report.](docs/screenshots/redmi-benchmark.png)](docs/qa-and-performance-report.md)
 
 **Version 1.0 limitations** · The APK supports ARM64 only. Lyric animations still drop some frames. SONORA has no standalone USB driver, DSD/DoP output, or USB hardware volume control. Bit-perfect playback depends on the device, route, and Android audio policy.
 
-The [QA report](docs/qa-and-performance-report.md) compares CPU and memory use for libFLAC and Media3 playing the same FLAC file. The [comparison with UAPP, Neutron, and Poweramp](docs/engine-comparison.md) covers USB drivers, DSP, and output limitations using the developers’ documentation. We have yet to benchmark those three apps on the same device.
-
 ## Build from source
 
-Use JDK 17, Android SDK 36, Build Tools 35.0.0, NDK 27.2.12479018, and CMake 3.22.1. Set the SDK path in `ANDROID_HOME` or `local.properties`. On Windows, use `gradlew.bat` in place of `./gradlew`.
+Use JDK 17, Android SDK platforms 36 and 37, Build Tools 35.0.0, NDK 27.2.12479018, and CMake 3.22.1. Set the SDK path in `ANDROID_HOME` or `local.properties`. On Windows, use `gradlew.bat` in place of `./gradlew`.
+
+For shared Windows checkouts with the optional local helper, run `powershell.exe -NoProfile -File ./build-sonora.ps1`. It builds the current local sources, including uncommitted edits, into `app/build/outputs/apk/debug/app-debug.apk` (ARM64, `com.sonora`). The script queues callers and retries if source files change during compilation. Add `-Install` to install and compare SHA-256 with the device, `-Serial DEVICE_ID` to select a device, or `-Clean` to regenerate app outputs after a build system change. Edits made after completion require another build.
 
 ~~~sh
 ./gradlew :app:assembleDebug :core-audio:testDebugUnitTest :app:testDebugUnitTest :app:lintDebug
@@ -75,7 +97,7 @@ To build a release APK, run `./gradlew :app:assembleRelease` and sign the APK wi
 | [:core-audio](core-audio) | [Decoding and audio output](docs/core-audio-architecture.md), JNI, and [format negotiation](docs/universal-audio-architecture.md) |
 | [:prototype](prototype) | Separate diagnostics app for native audio tests |
 
-[Library, lyrics, and gapless playback](docs/library-and-gapless-engine.md) · [UI blueprint](docs/sonora-blueprint.md) · [UI roadmap and tests](docs/frontend-roadmap.md) · [SVG logo](branding/sonora.svg)
+[Library, lyrics, and gapless playback](docs/library-and-gapless-engine.md) · [Design system](docs/DESIGN_SYSTEM.md) · [Audio pipeline](docs/AUDIO_PIPELINE.md) · [SVG logo](branding/sonora.svg)
 
 ## License and contributions
 
