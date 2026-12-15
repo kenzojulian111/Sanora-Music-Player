@@ -148,6 +148,12 @@ To build a release APK, run `./gradlew :app:assembleRelease` and sign the APK wi
 
 [Library, lyrics, and gapless playback](docs/library-and-gapless-engine.md) · [SVG logo](branding/sonora.svg)
 
+## Design inspiration and attribution
+
+The Default, Vinyl and Poster Now Playing layouts (including their landscape variants) were inspired by **ReChord** and [Mochy Music](https://github.com/realidkroo/Mochy-Music). Some motion ideas — sheet and slider motion, and the animation-speed approach — also come from Mochy Music. Further adapted UI components (including BitChord glass navigation, Home shelves and lyric rendering) are credited in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+This is layout and interaction inspiration, not a copy of their code. SONORA's playback stack is its own: an `EngineCoordinator` routes local FLAC to a native libFLAC engine (Direct PCM via AudioTrack, or AAudio via Oboe) in `core-audio`, with Media3 as the fallback for other sources, and the Qobuz, YouTube Music and BitChord-compatible addon clients are implemented in SONORA itself.
+
 ## License and contributions
 
 SONORA uses the [GNU GPL v3](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for component licenses. When reporting a playback issue, include your device model, Android version, source format, and active backend. Leave out personal library data and raw device logs.
