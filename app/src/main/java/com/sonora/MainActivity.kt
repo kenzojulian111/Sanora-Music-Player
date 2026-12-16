@@ -88,7 +88,7 @@ class MainActivity : ComponentActivity() {
                     query=query,onQuery=model::search,searchResults=searchResults,
                     appSettings=appSettings,backupStatus=backupStatus,onAppSettings=model::updateSettings,onFullRescan=model::fullRescan,
                     onExportBackup={backupExportPicker.launch("sonora-local-backup.json")},onImportBackup={backupImportPicker.launch(arrayOf("application/json","text/json","*/*"))},
-                    ytmSearch=model.ytmSearch,ytmHome=model.ytmHome,ytmBrowse=model.ytmBrowse,ytmLibrary=model.ytmLibrary,ytmExplore=model.ytmExplore,addonSearch=model.addonSearch,driveSearch=model.driveSearch,
+                    ytmSearch=model.ytmSearch,ytmHome=model.ytmHome,ytmBrowse=model.ytmBrowse,ytmLibrary=model.ytmLibrary,ytmExplore=model.ytmExplore,addonSearch=model.addonSearch,driveSearch=model.driveSearch,updateInfo=model.updateAvailable,onDismissUpdate=model::dismissUpdate,
                     onRefreshYtmHome={model.refreshYtmHome()},onRefreshYtmLibrary={model.refreshYtmLibrary()},onRefreshYtmExplore={model.refreshYtmExplore()},onLoadYtmBrowse=model::loadYtmBrowse,onEnqueueTrack=model::enqueueTrack,onFillSimilarQueue=model::fillQueueWithSimilar)
             }
         }
