@@ -104,16 +104,20 @@ class StreamNegotiatorTest {
             assertEquals(formats, plans.map { it.encoding }.distinct())
             assertTrue(plans.all { it.rate == source.sampleRate })
         }
-        assertTrue(StreamNegotiator.plans(source, p, OutputBackend.Auto, 30).isEmpty())
+        // API < 31 has no PCM24/32 encodings; float carries the 24-bit
+        // source exactly, so plans must fall back to FLOAT instead of
+        // being empty (which broke playback on Android 8-11).
+        val legacy = StreamNegotiator.plans(source, p, OutputBackend.Auto, 30)
+        assertTrue(legacy.all { it.rate == source.sampleRate })
+        assertEquals(listOf(4), legacy.map { it.encoding }.distinct())
     }
 
-    @Test fun exactSourceFirstThenHighestLowerRateEvenAcrossClockFamilies() {
+    @Test fun sourceRateOnlyEvenAcrossClockFamilies() {
         val p = profile.copy(supportedSampleRates = listOf(48000, -1, 88200, 0, 96000, 96000, 192000), nativeMixerRateHz = 44100)
         val plans = StreamNegotiator.plans(SourceStreamInfo(176400, 24, 2), p, OutputBackend.Auto, 36, lock = false)
-        assertEquals(listOf(176400, 96000, 88200, 48000, 44100), plans.map { it.rate }.distinct())
+        assertEquals(listOf(176400), plans.map { it.rate }.distinct())
         assertEquals(listOf(21, 22, 4, 2), plans.takeWhile { it.rate == 176400 }.map { it.encoding }.distinct())
         assertEquals(plans.distinct(), plans)
-        assertEquals(5, plans.last().tier)
         assertEquals(14400000L, SourceStreamInfo(192000, 32, 2, 2764800000L).durationMs)
     }
 
@@ -127,7 +131,7 @@ class StreamNegotiatorTest {
         assertTrue(plans.all { it.rate == 44100 && it.backend == OutputBackend.AAudio })
         assertEquals(2, plans.first().encoding)
         val fallback = StreamNegotiator.plans(source, p.copy(nativeMixerRateHz = 48000), OutputBackend.AAudio, 36, lock = false)
-        assertEquals(listOf(96000, 48000), fallback.map { it.rate }.distinct())
+        assertEquals(listOf(96000), fallback.map { it.rate }.distinct())
         assertTrue(fallback.all { it.backend == OutputBackend.AAudio })
     }
 
@@ -157,13 +161,13 @@ class StreamNegotiatorTest {
         }
     }
 
-    @Test fun onlyApplicableProfilesProvideExtraRateCandidates() {
+    @Test fun noRateCandidatesBesidesSourceAtAnyApi() {
         val p = profile.copy(supportedSampleRates = listOf(48000),
             directModes = listOf(MixerMode(88200, 21, 12), MixerMode(64000, 21, 4), MixerMode(80000, 6, 12)),
             mixerModes = listOf(MixerMode(32000, 22, 12)))
         fun rates(api: Int) = StreamNegotiator.plans(source, p, OutputBackend.Auto, api, lock = false).map { it.rate }.distinct()
-        assertEquals(listOf(96000, 48000), rates(32))
-        assertEquals(listOf(96000, 88200, 48000), rates(33))
-        assertEquals(listOf(96000, 88200, 48000, 32000), rates(34))
+        assertEquals(listOf(96000), rates(32))
+        assertEquals(listOf(96000), rates(33))
+        assertEquals(listOf(96000), rates(34))
     }
 }

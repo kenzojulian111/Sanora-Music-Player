@@ -56,6 +56,7 @@ class EngineCoordinator(
     private var current: Uri? = null
     private var currentMime: String? = null
     private var forceFallback = PlaybackRuntime.fallback.value
+    private var nativeFallbackTried = false
     private var pendingNext: Uri? = null
     private var queuedGeneration = 0L
     private val playbackRequested = MutableStateFlow(false)
@@ -168,6 +169,7 @@ class EngineCoordinator(
     private suspend fun prepareLocked(uri: Uri, forceMedia3: Boolean, trackMime: String?, restore: Checkpoint?): Result<SourceStreamInfo> {
         try {
             disposeLocked()
+            nativeFallbackTried = false
             mutableState.value = EngineState.Prepared
             mutableProgress.value = restore?.head ?: PlaybackProgress()
             mutableError.value = null
@@ -225,7 +227,7 @@ class EngineCoordinator(
                     ?: throw IOException("Invalid Google Drive track")
                 playbackUri = Uri.parse(DriveLink.downloadUrl(id))
             }
-            val native = !isYtm && !isAddon && (uri.scheme == "qobuz" || (!forceMedia3 && (flacProbe?.invoke(uri) ?: isFlac(uri, trackMime))))
+            val native = !isYtm && !isAddon && !isDrive && !com.sonora.BuildConfig.SONORA_UNIVERSAL && (uri.scheme == "qobuz" || (!forceMedia3 && (flacProbe?.invoke(uri) ?: isFlac(uri, trackMime))))
             // Streamed AAC/Opus (YTM, non-FLAC addons) can be decoded by
             // MediaCodec into the native output engine instead of Media3's
             // AudioTrack. FLAC addons stay excluded: the bridge is PCM16.
@@ -261,11 +263,11 @@ class EngineCoordinator(
             }
             var result = selected.open(playbackUri, preferredNativeBackend.value)
             currentCoroutineContext().ensureActive()
-            if (result.isFailure && useBridge) {
+            if (result.isFailure && (useBridge || selected is NativeFlacPlaybackEngine)) {
                 // The bridge is progressive hardening, not a requirement: if
                 // MediaCodec/native PCM ingress cannot open this stream, fall
                 // back to the proven Media3 path for the same track.
-                Log.i("SonoraCoordinator", "PCM bridge open failed (${result.exceptionOrNull()?.message}); falling back to Media3")
+                Log.i("SonoraCoordinator", "selected engine open failed (${result.exceptionOrNull()?.message}); falling back to Media3")
                 disposeLocked()
                 val fallbackEngine = createEngine(false)
                 if (fallbackEngine is Media3FallbackEngine) {
@@ -302,6 +304,26 @@ class EngineCoordinator(
                     if (it == EngineState.Error) {
                         playbackRequested.value = false
                         mutableError.value = selected.diagnostics.value.detail.ifBlank { "Playback failed" }
+                        // Native output negotiation can fail at play time on
+                        // devices/formats it cannot serve (no AAudio, no
+                        // float/24-bit path, multichannel...). Retry this
+                        // track once through Media3 instead of staying dead.
+                        if (selected is NativeFlacPlaybackEngine && engineType.value == ActiveEngineType.NATIVE_FLAC && !nativeFallbackTried) {
+                            nativeFallbackTried = true
+                            val retryUri = current
+                            if (retryUri != null) {
+                                scope.launch {
+                                    mutex.withLock {
+                                        if (engine === selected && current == retryUri) {
+                                            playbackRequested.value = true
+                                            mutableError.value = null
+                                            Log.i("SonoraCoordinator", "native playback failed; retrying through Media3")
+                                            openLocked(retryUri, forceMedia3 = true, trackMime = currentMime)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     mutableState.value = it
                 } } },

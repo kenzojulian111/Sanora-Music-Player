@@ -100,9 +100,10 @@ internal fun ConnectedServices(theme: PlayerTheme) {
                 Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 Text(engineLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            TextButton({ launch(open ?: Intent(Intent.ACTION_VIEW, "https://play.google.com/store/apps/details?id=$pkg".toUri())) }) {
-                Text(if (open == null) "Get app" else "Open app")
-            }
+            // Never bounce the user out to a store listing: Qobuz and
+            // YouTube Music connect in-app below, and the external apps
+            // are simply not needed for SONORA playback.
+            if (open != null) TextButton({ launch(open) }) { Text("Open app") }
             if (open != null && granted) TextButton({ selected = if (target == pkg) null else pkg }) {
                 Text(if (target == pkg) "Disconnect" else "Connect")
             }

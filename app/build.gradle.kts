@@ -47,6 +47,9 @@ android {
   targetSdk = 36
   versionCode = 6
   versionName = "1.2.3"
+   // Universal builds target low-end/older phones: the coordinator forces
+   // the Media3 engine for every source instead of the native AAudio path.
+   buildConfigField("boolean", "SONORA_UNIVERSAL", (providers.gradleProperty("sonoraUniversal").orNull == "true").toString())
   ndk {
    // Two release variants: ARM64-only (default) and Universal (all ABIs).
    // build-release.ps1 builds both; -PsonoraUniversal=true selects Universal.

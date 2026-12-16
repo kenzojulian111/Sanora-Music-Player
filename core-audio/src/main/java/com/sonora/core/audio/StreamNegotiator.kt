@@ -20,6 +20,10 @@ internal object StreamNegotiator {
                 add(ENCODING_PCM_FLOAT)
                 if (bits > 16) add(ENCODING_PCM_16BIT)
             }
+            // Android < 12 has no PCM24/PCM32 encodings: a 24-bit source with
+            // the lock on would otherwise produce no plans at all and fail
+            // on every older phone. Float carries 24-bit values exactly.
+            if (size == 0) add(ENCODING_PCM_FLOAT)
         }
         val usb = profile.connected && profile.deviceClass == HardwareDeviceClass.USB_DAC
         val backends = when {
@@ -54,19 +58,10 @@ internal object StreamNegotiator {
                 }
             }
         }
-        // An advertised device list may omit a valid client stream rate.
+        // Source rate only, always: no upsampling and no downsampling, whether
+        // or not Pure FLAC lock is on. If the device cannot open the source
+        // rate, negotiation fails instead of converting the sample rate.
         attempt(source.sampleRate)
-        // Pure FLAC permits only lossless integer packing at the decoded rate.
-        if (lock) return@buildList
-        val advertised = buildSet {
-            addAll(profile.supportedSampleRates)
-            if (OutputBackend.DirectPcm in backends) {
-                val modes = if (api >= 33) profile.directModes else emptyList()
-                val usbModes = if (api >= 34 && usb) profile.mixerModes + mixer else emptyList()
-                for (mode in modes + usbModes) if (mode.mask == mask && mode.encoding in formats) add(mode.rate)
-            }
-        }
-        advertised.filter { it in 1 until source.sampleRate }.sortedDescending().forEach { attempt(it, 4) }
-        profile.nativeMixerRateHz?.takeIf { it in 1 until source.sampleRate && it !in advertised }?.let { attempt(it, 5) }
+        return@buildList
     }
 }
