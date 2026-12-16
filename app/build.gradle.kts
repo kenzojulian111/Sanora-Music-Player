@@ -45,7 +45,7 @@ android {
   manifestPlaceholders["redirectSchemeName"] = "https"
   minSdk = 26
   targetSdk = 36
-  versionCode = 6
+  versionCode = 7
   versionName = "1.2.3"
   ndk {
    // Two release variants: ARM64-only (default) and Universal (all ABIs).

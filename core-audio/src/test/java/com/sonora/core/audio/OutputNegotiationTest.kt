@@ -10,7 +10,7 @@ class OutputNegotiationTest {
     private val traces = mutableListOf<NegotiationTrace>()
 
     @Test fun exclusiveFailureRetriesSharedWithoutChangingFormatOrRate() {
-        val chosen = negotiateOutput(listOf(native, mixer), 7, false, traces::add) { candidate, shared, _ ->
+        val chosen = negotiateOutput(listOf(native, mixer), 7, false, false, traces::add) { candidate, shared, _ ->
             assertEquals(native, candidate)
             if (!shared) checkNativeOpen(-889, true)
             ClientStreamInfo(sharingMode = "Shared")
@@ -26,13 +26,13 @@ class OutputNegotiationTest {
     }
 
     @Test fun sharedGrantDoesNotRestartTheStream() {
-        negotiateOutput(listOf(native), 3, false, traces::add) { _, _, _ -> ClientStreamInfo(sharingMode = "Shared") }
+        negotiateOutput(listOf(native), 3, false, false, traces::add) { _, _, _ -> ClientStreamInfo(sharingMode = "Shared") }
         assertEquals(OpenFailure.EXCLUSIVE_UNAVAILABLE, traces.last().attempts.single().failure)
     }
 
     @Test fun declinedMixerAndFailedReadbackSurviveOrdinaryPlayback() {
         for (result in listOf(MixerRequest(false), MixerRequest(true, false))) {
-            negotiateOutput(listOf(mixer, native), 4, false, traces::add) { plan, _, record ->
+            negotiateOutput(listOf(mixer, native), 4, false, false, traces::add) { plan, _, record ->
                 if (plan.perfect) {
                     record(result)
                     throw OutputRejected(OpenFailure.PLATFORM_REJECTED_REQUEST, "USB preference declined")
@@ -44,10 +44,37 @@ class OutputNegotiationTest {
         }
     }
 
+    @Test fun mixerFreeRejectsSharedDowngradeAndOrdinaryDirectPcm() {
+        val directOrdinary = StreamPlan(2, OutputBackend.DirectPcm, 96000, 21)
+        val error = assertThrows(IllegalStateException::class.java) {
+            negotiateOutput(listOf(native, directOrdinary, mixer), 11, false, true, traces::add) { plan, _, _ ->
+                if (plan.perfect) throw OutputRejected(OpenFailure.PLATFORM_REJECTED_REQUEST, "USB preference declined")
+                check(plan != directOrdinary) { "ordinary DirectPcm must be skipped in mixer-free mode" }
+                ClientStreamInfo(sharingMode = "Shared")
+            }
+        }
+        assertTrue(error.message!!.contains("No mixer-free output"))
+        assertEquals(listOf("Exclusive", null), traces.last().attempts.map { it.sharing })
+        assertEquals(OpenFailure.EXCLUSIVE_UNAVAILABLE, traces.last().attempts[0].failure)
+        assertEquals(RoutePhase.FAILED, traces.last().phase)
+    }
+
+    @Test fun mixerFreeAcceptsExclusiveAndConfirmedBitPerfectMixer() {
+        val chosen = negotiateOutput(listOf(native), 12, false, true, traces::add) { _, shared, _ ->
+            assertEquals(false, shared)
+            ClientStreamInfo(sharingMode = "Exclusive")
+        }
+        assertEquals(native, chosen)
+        val chosenMixer = negotiateOutput(listOf(mixer), 13, false, true, traces::add) { _, _, _ ->
+            ClientStreamInfo()
+        }
+        assertEquals(mixer, chosenMixer)
+    }
+
     @Test fun exhaustedFormatsRetainReasonsAndNeverImplySuccess() {
         val choices = listOf(mixer, native, native.copy(encoding = 22), native.copy(rate = 48000))
         assertThrows(IllegalStateException::class.java) {
-            negotiateOutput(choices, 9, true, traces::add) { plan, _, _ ->
+            negotiateOutput(choices, 9, true, false, traces::add) { plan, _, _ ->
                 if (plan.perfect) throw SecurityException("Mixer permission denied")
                 checkNativeOpen(when (plan) { native -> -883; choices[2] -> -880; else -> -896 }, false)
                 error("unexpected success")
@@ -62,7 +89,7 @@ class OutputNegotiationTest {
         var calls = 0
         for (failure in listOf(CancellationException(), OutputRejected(OpenFailure.DEVICE_DISCONNECTED, "detached"))) {
             assertThrows(failure.javaClass) {
-                negotiateOutput(listOf(native, mixer), 5, false, traces::add) { _, _, _ -> calls++; throw failure }
+                negotiateOutput(listOf(native, mixer), 5, false, false, traces::add) { _, _, _ -> calls++; throw failure }
             }
         }
         assertEquals(2, calls)

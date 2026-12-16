@@ -17,10 +17,17 @@ class FlacScanWorker(context: Context, parameters: WorkerParameters) : Coroutine
             val includeMediaStore = inputData.getBoolean(KEY_MEDIASTORE, false)
             val forceFull = inputData.getBoolean(KEY_FORCE_FULL, false)
             Log.i(TAG, "Scan started (includeMediaStore=$includeMediaStore, forceFull=$forceFull)")
+            var lastProgressAt = 0L
+            val startedAt = android.os.SystemClock.elapsedRealtime()
             FlacLibraryScanner(applicationContext).scan(includeMediaStore, forceFull, progress = { message ->
-                setProgress(workDataOf(KEY_PROGRESS to message.take(MAX_PROGRESS_CHARS)))
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now-lastProgressAt >= 250 || !message.contains("\u00b7")) {
+                    setProgress(workDataOf(KEY_PROGRESS to message.take(MAX_PROGRESS_CHARS)))
+                    lastProgressAt = now
+                }
             })
-            Log.i(TAG, "Scan completed")
+            setProgress(workDataOf(KEY_PROGRESS to "Scan completed"))
+            Log.i(TAG, "Scan completed durationMs=${android.os.SystemClock.elapsedRealtime()-startedAt}")
             Result.success()
         } catch (cancelled: CancellationException) {
             throw cancelled

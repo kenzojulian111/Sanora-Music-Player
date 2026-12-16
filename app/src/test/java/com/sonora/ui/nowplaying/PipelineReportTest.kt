@@ -22,7 +22,7 @@ class PipelineReportTest {
         assertEquals(text,signal.report(3000,Instant.EPOCH).exportText("1.2"))
     }
     @Test fun mismatchAndProcessingDisappearOnClose() {
-        val changed=signal.copy(clientStream=signal.clientStream.copy(actualRate=48000),pipeline=signal.pipeline!!.copy(taps=320,phases=1))
+        val changed=signal.copy(clientStream=signal.clientStream.copy(actualRate=48000),pipeline=signal.pipeline!!.copy(filters=2))
         assertTrue(changed.report(null).findings.map { it.id }.containsAll(listOf(PathStatus.STREAM_MISMATCH,PathStatus.PROCESSING_ACTIVE)))
         assertEquals(PathStatus.UNVERIFIED_OUTPUT,changed.copy(clientStream=changed.clientStream.copy(streamState="Closed")).report(null).findings.single().id)
         assertEquals("Unavailable",AudioSignalPathDiagnostics().report(null).stages[2].title)

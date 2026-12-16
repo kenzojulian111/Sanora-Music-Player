@@ -44,7 +44,6 @@ internal fun AudioSignalPathDiagnostics.report(bitrate:Long?, time:Instant = Ins
     val sharing = c.sharingMode?.takeIf { it in listOf("Exclusive","Shared") }
     val active = buildList {
         if (p != null && open) {
-            if (p.taps>0) add("Sinc64")
             if (p.filters>0) add("EQ")
             if (p.preamp!=1.0) add("Preamp")
             if (r.gain!=1.0) add("ReplayGain")
@@ -75,12 +74,12 @@ internal fun AudioSignalPathDiagnostics.report(bitrate:Long?, time:Instant = Ins
                 append("\nShort reads before EOF · $starvationCount · Decode errors · $decodeErrorCount")
             } else append("\nPCM and counters unavailable")
         }),
-        Stage("DSP / Resampler", when { !open || p==null -> "Unavailable"; active.isEmpty() -> "Bypassed"; else -> active.joinToString(" · ") }, buildString {
+        Stage("DSP", when { !open || p==null -> "Unavailable"; active.isEmpty() -> "Bypassed"; else -> active.joinToString(" · ") }, buildString {
             if (p!=null && open) {
                 append((r.eqSlot?.let { "EQ profile $it" } ?: "EQ off")+" · "+p.filters+" filters · Preamp ×"+p.preamp)
                 append("\nReplayGain · "+(if (r.settings?.locked==true) "Locked" else r.settings?.mode ?: "unknown")+" · App gain ×"+r.gain)
                 append("\nLimiter off · Dither "+if(p.dither) "TPDF" else "off")
-                if (p.taps>0) append("\n"+s?.sampleRate.hz()+" → "+c.actualRate.hz()+" · source rate unavailable\n"+p.taps+" taps · "+p.phases+" phases · β "+p.beta+" · cutoff "+p.cutoffPercent+"%")
+                append("\nSample rate · source rate only (no conversion)")
             }
         }),
         Stage("Output / Transport", engineName()+if (c.streamState=="Closed") " · Closed" else "", buildString {

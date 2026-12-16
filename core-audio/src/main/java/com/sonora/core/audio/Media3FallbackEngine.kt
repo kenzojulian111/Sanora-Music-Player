@@ -13,14 +13,50 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.sonora.audio.HardwareAudioProfiler
+import com.sonora.audio.HardwareProfile
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
 /** Decodes through Media3. Focus, noisy-route policy and notifications belong to the service. */
 class Media3FallbackEngine(context: Context) : SonoraPlaybackEngine {
-    private val audio = context.applicationContext.getSystemService(AudioManager::class.java)
+    private val appContext = context.applicationContext
+    private val audio = appContext.getSystemService(AudioManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val processor = SonoraDspAudioProcessor()
+
+    // Route-aware DSP state, refreshed on open / route change (not per poll).
+    @Volatile private var routeProfile: HardwareProfile? = null
+    @Volatile private var routeSettings: DeviceSettings? = null
+    @Volatile private var routeSelection: EqSelection? = null
+    @Volatile private var routeGain: Double = 1.0
+
+    /**
+     * Applies the same per-device EQ profiles and ReplayGain policy as the
+     * native FLAC engine to this Media3 path, so streamed/non-FLAC sources
+     * (YouTube Music, addons, forced fallback) are shaped by Sonora's DSP
+     * instead of bypassing it. Pure FLAC lock disables both, matching native.
+     * ReplayGain tags are read where available (local FLAC forced through
+     * Media3); streams without tags simply stay at unity gain.
+     */
+    private suspend fun refreshProcessing(sourceUri: Uri?) = withContext(Dispatchers.IO) {
+        val profile = HardwareAudioProfiler.inspect(audio)
+        val settings = DeviceAudioProfileStore(appContext).load(profile)
+        val selection = if (!settings.locked) profile.eqRoute?.let { EqProfiles(appContext).load(it) } ?: EqSelection() else EqSelection()
+        val gain = if (settings.locked || settings.mode == ReplayGainMode.Off) 1.0 else {
+            val tags = if (sourceUri != null && (sourceUri.scheme == "file" || sourceUri.scheme == "content")) {
+                runCatching {
+                    appContext.contentResolver.openInputStream(sourceUri)?.use { FlacMetadataReader.read(it).tags }
+                }.getOrNull().orEmpty()
+            } else emptyMap()
+            settings.gain(tags)
+        }
+        routeProfile = profile
+        routeSettings = settings
+        routeSelection = selection
+        routeGain = gain
+        processor.setProcessing(if (selection.enabled) selection.eq else Equalizer(), gain)
+    }
     private val renderers = object : DefaultRenderersFactory(context.applicationContext) {
         override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean) =
             DefaultAudioSink.Builder(context)
@@ -109,8 +145,17 @@ class Media3FallbackEngine(context: Context) : SonoraPlaybackEngine {
         }
         signal.value = AudioSignalPathDiagnostics(
             source = SourceStreamInfo(rate, null, format?.channelCount?.takeIf { it > 0 } ?: 0, duration * rate / 1000, format?.sampleMimeType),
-            clientStream = ClientStreamInfo("Media3 fallback", sessionId = player.audioSessionId.takeIf { it > 0 }),
-            platformRoute = audio.routeInfo(),
+            clientStream = ClientStreamInfo(
+                backend = "Media3 fallback",
+                requestedRate = rate.takeIf { it > 0 }, actualRate = rate.takeIf { it > 0 },
+                requestedEncoding = encodingName(format?.pcmEncoding), actualEncoding = encodingName(format?.pcmEncoding),
+                channels = format?.channelCount?.takeIf { it > 0 },
+                sessionId = player.audioSessionId.takeIf { it > 0 },
+            ),
+            platformRoute = audio.routeInfo().copy(
+                profile = routeProfile, settings = routeSettings,
+                eqSlot = routeSelection?.takeIf { it.enabled }?.slot, gain = routeGain,
+            ),
             progress = position.value, sourceScheme = player.currentMediaItem?.localConfiguration?.uri?.scheme,
             fallbackReason = "Media3 selected for non-FLAC or explicit fallback",
             detail = player.playerError?.message ?: "Media3 ${processor.diagnostics()}. Estimated position. HAL unknown.",
@@ -137,6 +182,7 @@ class Media3FallbackEngine(context: Context) : SonoraPlaybackEngine {
             position.value = PlaybackProgress()
             signal.value = AudioSignalPathDiagnostics()
             state.value = EngineState.Prepared
+            refreshProcessing(uri)
             player.addListener(listener)
             player.setMediaItem(
                 if (nextMimeType != null) MediaItem.Builder().setUri(uri).setMimeType(nextMimeType).build()
@@ -188,7 +234,7 @@ class Media3FallbackEngine(context: Context) : SonoraPlaybackEngine {
             }
         }
     }
-    override fun refreshRoute() = command { }
+    override fun refreshRoute() { scope.launch { refreshProcessing(player.currentMediaItem?.localConfiguration?.uri) } }
     override suspend fun setNextTrack(uri: Uri?): Result<SourceStreamInfo> = withContext(Dispatchers.Main.immediate) {
         runCatching {
             check(!closed)

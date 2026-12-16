@@ -221,6 +221,7 @@ class NativeFlacPlaybackEngine(
             signal.value = signal.value.copy(negotiation = trace, fallbackReason = trace.fallbackReason)
         }) { candidate, shared, record ->
             if (revision != transportRevision.get()) throw CancellationException("Output superseded")
+            Log.i("SonoraNative", "Opening backend=" + candidate.backend + " rate=" + candidate.rate + " encoding=" + candidate.encoding + " candidateDevice=" + profile.deviceId + " shared=" + shared)
             val oboe = candidate.backend == OutputBackend.AAudio
             checkNativeOpen(NativeEngine.configureOutput(candidate.encoding, candidate.rate, oboe, shared, fast, gain, settings.dither && !settings.locked), oboe && !shared)
             try {
@@ -229,10 +230,11 @@ class NativeFlacPlaybackEngine(
                     if (snapshot.state == EngineState.Error || snapshot.client.actualRate == null) {
                         throw OutputRejected(OpenFailure.DEVICE_DISCONNECTED, snapshot.detail)
                     }
+                    Log.i("SonoraNative", "Opened " + snapshot.client)
                     snapshot.client
                 } else {
                     startDirect(candidate, record)
-                    checkNotNull(direct).clientInfo()
+                    checkNotNull(direct).clientInfo().also { Log.i("SonoraNative", "Opened " + it) }
                 }
             } catch(e:Exception) {
                 token++

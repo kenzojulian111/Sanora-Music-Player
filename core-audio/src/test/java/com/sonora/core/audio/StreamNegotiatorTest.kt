@@ -45,8 +45,9 @@ class StreamNegotiatorTest {
         assertEquals(usb, HardwareAudioProfiler.select(devices, null))
         assertEquals(phone, HardwareAudioProfiler.select(devices, null, phone.id))
         assertEquals(wired, HardwareAudioProfiler.select(devices, wired.id, phone.id))
-        assertNull(HardwareAudioProfiler.select(devices, input.id))
-        assertNull(HardwareAudioProfiler.select(devices, 999))
+        assertEquals(usb, HardwareAudioProfiler.select(devices, input.id))
+        assertEquals(usb, HardwareAudioProfiler.select(devices, 999))
+        assertEquals(phone, HardwareAudioProfiler.select(devices, 999, phone.id))
         assertNull(HardwareAudioProfiler.select(listOf(input), null))
     }
 

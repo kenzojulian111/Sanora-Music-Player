@@ -47,7 +47,7 @@ internal fun checkNativeOpen(code: Int, exclusive: Boolean) {
 }
 
 internal fun negotiateOutput(
-    plans: List<StreamPlan>, generation: Long, forceShared: Boolean,
+    plans: List<StreamPlan>, generation: Long, forceShared: Boolean, mixerFree: Boolean = false,
     publish: (NegotiationTrace) -> Unit,
     open: (StreamPlan, Boolean, (MixerRequest) -> Unit) -> ClientStreamInfo,
 ): StreamPlan {
@@ -55,6 +55,11 @@ internal fun negotiateOutput(
     fun emit(phase: RoutePhase) = publish(NegotiationTrace(generation, phase, attempts.toList()))
     for (plan in plans) {
         val oboe = plan.backend == OutputBackend.AAudio
+        // Mixer-free mode: ordinary DirectPcm streams still pass through the
+        // Android mixer, so only confirmed bit-perfect DirectPcm plans qualify;
+        // AAudio plans must be requested Exclusive.
+        if (mixerFree && !oboe && !plan.perfect) continue
+        if (mixerFree && oboe && forceShared) continue
         var exclusive = oboe && !forceShared
         do {
             val sharing = if (!oboe) null else if (exclusive) "Exclusive" else "Shared"
@@ -69,6 +74,12 @@ internal fun negotiateOutput(
                 attempts[attempts.lastIndex] = request.copy(mixer = mixer,
                     failure = if (downgraded) OpenFailure.EXCLUSIVE_UNAVAILABLE else null,
                     detail = if (downgraded) "Android opened Shared instead of Exclusive" else "Opened")
+                if (downgraded && mixerFree) {
+                    // Never accept (or retry as) a mixer stream in this mode.
+                    // The next attempt reconfigures output (closing this
+                    // stream); exhaustion fails playback in the caller.
+                    break
+                }
                 emit(RoutePhase.STREAM_VERIFIED)
                 return plan
             } catch (e: CancellationException) {
@@ -86,11 +97,12 @@ internal fun negotiateOutput(
                     emit(RoutePhase.FAILED)
                     throw e
                 }
-                if (!exclusive) break
+                if (!exclusive || mixerFree) break
                 exclusive = false
             }
         } while (true)
     }
     emit(RoutePhase.FAILED)
-    error(attempts.lastOrNull()?.detail ?: "No compatible PCM output")
+    val reason = attempts.lastOrNull()?.detail ?: "No compatible PCM output"
+    error(if (mixerFree) "No mixer-free output available at the source rate. $reason" else reason)
 }

@@ -4,6 +4,10 @@ package com.sonora.core.audio
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor.*
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -41,4 +45,46 @@ class SonoraDspAudioProcessorTest {
 
     @Test(expected = UnhandledAudioFormatException::class)
     fun rejects32BitInteger() { tap.configure(AudioFormat(48000, 2, C.ENCODING_PCM_32BIT)) }
+
+    @Test fun registeredGainScalesSamples() {
+        val format = AudioFormat(48000, 1, C.ENCODING_PCM_16BIT)
+        tap.configure(format)
+        tap.flush()
+        tap.setProcessing(Equalizer(), 0.5)
+        val input = ByteBuffer.allocate(1000 * 2).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(1000) { input.putShort(16384) }
+        input.flip()
+        tap.queueInput(input)
+        val out = tap.output.order(ByteOrder.LITTLE_ENDIAN)
+        var max = 0
+        while (out.hasRemaining()) max = maxOf(max, abs(out.short.toInt()))
+        assertTrue(max in 8190..8194)
+        assertEquals(0.5, tap.appliedGain, 1e-9)
+    }
+
+    @Test fun registeredEqCutsItsBand() {
+        val format = AudioFormat(48000, 1, C.ENCODING_PCM_16BIT)
+        val proc = SonoraDspAudioProcessor()
+        proc.configure(format)
+        proc.flush()
+        // -12 dB PK at 1 kHz with -12 dB preamp: band gain x0.251 times the
+        // -12 dB headroom trim (x0.251) leaves a 1 kHz tone at ~1/16 amplitude.
+        val eq = Equalizer(listOf(Filter(Shape.PK, 1000.0, -12.0, 1.4)), preamp = -12.0)
+        proc.setProcessing(eq, 1.0)
+        val frames = 4800
+        val input = ByteBuffer.allocate(frames * 2).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until frames) {
+            input.putShort((16384 * sin(2 * PI * 1000.0 * i / 48000)).toInt().toShort())
+        }
+        input.flip()
+        proc.queueInput(input)
+        val out = proc.output.order(ByteOrder.LITTLE_ENDIAN)
+        val samples = ShortArray(frames)
+        var n = 0
+        while (out.hasRemaining()) samples[n++] = out.short
+        val tailMax = samples.takeLast(480).maxOf { abs(it.toInt()) }
+        assertEquals(frames, n)
+        assertTrue("tailMax=$tailMax", tailMax in 900..1200)
+        assertEquals(1, proc.appliedFilters)
+    }
 }

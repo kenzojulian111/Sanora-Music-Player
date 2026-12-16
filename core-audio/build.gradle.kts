@@ -20,7 +20,7 @@ android {
             cmake {
                 cppFlags += "-std=c++17"
                 arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
-                targets += listOf("sonora_native", "sonora_native_tests", "sonora_core_tests", "sonora_resampler_tests")
+                targets += listOf("sonora_native", "sonora_native_tests", "sonora_core_tests")
             }
         }
     }

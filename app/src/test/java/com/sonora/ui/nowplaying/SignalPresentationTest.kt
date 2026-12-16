@@ -3,6 +3,7 @@
 import com.sonora.core.audio.AudioSignalPathDiagnostics
 import com.sonora.core.audio.ClientStreamInfo
 import com.sonora.core.audio.PlatformRouteInfo
+import com.sonora.core.audio.NativePipeline
 import com.sonora.core.audio.RouteDevice
 import com.sonora.core.audio.SourceStreamInfo
 import org.junit.Assert.assertEquals
@@ -38,14 +39,66 @@ class SignalPresentationTest {
         assertEquals("Client 96000 Hz · reported hardware 48000 Hz. Conversion stage unknown.", signal.rateExplanation())
     }
 
-    @Test fun mixerReadbackDescribesPreferenceAndCannotHideDownsampling() {
+    @Test fun mixerReadbackDescribesPreferenceAndCannotHideRateMismatch() {
         val signal = AudioSignalPathDiagnostics(source = SourceStreamInfo(96000, 24),
             clientStream = ClientStreamInfo("AudioTrack", actualRate = 96000),
             platformRoute = PlatformRouteInfo(tier = 1, bitPerfect = true))
         assertEquals("Bit-perfect preference confirmed", signal.fidelityLabel())
         val adapted = signal.copy(source = SourceStreamInfo(192000, 24), platformRoute = signal.platformRoute.copy(tier = 4))
-        assertEquals("SONORA downsampling", adapted.fidelityLabel())
-        assertEquals("SONORA downsampling · 192000 → 96000 Hz", adapted.conversion())
+        assertEquals("Rate mismatch", adapted.fidelityLabel())
+        assertEquals("Source → client · 192000 → 96000 Hz", adapted.conversion())
+    }
+
+    @Test fun fidelityScoreIsFullOnlyForAnUnmodifiedConfirmedSourceRatePath() {
+        val pure = AudioSignalPathDiagnostics(
+            source = SourceStreamInfo(96000, 24, 2, 1_000_000, "audio/flac"),
+            clientStream = ClientStreamInfo(backend = "AAudio", actualRate = 96000, actualEncoding = "I24", sharingMode = "Exclusive"),
+            platformRoute = PlatformRouteInfo(reportedHardwareRate = 96000, bitPerfect = true),
+            pipeline = NativePipeline(0, 0, 0, 0, dither = false, filters = 0, preamp = 1.0, beta = 8.6, cutoffPercent = 93),
+        )
+        val estimate = pure.fidelityScore()
+        assertEquals(100, estimate.score)
+        assertEquals("Pure", estimate.badge)
+        assertEquals(emptyList<Pair<String, Int>>(), estimate.deductions)
+    }
+
+    @Test fun fidelityScoreDeductsOnlyObservedDeviations() {
+        val modified = AudioSignalPathDiagnostics(
+            source = SourceStreamInfo(96000, 24, 2, 1_000_000, "audio/flac"),
+            clientStream = ClientStreamInfo(backend = "AAudio", actualRate = 96000, actualEncoding = "I24", sharingMode = "Shared"),
+            platformRoute = PlatformRouteInfo(reportedHardwareRate = 48000, gain = 0.5, eqSlot = 1),
+            pipeline = NativePipeline(0, 0, 0, 0, dither = true, filters = 3, preamp = 0.8, beta = 8.6, cutoffPercent = 93),
+        )
+        val estimate = modified.fidelityScore()
+        // hardware mismatch 15 + EQ 10 + shared mixer 10 + gain 5 + dither 3 = 43
+        assertEquals(57, estimate.score)
+        assertEquals("Reduced fidelity", estimate.label)
+        assertEquals("Converted", estimate.badge)
+        assertEquals(43, estimate.deductions.sumOf { it.second })
+    }
+
+    @Test fun fidelityScoreWorksForMedia3StreamedSourcesLikeYtm() {
+        val ytm = AudioSignalPathDiagnostics(
+            source = SourceStreamInfo(44100, null, 2, 1_000_000, "audio/mp4a-latm"),
+            clientStream = ClientStreamInfo(backend = "Media3 fallback", actualRate = 44100, actualEncoding = "I16", channels = 2),
+            platformRoute = PlatformRouteInfo(eqSlot = 1),
+        )
+        val estimate = ytm.fidelityScore()
+        // Media3 transport 10 + lossy decode 6 + EQ 10 + hardware rate unknown 5 = 31
+        assertEquals(69, estimate.score)
+        assertEquals("Reduced fidelity", estimate.label)
+        assertEquals("Modified", estimate.badge)
+        assertEquals(31, estimate.deductions.sumOf { it.second })
+    }
+
+    @Test fun fidelityScoreHasNoScoreWithoutAnOpenStream() {
+        val closed = AudioSignalPathDiagnostics(
+            source = SourceStreamInfo(96000, 24),
+            clientStream = ClientStreamInfo("AudioTrack", actualRate = 96000, streamState = "Closed"),
+        )
+        val estimate = closed.fidelityScore()
+        assertEquals(null, estimate.score)
+        assertEquals("Unverified", estimate.badge)
     }
 
     @Test fun highResolutionMarkRequiresVerifiedSourcePrecisionAndRate() {

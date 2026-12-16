@@ -92,7 +92,9 @@ internal class DirectPcmAudioOutput(private val audio: AudioManager, private val
   val output=AudioTrack.Builder().setAudioAttributes(attributes).setAudioFormat(format).setTransferMode(AudioTrack.MODE_STREAM)
    .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_NONE).setBufferSizeInBytes(size).build()
   track=output
-  if(device!=null && device.type in listOf(3,4,5,11,12,19,22)) output.preferredDevice=device
+  // Ordinary streams follow Android media policy for USB, analog and wireless outputs.
+  // Only a device-specific bit-perfect mixer request needs an explicit endpoint.
+  if(plan.perfect && device!=null) output.preferredDevice=device
   if(output.state!=AudioTrack.STATE_INITIALIZED) throw OutputRejected(OpenFailure.PLATFORM_REJECTED_REQUEST,"AudioTrack not initialized")
   if(output.sampleRate!=rate) throw OutputRejected(OpenFailure.RATE_UNSUPPORTED,"AudioTrack returned ${output.sampleRate} Hz")
   if(output.channelCount!=channels || output.audioFormat!=encoding) throw OutputRejected(OpenFailure.FORMAT_UNSUPPORTED,"AudioTrack returned a different PCM format")

@@ -20,7 +20,6 @@ add_library(sonora_native SHARED engine.cpp)
 target_link_libraries(sonora_native PRIVATE oboe FLAC android log)
 
 add_executable(sonora_native_tests native_tests.cpp)
-add_executable(sonora_resampler_tests resampler_tests.cpp)
 
 add_executable(sonora_core_tests core_runtime_tests.cpp)
 target_link_libraries(sonora_core_tests PRIVATE FLAC)

@@ -170,6 +170,41 @@ public:
   openError="none";return true;
  }
  // Control-only. One pending next track; seek is rejected while committed to this boundary.
+ // PCM ingress mode (streamed sources decoded outside libFLAC, e.g. AAC via
+ // MediaCodec): same ring/DSP/output path, fed by writePcm() from a decode
+ // thread instead of the FLAC producer thread. No source object is owned.
+ bool openPcm(unsigned rate_, unsigned channels_, uint64_t total_) {
+  if(!rate_ || channels_<1 || channels_>2) return false;
+  close();ring.resetQuiescent();submitted=0;decoded=0;starvation=0;base=generation=actual=0;timelineOffset=hardwareOffset=hardwareOrigin=0;boundaryPending=false;nextReady=false;
+  rate=rate_;channels=channels_;bits=16;total=total_;seekable=true;eof=false;failed=false;
+  ring.sizeForStream(rate,channels,4096);
+  state=Prepared;openError="none";return true;
+ }
+ // Producer thread only. Blocks while the ring is full; aborts (-1) when the
+ // generation token changes (seek/close) so a joining control thread never waits on it.
+ int writePcm(const int32_t* data,uint32_t frames) {
+  const auto token=producerGeneration.load();
+  uint32_t done=0;
+  std::array<int32_t,512> scratch{};
+  while(done<frames) {
+   if(token!=producerGeneration.load() || failed.load()) return -1;
+   uint32_t space=ring.freeSpace()/channels;
+   if(!space) {std::this_thread::sleep_for(std::chrono::milliseconds(2));continue;}
+   uint32_t n=std::min({frames-done,space,256u});
+   for(uint32_t i=0;i<n*channels;i++) scratch[i]=data[done*channels+i];
+   ring.push(scratch.data(),n*channels);decoded.fetch_add(n);
+   done+=n;
+  }
+  return static_cast<int>(frames);
+ }
+ int pcmSeek(uint64_t target) {
+  gate();++producerGeneration;ring.resetQuiescent();eof=false;failed=false;
+  if(total && target>total) target=total;
+  generation++;base=actual=target;submitted=decoded=target;timelineOffset=0;hardwareOffset=0;hardwareOrigin=target;boundaryPending=false;
+  state=Paused;return Ok;
+ }
+ void pcmEof() {eof=true;}
+ void pcmFail() {failed=true;}
  int queueNext(int fd) {
   if(state==Error || state==Stopped || nextSource || eof.load() || failed.load() || !total) return InvalidState;
   auto n=std::make_unique<Source>(*this);

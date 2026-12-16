@@ -20,6 +20,14 @@ class FlacLibraryScanner(private val context: Context) {
     private val dao = db.library()
     private val resolver = context.contentResolver
 
+    private fun batch(old: Map<String, TrackEntity>) = ScanWriteBatch(
+        old, { it.id }, { android.os.SystemClock.elapsedRealtime() }, { rows ->
+            currentCoroutineContext().ensureActive()
+            val started = android.os.SystemClock.elapsedRealtime()
+            dao.put(rows)
+            Log.i(TAG, "Persist rows=" + rows.size + " durationMs=" + (android.os.SystemClock.elapsedRealtime()-started))
+        })
+
     private data class Document(val uri: Uri, val name: String, val size: Long, val modified: Long)
 
     suspend fun addFolder(uri: Uri) = withContext(Dispatchers.IO) {
@@ -47,28 +55,41 @@ class FlacLibraryScanner(private val context: Context) {
 
     private suspend fun scanMediaStore(progress: suspend (String) -> Unit, forceFull: Boolean) {
         progress("Reading device audio")
+        var readFailed = false
         val old = dao.inFolder(DEVICE_AUDIO_FOLDER).associateBy(TrackEntity::id)
-        val tracks = MediaStoreRepository(context).scan().mapIndexed { index, track ->
+        val discoveryAt = android.os.SystemClock.elapsedRealtime()
+        val discovered = MediaStoreRepository(context).scan()
+        Log.i(TAG, "MediaStore discoveryMs=" + (android.os.SystemClock.elapsedRealtime()-discoveryAt) + " files=" + discovered.size)
+        val writes = batch(old)
+        val metadataAt = android.os.SystemClock.elapsedRealtime()
+        val tracks = discovered.sortedBy {
+            !forceFull && ScanCachePolicy.unchanged(old[it.id], it.modified, it.fileSize)
+        }.mapIndexed { index, track ->
             currentCoroutineContext().ensureActive()
             progress("Device audio · ${index + 1}")
             val source = track.copy(folder = DEVICE_AUDIO_FOLDER)
             val cached = old[source.id]
-            if (!forceFull && ScanCachePolicy.unchanged(cached, source.modified, source.fileSize)) {
+            val row = if (!forceFull && ScanCachePolicy.unchanged(cached, source.modified, source.fileSize)) {
                 cached!!.copy(addedAt = source.addedAt)
             } else {
                 runCatching { inspect(source, source.modified) }.onFailure {
+                    readFailed = true
                     Log.w(TAG, "Could not read metadata for ${source.uri}; retaining MediaStore fields", it)
-                }.getOrElse { TrackEntity.from(source) }
+                }.getOrElse { cached ?: TrackEntity.from(source) }
             }
+            writes.add(row)
+            row
         }
+        writes.flush()
+        Log.i(TAG, "MediaStore processingMs=" + (android.os.SystemClock.elapsedRealtime()-metadataAt))
         currentCoroutineContext().ensureActive()
         db.withTransaction {
-            dao.put(tracks)
-            removeMissing(old.keys, tracks.mapTo(HashSet(), TrackEntity::id))
+            if (!readFailed) removeMissing(old.keys, tracks.mapTo(HashSet(), TrackEntity::id))
         }
     }
 
     private suspend fun scanTree(folder: ScannedFolderEntity, progress: suspend (String) -> Unit, forceFull: Boolean) {
+        var readFailed = false
         val tree = folder.uri.toUri()
         val files = mutableListOf<Document>()
 
@@ -98,11 +119,17 @@ class FlacLibraryScanner(private val context: Context) {
             }
         }
 
+        val discoveryAt = android.os.SystemClock.elapsedRealtime()
         visit(D.getTreeDocumentId(tree), 0)
+        Log.i(TAG, "SAF discoveryMs=" + (android.os.SystemClock.elapsedRealtime()-discoveryAt) + " files=" + files.size)
         val old = dao.inFolder(folder.uri).associateBy(TrackEntity::id)
         val rows = mutableListOf<TrackEntity>()
+        val writes = batch(old)
+        val metadataAt = android.os.SystemClock.elapsedRealtime()
         val byParentAndName = files.associateBy { key(it.uri, it.name) }
-        val audioFiles = files.filter { it.name.endsWith(".flac", ignoreCase = true) }
+        val audioFiles = files.filter { it.name.endsWith(".flac", ignoreCase = true) }.sortedBy {
+            !forceFull && ScanCachePolicy.unchanged(old[it.uri.toString()], it.modified, it.size)
+        }
 
         audioFiles.forEachIndexed { index, file ->
             currentCoroutineContext().ensureActive()
@@ -117,16 +144,20 @@ class FlacLibraryScanner(private val context: Context) {
                     0, "audio/flac", null, folder = folder.uri, fileSize = file.size, modified = file.modified,
                     addedAt = cached?.addedAt?.takeIf { it > 0 } ?: System.currentTimeMillis())
                 runCatching { inspect(fallback, file.modified) }.onFailure {
+                    readFailed = true
                     Log.w(TAG, "Could not read FLAC metadata for $id", it)
-                }.getOrElse { TrackEntity.from(fallback) }
+                }.getOrElse { cached ?: TrackEntity.from(fallback) }
             }
             val sidecar = byParentAndName[key(file.uri, file.name.substringBeforeLast('.') + ".lrc")]
             val sidecarLyrics = sidecar?.let {
-                runCatching { readText(it.uri) }.onFailure { error -> Log.w(TAG, "Could not read LRC ${it.uri}", error) }.getOrNull()
+                runCatching { readText(it.uri) }.onFailure { error -> readFailed = true; Log.w(TAG, "Could not read LRC ${it.uri}", error) }.getOrNull()
             }?.takeIf(String::isNotBlank)
-            rows += base.copy(lyrics = base.embeddedLyrics?.takeIf { it.isNotBlank() } ?: sidecarLyrics)
+            val row = base.copy(lyrics = base.embeddedLyrics?.takeIf { it.isNotBlank() } ?: sidecarLyrics)
+            rows += row
+            writes.add(row)
         }
 
+        writes.flush()
         val sourceRows = rows.toList()
         files.filter { it.name.endsWith(".cue", ignoreCase = true) }.forEach { cue ->
             currentCoroutineContext().ensureActive()
@@ -151,13 +182,15 @@ class FlacLibraryScanner(private val context: Context) {
                         trackNumber = cueTrack.number,
                     )
                 }
-            }.onFailure { Log.w(TAG, "Skipping invalid CUE ${cue.uri}", it) }
+            }.onFailure { readFailed = true; Log.w(TAG, "Skipping invalid CUE ${cue.uri}", it) }
         }
 
+        rows.forEach { writes.add(it) }
+        writes.flush()
+        Log.i(TAG, "SAF processingMs=" + (android.os.SystemClock.elapsedRealtime()-metadataAt))
         currentCoroutineContext().ensureActive()
         db.withTransaction {
-            dao.put(rows)
-            removeMissing(old.keys, rows.mapTo(HashSet(), TrackEntity::id))
+            if (!readFailed) removeMissing(old.keys, rows.mapTo(HashSet(), TrackEntity::id))
         }
     }
 

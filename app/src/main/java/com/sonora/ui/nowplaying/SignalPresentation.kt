@@ -37,17 +37,86 @@ internal fun AudioSignalPathDiagnostics.conversion(): String? {
     val output = platformRoute.reportedHardwareRate?.takeIf { it > 0 }
     return buildList {
         if (input != null && input != stream) {
-            val stage = if (platformRoute.tier in 4..5 && stream < input) "SONORA downsampling" else "Source → client"
-            add("$stage · $input → $stream Hz")
+            add("Source → client · $input → $stream Hz")
         }
         if (output != null && output != stream) add("Client → reported hardware · $stream → $output Hz\nConversion stage unknown")
     }.joinToString("\n").ifBlank { null }
 }
 
+internal data class FidelityEstimate(
+    val score: Int?, val label: String, val badge: String,
+    val deductions: List<Pair<String, Int>>,
+)
+
+/**
+ * Estimated fidelity confidence (0–100) derived only from the stream path
+ * Sonora can actually observe: opened rate/encoding, sharing mode, reported
+ * hardware rate, and active DSP. Android exposes no capture of samples at
+ * the DAC, so this is a reported-path estimate — not a measured percentage
+ * of bit-identical samples at the output.
+ */
+internal fun AudioSignalPathDiagnostics.fidelityScore(): FidelityEstimate {
+    val s = source
+    val c = clientStream
+    val r = platformRoute
+    val p = pipeline
+    val open = c.actualRate != null && c.streamState != "Closed"
+    if (!open) return FidelityEstimate(null, "No active stream", "Unverified", emptyList())
+    val deductions = mutableListOf<Pair<String, Int>>()
+    fun deduct(reason: String, cost: Int) { deductions += reason to cost }
+    val srcRate = s?.sampleRate?.takeIf { it > 0 }
+    val bits = s?.bitsPerSample
+    val width = when (c.actualEncoding) { "I16" -> 16; "I24" -> 24; "I32" -> 32; else -> null }
+    val media = c.backend.contains("Media3", true)
+    val mime = s?.mimeType?.lowercase().orEmpty()
+    val lossy = listOf("mpeg", "mp4a", "aac", "opus", "ogg", "vorbis").any { it in mime }
+    var rateConverted = false
+    var modified = false
+    if (srcRate != null && c.actualRate != srcRate) {
+        deduct("Sample rate changed · $srcRate → ${c.actualRate} Hz", 40); rateConverted = true
+    }
+    if (p != null && p.taps > 0) { deduct("Sample-rate conversion active", 20); rateConverted = true }
+    val hardware = r.reportedHardwareRate?.takeIf { it > 0 }
+    if (hardware != null && hardware != c.actualRate) {
+        deduct("Platform reports hardware at $hardware Hz", 15); rateConverted = true
+    }
+    if (width != null && bits != null && width < bits) {
+        deduct("Reduced precision · $bits-bit source → $width-bit stream", 15); modified = true
+    }
+    if (media) deduct("Media3 fallback transport", 10)
+    if (lossy) deduct("Lossy source decoded to PCM", 6)
+    if (p != null && p.filters > 0 || r.eqSlot != null) { deduct("EQ modifies samples", 10); modified = true }
+    when (c.sharingMode) {
+        "Shared" -> deduct("Shared stream through Android mixer", 10)
+        "Exclusive" -> Unit
+        else -> if (!media) deduct("Sharing mode not reported", 5)
+    }
+    if (c.actualEncoding == "Float" || c.actualEncoding == "FLOAT") { deduct("Float stream conversion", 5); modified = true }
+    if (r.gain != 1.0) { deduct("Gain applied (ReplayGain / preamp)", 5); modified = true }
+    if (p != null && p.filters == 0 && p.preamp != 1.0) { deduct("Preamp gain applied", 5); modified = true }
+    if (p?.dither == true) { deduct("TPDF dither applied", 3); modified = true }
+    if (hardware == null) deduct("Hardware rate not reported — DAC path unverified", 5)
+    val sorted = deductions.sortedByDescending { it.second }
+    val score = (100 - sorted.sumOf { it.second }).coerceIn(0, 100)
+    val label = when {
+        score >= 100 -> "Bit-perfect path"
+        score >= 90 -> "Near bit-perfect"
+        score >= 75 -> "High fidelity"
+        score >= 50 -> "Reduced fidelity"
+        else -> "Low fidelity"
+    }
+    val badge = when {
+        score >= 100 -> "Pure"
+        rateConverted -> "Converted"
+        modified -> "Modified"
+        else -> "Unverified"
+    }
+    return FidelityEstimate(score, label, badge, sorted)
+}
+
 fun AudioSignalPathDiagnostics.fidelityLabel() = when {
     clientStream.streamState == "Closed" -> "Stream closed"
     clientStream.actualRate == null -> if (clientStream.backend.contains("Media3", true)) "Media3" else "Stream not reported"
-    platformRoute.tier in 4..5 -> "SONORA downsampling"
     conversion() != null -> "Rate mismatch"
     platformRoute.bitPerfect && platformRoute.gain == 1.0 -> "Bit-perfect preference confirmed"
     clientStream.actualRate == source?.sampleRate -> "Source-rate stream"

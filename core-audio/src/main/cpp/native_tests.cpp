@@ -1,5 +1,4 @@
 #include "pcm_policy.h"
-#include "resampler_64.h"
 #include "dsp_engine_64.h"
 #include "core_primitives.h"
 #include <thread>
@@ -11,8 +10,8 @@ int main() {
  check(alignPcm(8388607,24)==0x7fffff00); check(alignPcm(-8388608,24)==INT32_MIN);
  check(alignPcm(-1,24)==-256); check(alignPcm(0,16)==0);
  check(alignPcm(INT32_MAX,32)==INT32_MAX);check(alignPcm(INT32_MIN,32)==INT32_MIN);
- check(canRenderRate(44100,44100)); check(canRenderRate(192000,96000));
- check(!canRenderRate(44100,48000)); check(!canRenderRate(48000,0)); check(!canRenderRate(96000,-1));
+ check(canRenderRate(44100,44100)); check(canRenderRate(192000,192000));
+ check(!canRenderRate(44100,48000)); check(!canRenderRate(192000,96000)); check(!canRenderRate(48000,0)); check(!canRenderRate(96000,-1));
  uint8_t bytes[4]={};
  packPcm(alignPcm(8388607,24),bytes,3);check(bytes[0]==255 && bytes[1]==255 && bytes[2]==127);
  packPcm(INT32_MIN,bytes,3);check(bytes[0]==0 && bytes[1]==0 && bytes[2]==128);
@@ -24,12 +23,6 @@ int main() {
  packPcm(INT32_MIN,bytes,-4);float f;std::memcpy(&f,bytes,4);check(f==-1.f);
  packDop(0x1234,0,bytes);check(bytes[0]==0x34 && bytes[1]==0x12 && bytes[2]==5);
  packDop(0xabcd,1,bytes);check(bytes[2]==0xfa);
- Sinc64 filter;filter.configure(96000,96000);check(!filter.enabled());
- filter.configure(192000,96000);check(filter.enabled());
- double result[1024];int input=0;
- check(filter.render(result,1024,1,[&](int32_t* dst){if(input==2048)return -1;*dst=std::round(1e8*std::sin(input++*0.03));return 1;})==1024);
- const int margin=filter.taps()/4; // Half the FIR length at 2:1 decimation.
- for(int i=margin;i<1024-margin;i++) check(std::abs(result[i]*2147483648.-1e8*std::sin(i*0.06))<3000);
  Dsp64 dsp;
  for(int width:{2,3,4}) {
   dsp.configure(width*8,width,1,true,1);

@@ -74,7 +74,7 @@ object HardwareAudioProfiler {
     }
 
     fun select(devices: List<RouteDevice>, routed: Int?, mediaId: Int? = null): RouteDevice? {
-        if (routed != null) return devices.find { it.isSink && it.id == routed }
+        if (routed != null) devices.find { it.isSink && it.id == routed }?.let { return it }
         return devices.filter { it.isSink }.minByOrNull {
             if (it.id == mediaId) -1 else when (classify(it)) {
                 HardwareDeviceClass.USB_DAC -> 0

@@ -56,11 +56,14 @@ class PlaybackService: MediaSessionService() {
  }
  private val commands=object:MediaSession.Callback {
   override fun onConnect(session:MediaSession,controller:MediaSession.ControllerInfo):MediaSession.ConnectionResult {
-   if(!controller.isTrusted && controller.packageName!=packageName) return MediaSession.ConnectionResult.reject()
+   // Vendor DAP controllers may not be marked trusted by Android.
+   // Permit transport controls; custom library commands remain trusted-only.
    val allowed=MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(favoriteCommand).add(repeatCommand).build()
    return MediaSession.ConnectionResult.AcceptedResultBuilder(session).setAvailableSessionCommands(allowed).build()
   }
   override fun onCustomCommand(session:MediaSession,controller:MediaSession.ControllerInfo,customCommand:SessionCommand,args:Bundle):ListenableFuture<SessionResult> {
+   if(!controller.isTrusted && controller.packageName!=packageName)
+    return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
    val player=session.player
    when(customCommand) {
     repeatCommand -> player.repeatMode=nextRepeat(player.repeatMode)

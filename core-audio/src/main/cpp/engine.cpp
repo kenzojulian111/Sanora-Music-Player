@@ -1,5 +1,4 @@
 #include <jni.h>
-#include "resampler_64.h"
 #include "dsp_engine_64.h"
 #include "decoder_core.h"
 #include <oboe/Oboe.h>
@@ -39,21 +38,13 @@ public:
   core.close(); // Bound buffer remains owned until managed feeder joins before replacement.
  }
  void fail(const std::string& reason) {lastError=reason;close();core.state=DecoderCore::Error;}
- Sinc64 sinc;
  double gain=1;
  Dsp64 dsp;
- std::array<double,8192> converted{};
+ // No sample-rate conversion exists in this engine: frames always leave at
+ // the decoded source rate, then pass through DSP (or not) and are packed.
  int render(uint8_t* dst,int frames) {
-  if(!sinc.enabled()) {
-   const auto n=core.readRingPcm(directScratch.data(),frames);
-   dsp.writeBlock(directScratch.data(),n*core.channels,core.channels,dst);
-   return n;
-  }
-  const auto n=sinc.render(converted.data(),frames,core.channels,[this](int32_t* frame) {
-   if(core.readRingPcm(frame,1)) return 1;
-   return (core.eof.load() || core.failed.load())?-1:0;
-  });
-  for(int i=0;i<n*static_cast<int>(core.channels);++i) dsp.write(converted[i],dst+i*std::abs(width),i%core.channels);
+  const auto n=core.readRingPcm(directScratch.data(),frames);
+  dsp.writeBlock(directScratch.data(),n*core.channels,core.channels,dst);
   return n;
  }
  std::atomic<uint32_t> longestUs{0},overBudget{0},callbacks{0};
@@ -63,7 +54,22 @@ public:
  bool open(int fd) {
   close();direct=true;shared=false;lowLatency=false;lastError="none";errors.reset();hardwareBase=0;directHead.reset();requestedEncoding=0;
   if(!core.open(fd)) {lastError=core.openError;return false;}
-  outputRate=core.rate;sinc.configure(core.rate,core.rate);return true;
+  outputRate=core.rate;return true;
+ }
+ bool openPcm(int rate_,int channels_,int64_t total_) {
+  close();direct=true;shared=false;lowLatency=false;lastError="none";errors.reset();hardwareBase=0;directHead.reset();requestedEncoding=0;
+  if(rate_<=0 || channels_<1 || channels_>2 || total_<0 || !core.openPcm(static_cast<unsigned>(rate_),static_cast<unsigned>(channels_),static_cast<uint64_t>(total_))) {lastError="Invalid PCM source format";return false;}
+  outputRate=core.rate;return true;
+ }
+ int seekPcm(int64_t target) {
+  const bool wasPlaying=core.state==DecoderCore::Playing || core.state==DecoderCore::Draining;
+  if(wasPlaying && pause()!=0) return DecoderCore::OutputError;
+  if(stream && stream->getState()!=oboe::StreamState::Open) {auto r=stream->requestFlush();waitStable();if(r!=oboe::Result::OK) {fail("PCM seek flush failed");return DecoderCore::OutputError;}}
+  dsp.reset();const int result=core.pcmSeek(static_cast<uint64_t>(target<0?0:target));
+  if(result) {fail("PCM seek failed");return result;}
+  hardwareBase=stream?stream->getFramesRead():0;directHead.reset();
+  if(wasPlaying) return resume();
+  return 0;
  }
  oboe::Result configure(int encoding,int rate,bool oboeOutput,bool forceShared,bool requestLowLatency,double level,bool dither) {
   if(!std::isfinite(level) || level<0) return oboe::Result::ErrorIllegalArgument;
@@ -73,7 +79,6 @@ public:
   errors.reset();requestedEncoding=encoding;
   longestUs=0;overBudget=0;callbacks=0;
   direct=!oboeOutput;shared=forceShared;lowLatency=requestLowLatency && core.rate<=48000 && core.bits<24;
-  if(outputRate!=static_cast<unsigned>(rate)) sinc.configure(core.rate,rate);
   outputRate=rate;directHead.reset();
   width=encoding==2?2:encoding==21?3:encoding==4?-4:4;
   gain=level;
@@ -144,7 +149,7 @@ public:
   const bool wasPlaying=core.state==DecoderCore::Playing || core.state==DecoderCore::Draining;
   if(wasPlaying && pause()!=0) return DecoderCore::OutputError;
   if(stream && stream->getState()!=oboe::StreamState::Open) {auto r=stream->requestFlush();waitStable();if(r!=oboe::Result::OK) {fail(oboe::convertToText(r));return DecoderCore::OutputError;}}
-  sinc.reset();dsp.reset();result=core.seek(target);
+  dsp.reset();result=core.seek(target);
   if(result) {fail("FLAC seek failed");return result;}
   hardwareBase=stream?stream->getFramesRead():0;directHead.reset();
   if(wasPlaying) return resume();
@@ -172,8 +177,7 @@ public:
   s<<"State: "<<DecoderCore::name(core.state)<<"\nSOURCE: FLAC "<<core.bits<<" bit / "<<core.rate<<" Hz / "<<core.channels<<" channels; frames="<<core.total;
   s<<"\nPOSITION: seekBaseFrame="<<core.base<<" ringSubmittedFrames="<<core.submittedForTrack()<<" actualPlaybackFrame="<<core.actual
    <<" positionMs="<<(core.rate?core.actual*1000/core.rate:0)<<" durationMs="<<(core.rate?core.total*1000/core.rate:0)<<" seekGeneration="<<core.generation;
-  s<<"\nPCM: signed I32 left-aligned "<<(sinc.enabled()?"Sinc64":"source rate");
-  if(sinc.enabled()) s<<" "<<core.rate<<" -> "<<outputRate<<" Hz (native rate rejected), taps="<<sinc.taps()<<" phases="<<sinc.phaseCount()<<" beta="<<Sinc64::beta<<" cutoff="<<Sinc64::cutoff;
+  s<<"\nPCM: signed I32 left-aligned source rate (no sample-rate conversion)";
   if(requestedEncoding) s<<" TPDF="<<dsp.dithering()<<" gain="<<gain;
   s<<" ringSamples="<<core.ring.available()<<"/"<<core.ring.capacitySamples();
   if(!direct) s<<"\nAAudio callbacks="<<callbacks.load()<<" peakUs="<<longestUs.load()<<" overBudget="<<overBudget.load();
@@ -212,6 +216,30 @@ extern "C" JNIEXPORT jint JNICALL JNI_FN(configureOutput)(JNIEnv*,jobject,jint e
  return useOboe?engine.resume(true):0;
 }
 extern "C" JNIEXPORT jboolean JNICALL JNI_FN(openDirect)(JNIEnv*,jobject,jint fd) {std::lock_guard<std::mutex> l(control);return engine.open(fd);}
+extern "C" JNIEXPORT jboolean JNICALL JNI_FN(openPcm)(JNIEnv*,jobject,jint rate,jint channels,jlong total) {std::lock_guard<std::mutex> l(control);return engine.openPcm(rate,channels,total);}
+extern "C" JNIEXPORT jint JNICALL JNI_FN(writePcm)(JNIEnv* env,jobject,jobject buffer) {
+ // Producer thread (MediaCodec decode). No control lock: the ring and the
+ // generation token are the synchronization, exactly like libFLAC's writer.
+ if(!buffer) return -1;
+ const auto address=env->GetDirectBufferAddress(buffer);
+ const auto capacity=env->GetDirectBufferCapacity(buffer);
+ if(!address || !engine.core.channels || capacity<0) return -1;
+ const auto* samples=static_cast<const int16_t*>(address);
+ const uint32_t frames=static_cast<uint32_t>(capacity/(2*engine.core.channels));
+ std::array<int32_t,4096> scratch{};
+ uint32_t done=0;
+ while(done<frames) {
+  const uint32_t n=std::min(frames-done,1024u);
+  for(uint32_t i=0;i<n*engine.core.channels;i++) scratch[i]=alignPcm(samples[done*engine.core.channels+i],16);
+  const int written=engine.core.writePcm(scratch.data(),n);
+  if(written<0) return -1;
+  done+=n;
+ }
+ return static_cast<jint>(frames);
+}
+extern "C" JNIEXPORT void JNICALL JNI_FN(pcmEof)(JNIEnv*,jobject) {engine.core.pcmEof();}
+extern "C" JNIEXPORT void JNICALL JNI_FN(pcmFail)(JNIEnv* env,jobject) {engine.core.pcmFail();}
+extern "C" JNIEXPORT jint JNICALL JNI_FN(pcmSeek)(JNIEnv*,jobject,jlong target) {std::lock_guard<std::mutex> l(control);return engine.seekPcm(target);}
 extern "C" JNIEXPORT void JNICALL JNI_FN(stop)(JNIEnv*,jobject) {std::lock_guard<std::mutex> l(control);engine.close();}
 extern "C" JNIEXPORT jstring JNICALL JNI_FN(report)(JNIEnv* env,jobject) {std::lock_guard<std::mutex> l(control);return env->NewStringUTF(engine.report().c_str());}
 #define GETTER(name,type,expression) extern "C" JNIEXPORT type JNICALL JNI_FN(name)(JNIEnv*,jobject) {std::lock_guard<std::mutex> l(control);engine.position();return (expression);}
@@ -265,9 +293,9 @@ extern "C" JNIEXPORT jobject JNICALL JNI_FN(nativeSnapshot)(JNIEnv* env,jobject)
   c.starvation.load(),c.failed.load()?1:0,stream?stream->getHardwareSampleRate():0,
   stream?stream->getHardwareChannelCount():0,c.canSeek()==DecoderCore::Ok?1:0,engine.shared?1:0,engine.direct?1:0,engine.lowLatency?1:0,
   engine.requestedEncoding?engine.outputRate:0,engine.requestedEncoding,
-  c.ring.available(),c.ring.capacitySamples(),engine.sinc.taps(),engine.sinc.phaseCount(),
+  c.ring.available(),c.ring.capacitySamples(),0,0,
   engine.requestedEncoding && engine.dsp.dithering()?1:0,engine.dsp.filterCount(),
-  static_cast<jlong>(engine.dsp.headroomGain()*1000000),static_cast<jlong>(Sinc64::beta*100),static_cast<jlong>(Sinc64::cutoff*100)
+  static_cast<jlong>(engine.dsp.headroomGain()*1000000),860,93
  };
  const char* strings[]={detail.c_str(),stream?oboe::convertToText(stream->getState()):"",
   stream?oboe::convertToText(stream->getFormat()):"",
