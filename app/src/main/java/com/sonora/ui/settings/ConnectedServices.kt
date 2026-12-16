@@ -30,7 +30,8 @@ import com.sonora.ui.Symbol
 import com.sonora.ui.SymbolButton
 import com.sonora.ui.nowplaying.VinylDeck
 
-class SessionAccess : NotificationListenerService()
+// (No NotificationListenerService: declaring one makes Play Protect
+// hard-block sideload installs as a sensitive-data risk.)
 
 internal const val REMOTE = "spotify-remote"
 private val providers = mapOf(
@@ -43,34 +44,9 @@ private val providers = mapOf(
 @Composable
 internal fun ConnectedServices(theme: PlayerTheme) {
     val context = LocalContext.current
-    val access = remember(context) { ComponentName(context, SessionAccess::class.java) }
-    val manager = context.getSystemService(MediaSessionManager::class.java)
-    val notifications = context.getSystemService(NotificationManager::class.java)
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    var granted by remember { mutableStateOf(false) }
-    var controller by remember { mutableStateOf<MediaController?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     val target = selected
-    LifecycleResumeEffect(target) {
-        var listening = false
-        fun update(sessions: List<MediaController>?) {
-            controller = sessions?.firstOrNull { it.packageName == target }
-        }
-        val listener = MediaSessionManager.OnActiveSessionsChangedListener { update(it) }
-        granted = if (android.os.Build.VERSION.SDK_INT >= 27) notifications.isNotificationListenerAccessGranted(access)
-            else context.packageName in androidx.core.app.NotificationManagerCompat.getEnabledListenerPackages(context)
-        if (granted && target in providers) try {
-            manager.addOnActiveSessionsChangedListener(listener, access)
-            listening = true
-            update(manager.getActiveSessions(access))
-        } catch (_: SecurityException) {
-            granted = false
-        }
-        onPauseOrDispose {
-            if (listening) runCatching { manager.removeOnActiveSessionsChangedListener(listener) }
-            controller = null
-        }
-    }
     fun launch(intent: Intent) {
         error = runCatching { context.startActivity(intent) }.exceptionOrNull()?.let { "Unable to open this app on your device." }
     }
@@ -104,63 +80,12 @@ internal fun ConnectedServices(theme: PlayerTheme) {
             // YouTube Music connect in-app below, and the external apps
             // are simply not needed for SONORA playback.
             if (open != null) TextButton({ launch(open) }) { Text("Open app") }
-            if (open != null && granted) TextButton({ selected = if (target == pkg) null else pkg }) {
-                Text(if (target == pkg) "Disconnect" else "Connect")
-            }
+
         }
         ProviderAccount(pkg, name, open != null, { selected = it }, target == REMOTE)
         } } }
     }
     if (target == REMOTE) SpotifyPlayer(theme)
-    HorizontalDivider(color = Color.White.copy(alpha = .08f))
-    Text("MediaSession Companion", style = MaterialTheme.typography.titleMedium)
-    Text("Android notification access allows reading notifications. SONORA only uses the selected app's media details and controls while this panel is visible. Session metadata is not saved.", style = MaterialTheme.typography.bodySmall)
-    OutlinedButton({ launch(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }, Modifier.fillMaxWidth()) {
-        Text(if (granted) "Manage or revoke access" else "Enable notification access")
-    }
-    error?.let { Text(it) }
-    if (granted && target != null && target in providers) {
-        val active = controller?.takeIf { it.packageName == target }
-        val name = providers.getValue(target)
-        if (active == null) Text("No active session. Start playback in $name.")
-        else key(active.sessionToken) {
-            Text("Connected · $name", style = MaterialTheme.typography.titleMedium)
-            RemotePlayer(active, name, theme)
-        }
-    }
-}
-
-@Composable
-internal fun RemotePlayer(session: MediaController, name: String, theme: PlayerTheme) {
-    var meta by remember { mutableStateOf(session.metadata) }
-    var state by remember { mutableStateOf(session.playbackState) }
-    var ended by remember { mutableStateOf(false) }
-    DisposableEffect(session) {
-        val callback = object : MediaController.Callback() {
-            override fun onMetadataChanged(metadata: MediaMetadata?) { meta = metadata }
-            override fun onPlaybackStateChanged(value: PlaybackState?) { state = value }
-            override fun onSessionDestroyed() { ended = true; state = null; meta = null }
-        }
-        runCatching {
-            session.registerCallback(callback)
-            meta = session.metadata
-            state = session.playbackState
-        }.onFailure { ended = true }
-        onDispose { runCatching { session.unregisterCallback(callback) } }
-    }
-    val playing = state?.state == PlaybackState.STATE_PLAYING
-    val description = meta?.description
-    if (ended) { Text("Session ended. Open $name to reconnect."); return }
-    val controls = session.transportControls
-    val actions = state?.actions ?: 0L
-    fun supports(mask: Long) = actions and mask != 0L
-    val toggle = if (playing) PlaybackState.ACTION_PAUSE else PlaybackState.ACTION_PLAY
-    ExternalNowPlaying(name, theme, description?.title?.toString(), description?.subtitle?.toString(), description?.iconBitmap,
-        playing, meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0, state?.position ?: -1,
-        controls::skipToPrevious.takeIf { supports(PlaybackState.ACTION_SKIP_TO_PREVIOUS) },
-        (if (playing) controls::pause else controls::play).takeIf { supports(toggle or PlaybackState.ACTION_PLAY_PAUSE) },
-        controls::skipToNext.takeIf { supports(PlaybackState.ACTION_SKIP_TO_NEXT) },
-        controls::seekTo.takeIf { supports(PlaybackState.ACTION_SEEK_TO) })
 }
 
 @Composable
