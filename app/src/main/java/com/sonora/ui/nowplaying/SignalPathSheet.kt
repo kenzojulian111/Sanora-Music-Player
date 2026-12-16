@@ -1,6 +1,8 @@
 package com.sonora.ui.nowplaying
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -17,8 +19,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import com.sonora.core.audio.*
 import com.sonora.ui.*
+
+// Uniform parameter scale for this page: every value/title/fact uses the
+// same modest size; only category labels stay small and the page title and
+// fidelity score keep a slightly larger display size.
+private val paramStyle = TextStyle(fontSize = 13.sp, lineHeight = 17.sp)
+private val paramStrong = TextStyle(fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold)
+private val captionStyle = TextStyle(fontSize = 11.sp, lineHeight = 14.sp)
+private val headingStyle = TextStyle(fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
+private val scoreStyle = TextStyle(fontSize = 24.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -35,8 +49,8 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
             .liquidGlass(RoundedCornerShape(28.dp), Color(0xEF242427)).padding(horizontal = 18.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.width(36.dp).height(4.dp).background(Color.White.copy(.35f), CircleShape))
-            Text("Audio Pipeline", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleLarge)
-            Text("Live signal path, decoder to output", Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Audio Pipeline", Modifier.padding(top = 12.dp), style = headingStyle)
+            Text("Live signal path, decoder to output", Modifier.padding(bottom = 12.dp), style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             val stream = signal.clientStream
             Row(Modifier.fillMaxWidth().background(Color.White.copy(.065f), RoundedCornerShape(20.dp)).padding(14.dp),
@@ -49,51 +63,53 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
                             style = androidx.compose.ui.graphics.drawscope.Stroke(3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(rate?.let { rateLabel(it) } ?: "--", style = MaterialTheme.typography.titleMedium)
+                        Text(rate?.let { rateLabel(it) } ?: "--", style = paramStrong)
                         Text("kHz", style = MaterialTheme.typography.labelSmall, color = accent)
                     }
                 }
                 Column(Modifier.weight(1f)) {
                     Text("STREAM RATE", style = MaterialTheme.typography.labelSmall, color = accent)
-                    Text(signal.fidelityLabel(), style = MaterialTheme.typography.titleMedium)
-                    Text(signal.outputName(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(signal.fidelityLabel(), style = paramStrong)
+                    Text(signal.outputName(), style = paramStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            FidelityCard(remember(signal) { signal.fidelityScore() })
+            DeviceCapabilitiesCard(signal.platformRoute?.profile)
             val report = remember(signal,bitrate) { signal.report(bitrate) }
             report.stages.forEachIndexed { i, stage ->
                 SignalStage("0"+(i+1), stage.label, stage.title, stage.facts)
             }
-            Text("Route ID " + (stream.routedDeviceId ?: "unknown") + " / Session " + (stream.sessionId ?: "unknown"), style=MaterialTheme.typography.bodySmall)
+            Text("Route ID " + (stream.routedDeviceId ?: "unknown") + " / Session " + (stream.sessionId ?: "unknown"), style=captionStyle)
             GlassSurface {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     report.findings.forEach { finding ->
-                        Text(finding.observed+" / "+finding.comparison, style=MaterialTheme.typography.titleSmall)
-                        Text(listOfNotNull(finding.evidence, if(finding.verified) "Observed" else "Unverified", finding.action).joinToString(" / "), style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(finding.observed+" / "+finding.comparison, style=paramStrong)
+                        Text(listOfNotNull(finding.evidence, if(finding.verified) "Observed" else "Unverified", finding.action).joinToString(" / "), style=captionStyle, color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
             OutlinedButton({ studio.value=true }) { Text("AutoEQ Studio") }
             ExportSignal(report)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Native output backend", style = MaterialTheme.typography.titleSmall)
+                Text("Native output backend", style = paramStrong)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf(OutputBackend.Auto to "Auto", OutputBackend.AAudio to "AAudio (Oboe)", OutputBackend.DirectPcm to "Direct PCM").forEachIndexed { index, (value, label) ->
                         SegmentedButton(selected = backend == value, onClick = { onBackend(value) }, shape = SegmentedButtonDefaults.itemShape(index, 3)) { Text(label, style = MaterialTheme.typography.labelMedium) }
                     }
                 }
-                Text("Direct PCM uses AudioTrack. Switching reopens the native stream at its current position.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Direct PCM uses AudioTrack. Switching reopens the native stream at its current position.", style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            signal.fallbackReason?.takeIf { it.isNotBlank() && it != "none" }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary) }
+            signal.fallbackReason?.takeIf { it.isNotBlank() && it != "none" }?.let { Text(it, style = captionStyle, color = MaterialTheme.colorScheme.secondary) }
             signal.negotiation?.let { trace ->
                 val expanded = remember(trace.generation) { mutableStateOf(false) }
                 TextButton(onClick = { expanded.value = !expanded.value }) {
                     Text(if (expanded.value) "Hide output attempts" else "Output attempts (${trace.attempts.size})")
                 }
                 if (expanded.value) {
-                    Text("Follow Source · ${trace.phase.name.lowercase().replace('_', ' ')}", style = MaterialTheme.typography.titleSmall)
-                    if (signal.pipeline != null) Text(signal.detail, style = MaterialTheme.typography.bodySmall)
+                    Text("Follow Source · ${trace.phase.name.lowercase().replace('_', ' ')}", style = paramStrong)
+                    if (signal.pipeline != null) Text(signal.detail, style = captionStyle)
                     for (attempt in trace.attempts) {
-                        Text(attempt.description(), style = MaterialTheme.typography.bodySmall)
+                        Text(attempt.description(), style = captionStyle)
                     }
                 }
             }
@@ -105,8 +121,11 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
                     com.sonora.playback.PlaybackRuntime.coordinator?.routeChanged()
                 }
                 Row { Text("Pure FLAC",Modifier.weight(1f)); Switch(s.locked,{save(s.copy(locked=it))}) }
+                Row { Text("No Android mixer",Modifier.weight(1f)); Switch(s.mixerFree,{save(s.copy(mixerFree=it))}) }
+                Text(if (s.mixerFree) "Fail instead of using the mixer: only Exclusive AAudio or a confirmed bit-perfect USB mixer mode may open. If your device offers neither at the source rate, playback will not start."
+                    else "Allow the Android mixer (Shared) when Exclusive or bit-perfect output is unavailable.", style = captionStyle)
                 Text(if (s.locked) "Original rate and precision only. EQ, ReplayGain and dither are off. Use device volume. Android may still resample."
-                    else "Follows the source rate first. Allows downsampling and reduced precision if needed.", style = MaterialTheme.typography.bodySmall)
+                    else "Always opens at the exact FLAC source rate — no upsampling, no downsampling. Reduced precision is allowed only if needed.", style = captionStyle)
                 if (s.locked && signal.negotiation?.phase == RoutePhase.FAILED) {
                     Text("Could not open Pure FLAC output. Try another device or turn off Pure FLAC for compatibility.")
                 }
@@ -119,6 +138,127 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
 
         }
             TextButton(onDismiss, Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Done", color = Color.White) }
+        }
+    }
+}
+
+/** What this specific device/HAL advertises, probed at route detection. */
+@Composable
+private fun DeviceCapabilitiesCard(profile: com.sonora.audio.HardwareProfile?) {
+    fun encName(value: Int) = when (value) {
+        1 -> "I8"; 2 -> "I16"; 4 -> "Float"; 21 -> "I24"; 22 -> "I32"; else -> "enc$value"
+    }
+    fun modeName(mode: com.sonora.audio.MixerMode): String {
+        // mode.mask is a channel-position bitmask, not a channel count.
+        val ch = when (mode.mask) { 4 -> "mono"; 12 -> "stereo"; else -> "${Integer.bitCount(mode.mask)}ch" }
+        return "${mode.rate / 1000}kHz ${encName(mode.encoding)} $ch"
+    }
+    fun modesText(modes: List<com.sonora.audio.MixerMode>): String {
+        val distinct = modes.distinct()
+        if (distinct.isEmpty()) return "none reported"
+        val shown = distinct.take(6).joinToString(" · ") { modeName(it) }
+        return if (distinct.size > 6) "$shown · +${distinct.size - 6} more" else shown
+    }
+    GlassSurface {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("DEVICE CAPABILITIES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (profile == null) {
+                Text("No device profile yet — play a track first.", style = paramStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                Text(profile.displayName.ifBlank { "Current output" }, style = paramStrong)
+                val rates = profile.supportedSampleRates.distinct().sortedDescending()
+                Text(
+                    "Sample rates · " + if (rates.contains(-1)) "Any (HAL advertises -1)" else rates.joinToString(" · ") { "${it / 1000.0}kHz" }.ifBlank { "not reported" },
+                    style = paramStyle,
+                )
+                val encs = profile.supportedEncodings.distinct()
+                if (encs.isNotEmpty()) Text("Encodings · " + encs.joinToString(" · ") { encName(it) }, style = paramStyle)
+                Text(
+                    "Device class · " + profile.deviceClass.name.lowercase().replace('_', ' ') +
+                        " · confidence " + profile.confidence.name.lowercase(),
+                    style = paramStyle,
+                )
+                profile.nativeMixerRateHz?.let { Text("Native mixer rate · ${it / 1000.0}kHz", style = paramStyle) }
+                Text(
+                    "Direct modes · " + modesText(profile.directModes),
+                    style = paramStyle,
+                )
+                Text(
+                    "Bit-perfect modes · " + modesText(profile.bitPerfectModes),
+                    style = paramStyle,
+                )
+                Text(
+                    "AAudio · " + if (android.os.Build.VERSION.SDK_INT >= 27) "available (API ${android.os.Build.VERSION.SDK_INT})" else "not available (needs API 27+, this device is API ${android.os.Build.VERSION.SDK_INT})",
+                    style = paramStyle,
+                )
+                Text(
+                    "Media policy match · " + if (profile.mediaPolicyMatch) "yes" else "no" +
+                        " · sources · " + profile.provenance.joinToString(", ") { it.name.lowercase().replace('_', ' ') }.ifBlank { "none" },
+                    style = paramStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FidelityCard(estimate: FidelityEstimate) {
+    val score = estimate.score
+    val color = when {
+        score == null -> Color(0xFF9AA1AD)
+        score >= 90 -> Color(0xFF2FBF71)
+        score >= 75 -> Color(0xFFF0A840)
+        score >= 50 -> Color(0xFFE86A3C)
+        else -> Color(0xFFE0483E)
+    }
+    GlassSurface {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Box(Modifier.size(104.dp), contentAlignment = Alignment.Center) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(
+                            9.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                        drawArc(Color.White.copy(alpha = .14f), 135f, 270f, false, style = stroke)
+                        if (score != null && score > 0) {
+                            drawArc(color, 135f, 270f * score / 100f, false, style = stroke)
+                        }
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(score?.toString() ?: "–", style = scoreStyle, color = color)
+                        Text("/ 100", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("FIDELITY", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(estimate.label, style = paramStrong)
+                    Box(Modifier
+                        .background(color.copy(alpha = .14f), RoundedCornerShape(50))
+                        .border(1.dp, color.copy(alpha = .6f), RoundedCornerShape(50))
+                        .padding(horizontal = 12.dp, vertical = 4.dp)) {
+                        Text(estimate.badge, style = MaterialTheme.typography.labelMedium, color = color)
+                    }
+                }
+            }
+            if (estimate.deductions.isEmpty()) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(if (score == null) "No active stream reported" else "No deductions from the reported path",
+                        Modifier.weight(1f), style = paramStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (score != null) Text("0", style = paramStrong, color = color)
+                }
+            } else {
+                HorizontalDivider(color = Color.White.copy(alpha = .1f))
+                estimate.deductions.forEach { (reason, cost) ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(reason, Modifier.weight(1f), style = paramStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("−$cost", style = paramStrong, color = color)
+                    }
+                }
+            }
+            Text("Estimate from the reported stream path. Android provides no DAC sample capture, so this is not a measured bit-perfect percentage.",
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -145,8 +285,8 @@ private fun SignalStage(number: String, label: String, title: String, detail: St
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(label.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"), color = androidx.compose.ui.graphics.Color(0xFFE1E1E6), textAlign = TextAlign.Start)
+            Text(title, style = paramStrong)
+            if (detail.isNotBlank()) Text(detail, style = paramStyle.copy(fontFeatureSettings = "tnum"), color = androidx.compose.ui.graphics.Color(0xFFE1E1E6), textAlign = TextAlign.Start)
         }
     }
 }
