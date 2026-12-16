@@ -57,6 +57,7 @@ class EngineCoordinator(
     private var currentMime: String? = null
     private var forceFallback = PlaybackRuntime.fallback.value
     private var nativeFallbackTried = false
+    private var media3RetryTried = false
     private var pendingNext: Uri? = null
     private var queuedGeneration = 0L
     private val playbackRequested = MutableStateFlow(false)
@@ -170,6 +171,7 @@ class EngineCoordinator(
         try {
             disposeLocked()
             nativeFallbackTried = false
+            media3RetryTried = false
             mutableState.value = EngineState.Prepared
             mutableProgress.value = restore?.head ?: PlaybackProgress()
             mutableError.value = null
@@ -192,6 +194,7 @@ class EngineCoordinator(
                 val videoId = uri.pathSegments.singleOrNull()?.takeIf { it.isNotBlank() }
                     ?: throw IOException("Invalid YouTube Music track")
                 val extracted = YtmStreamResolver.extract(context, videoId)
+                    ?: run { delay(300); YtmStreamResolver.extract(context, videoId) }
                     ?: throw IOException("YouTube Music stream unavailable")
                 playbackUri = Uri.parse(extracted.url)
                 streamHeaders = extracted.headers
@@ -216,6 +219,7 @@ class EngineCoordinator(
                 val trackId = uri.pathSegments.singleOrNull()?.let { Uri.decode(it) }?.takeIf { it.isNotBlank() }
                     ?: throw IOException("Invalid addon track")
                 val extracted = AddonStreamResolver.extract(context, configId, trackId)
+                    ?: run { delay(300); AddonStreamResolver.extract(context, configId, trackId) }
                     ?: throw IOException("Addon stream unavailable")
                 playbackUri = Uri.parse(extracted.url)
                 streamHeaders = extracted.headers
@@ -227,7 +231,7 @@ class EngineCoordinator(
                     ?: throw IOException("Invalid Google Drive track")
                 playbackUri = Uri.parse(DriveLink.downloadUrl(id))
             }
-            val native = !isYtm && !isAddon && !isDrive && !com.sonora.BuildConfig.SONORA_UNIVERSAL && (uri.scheme == "qobuz" || (!forceMedia3 && (flacProbe?.invoke(uri) ?: isFlac(uri, trackMime))))
+            val native = !isYtm && !isAddon && !isDrive && (uri.scheme == "qobuz" || (!forceMedia3 && (flacProbe?.invoke(uri) ?: isFlac(uri, trackMime))))
             // Streamed AAC/Opus (YTM, non-FLAC addons) can be decoded by
             // MediaCodec into the native output engine instead of Media3's
             // AudioTrack. FLAC addons stay excluded: the bridge is PCM16.
@@ -318,6 +322,24 @@ class EngineCoordinator(
                                             playbackRequested.value = true
                                             mutableError.value = null
                                             Log.i("SonoraCoordinator", "native playback failed; retrying through Media3")
+                                            openLocked(retryUri, forceMedia3 = true, trackMime = currentMime)
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (selected is Media3FallbackEngine && !media3RetryTried) {
+                            // A Media3 decode/source error mid-track (rapid
+                            // skip/seek spam can strand it) gets one fresh
+                            // reopen of the same track instead of staying dead.
+                            media3RetryTried = true
+                            val retryUri = current
+                            if (retryUri != null) {
+                                scope.launch {
+                                    mutex.withLock {
+                                        if (engine === selected && current == retryUri) {
+                                            playbackRequested.value = true
+                                            mutableError.value = null
+                                            Log.i("SonoraCoordinator", "Media3 playback failed; retrying track once")
                                             openLocked(retryUri, forceMedia3 = true, trackMime = currentMime)
                                         }
                                     }

@@ -84,6 +84,7 @@ fun LibraryBrowseScreen(
     val searchAlbumGroups = remember(library.tracks) { library.tracks.groupBy(::albumKey) }
     var hiResOnly by rememberSaveable(destination) { mutableStateOf(false) }
     var searchFilter by rememberSaveable { mutableStateOf(LocalFilter.All) }
+    var searchScope by rememberSaveable { mutableStateOf(SearchScope.Local) }
     val filtered = hiResOnly && hiResAlbums.isNotEmpty()
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 16.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -164,14 +165,49 @@ fun LibraryBrowseScreen(
             }
             "search" -> key(query) {
                 LazyColumn(Modifier.fillMaxSize()) {
-                    item(key = "drive-import") {
-                        DriveImportSection(onPlayDrive) { folderId -> onQuery("https://drive.google.com/drive/folders/$folderId") }
+                    item(key = "search-scope-toggle") {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SearchScope.entries.forEach { option ->
+                                FilterChip(
+                                    selected = searchScope == option,
+                                    onClick = { searchScope = option },
+                                    label = {
+                                        Text(
+                                            when (option) {
+                                                SearchScope.Local -> "Local"
+                                                SearchScope.YoutubeMusic -> "YouTube Music"
+                                                SearchScope.Addons -> "Addons"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium, maxLines = 1,
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(50), border = null,
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant, selectedContainerColor = Color.White,
+                                        selectedLabelColor = Color.Black, labelColor = MaterialTheme.colorScheme.onSurface,
+                                    ),
+                                )
+                            }
+                        }
                     }
-                    searchResultsItems(
-                        query.trim(), displayed, library, searchAlbumGroups, currentId, playing, onOpen, onPlay,
-                        searchFilter, { searchFilter = it },
+                    if (searchScope == SearchScope.Local) {
+                        item(key = "drive-import") {
+                            DriveImportSection(onPlayDrive) { folderId -> onQuery("https://drive.google.com/drive/folders/$folderId") }
+                        }
+                        searchResultsItems(
+                            query.trim(), displayed, library, searchAlbumGroups, currentId, playing, onOpen, onPlay,
+                            searchFilter, { searchFilter = it },
+                        )
+                    }
+                    streamingSearchItems(
+                        query, pauseLocal, ytmSearchState, onPlayYtmSong, addonSearchState, onPlayAddonSong, driveSearchState, onPlayDrive,
+                        sections = when (searchScope) {
+                            SearchScope.Local -> setOf(SearchSection.Drive)
+                            SearchScope.YoutubeMusic -> setOf(SearchSection.YoutubeMusic)
+                            SearchScope.Addons -> setOf(SearchSection.Addons)
+                        },
                     )
-                    streamingSearchItems(query, pauseLocal, ytmSearchState, onPlayYtmSong, addonSearchState, onPlayAddonSong, driveSearchState, onPlayDrive)
                     item(key = "search-bottom-spacer") { Spacer(Modifier.height(LocalDockClearance.current)) }
                 }
             }

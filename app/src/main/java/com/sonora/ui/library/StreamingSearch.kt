@@ -21,10 +21,16 @@ import com.sonora.player.YtmSearchUiState
 import com.sonora.ui.time
 import com.sonora.ytm.YtmSong
 
+/** Which source the Search page is showing; switched by the toggle on that page. */
+internal enum class SearchScope { Local, YoutubeMusic, Addons }
+
+/** Individual streaming sections, selected by the active [SearchScope]. */
+internal enum class SearchSection { Drive, YoutubeMusic, Addons }
+
 /**
- * Streaming catalogue sections for the search page, emitted into the same
- * LazyColumn as the local results so the whole page scrolls as one list.
- * Every song the providers returned is listed — no preview cap.
+ * Streaming catalogue sections for the search page, emitted into its
+ * LazyColumn. Every song the selected providers returned is listed —
+ * no preview cap.
  */
 internal fun LazyListScope.streamingSearchItems(
     query: String,
@@ -35,9 +41,10 @@ internal fun LazyListScope.streamingSearchItems(
     onPlayAddonSong: (AddonSong) -> Unit,
     driveState: com.sonora.player.DriveSearchUiState = com.sonora.player.DriveSearchUiState(),
     onPlayDrive: (String) -> Unit = {},
+    sections: Set<SearchSection> = SearchSection.entries.toSet(),
 ) {
     if (query.isBlank()) return
-    driveState.folderId?.let {
+    if (SearchSection.Drive in sections) driveState.folderId?.let {
         item(key = "drive-folder-heading") {
             Text(
                 "Google Drive folder",
@@ -82,7 +89,7 @@ internal fun LazyListScope.streamingSearchItems(
             }
         }
     }
-    driveState.driveId?.let { driveId ->
+    if (SearchSection.Drive in sections) driveState.driveId?.let { driveId ->
         item(key = "drive-heading") {
             Text(
                 "Google Drive",
@@ -112,6 +119,7 @@ internal fun LazyListScope.streamingSearchItems(
             }
         }
     }
+    if (SearchSection.YoutubeMusic in sections) {
     item(key = "ytm-heading") {
         Text(
             "YouTube Music",
@@ -160,7 +168,8 @@ internal fun LazyListScope.streamingSearchItems(
             )
         }
     }
-    if (addonState.loading || addonState.songs.isNotEmpty() || addonState.error != null) {
+    }
+    if (SearchSection.Addons in sections && (addonState.loading || addonState.songs.isNotEmpty() || addonState.error != null)) {
         item(key = "addon-heading") {
             Text(
                 "Addons",
