@@ -1,6 +1,14 @@
 package com.sonora.core.audio
 internal object NativeEngine {
- init { System.loadLibrary("sonora_native") }
+ @Volatile var available: Boolean = false
+  private set
+ init {
+  // A device whose loader rejects the library (ABI/page-size/ROM quirks)
+  // must degrade to Media3 fallback, not crash with UnsatisfiedLinkError.
+  available = try { System.loadLibrary("sonora_native"); true } catch (t: Throwable) {
+   android.util.Log.w("SonoraNative", "sonora_native failed to load: $t"); false
+  }
+ }
  external fun setEq(rate:Int,packet:DoubleArray):Boolean
  external fun compareEq(held:Boolean)
  external fun nativeSnapshot(): NativeSnapshot
@@ -8,6 +16,11 @@ internal object NativeEngine {
  external fun nativeCancelNext(): Boolean
  external fun configureOutput(encoding:Int, rate:Int, oboe:Boolean, shared:Boolean, lowLatency:Boolean,gain:Double,dither:Boolean):Int
  external fun openDirect(fd: Int): Boolean
+    external fun openPcm(rate: Int, channels: Int, totalFrames: Long): Boolean
+    external fun writePcm(buffer: java.nio.ByteBuffer): Int
+    external fun pcmEof()
+    external fun pcmFail()
+    external fun pcmSeek(targetFrame: Long): Int
  external fun sourceRate(): Int
  external fun sourceChannels(): Int
  external fun sourceBits(): Int

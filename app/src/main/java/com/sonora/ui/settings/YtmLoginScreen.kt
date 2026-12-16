@@ -78,6 +78,10 @@ internal fun YtmLoginScreen(
     AndroidView(
         modifier = modifier.fillMaxSize(),
         factory = { context ->
+            // Devices without a WebView provider (stripped ROMs, some Go
+            // phones) throw on WebView creation — degrade to unavailable
+            // instead of crashing the composition.
+            try {
             if (mode == YtmWebSessionMode.SIGN_IN) {
                 YtmBrowserSession.clearGoogleCookies()
             } else {
@@ -103,6 +107,10 @@ internal fun YtmLoginScreen(
 
                 webView = this
                 loadUrl(if (mode == YtmWebSessionMode.SIGN_IN) LOGIN_URL else "$MUSIC_ORIGIN/")
+            }
+            } catch (_: Throwable) {
+                currentOnUnavailable()
+                android.view.View(context)
             }
         },
     )

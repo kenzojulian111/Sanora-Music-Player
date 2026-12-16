@@ -8,6 +8,7 @@ import com.sonora.audio.MixerMode
 import android.media.AudioManager
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -26,6 +27,16 @@ class NativeFlacPlaybackEngine(
         val ownership = Any()
         val generations = AtomicLong()
         var occupied = false
+        // Last successfully opened plan per device+format+policy key. A
+        // sequential handoff (e.g. next track with a different sample rate)
+        // reopens output through here: trying the known-good plan first
+        // avoids repeating every failed Exclusive/encoding attempt on each
+        // track change. The cached plan is still opened — and verified —
+        // normally, and negotiation falls through to the full list on failure.
+        data class PlanKey(val deviceId: Int?, val rate: Int, val bits: Int, val channels: Int,
+            val backend: OutputBackend, val locked: Boolean, val mixerFree: Boolean,
+            val forceDirect: Boolean, val forceShared: Boolean, val api: Int)
+        val planCache = mutableMapOf<PlanKey, StreamPlan>()
     }
     private val context = context.applicationContext
     private val audio = this.context.getSystemService(AudioManager::class.java)
@@ -66,7 +77,7 @@ class NativeFlacPlaybackEngine(
             while (isActive) {
                 delay(100)
                 lock.withLock {
-                    if (opened) try { refresh() } catch (e: Exception) { fail(e) }
+                    if (opened) try { refresh() } catch (e: Throwable) { fail(e) }
                 }
             }
         }
@@ -80,7 +91,7 @@ class NativeFlacPlaybackEngine(
         direct?.stop()
         direct = null
         if (ownsNative) {
-            NativeEngine.stop()
+            runCatching { NativeEngine.stop() }
             synchronized(ownership) { occupied = false }
             ownsNative = false
         }
@@ -96,7 +107,7 @@ class NativeFlacPlaybackEngine(
         }
     }
 
-    private fun fail(error: Exception) {
+    private fun fail(error: Throwable) {
         release(failed = true)
         state.value = EngineState.Error
         signal.value = signal.value.copy(detail = error.message ?: "Native control failed")
@@ -151,7 +162,7 @@ class NativeFlacPlaybackEngine(
             } catch (e: CancellationException) {
                 release()
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 fail(e)
                 Result.failure(e)
             }
@@ -188,17 +199,25 @@ class NativeFlacPlaybackEngine(
     private fun command(block: () -> Unit) {
         scope.launch {
             lock.withLock {
-                if (!closed) try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { fail(e) }
+                if (!closed) try { block() } catch (e: CancellationException) { throw e } catch (e: Throwable) { fail(e) }
             }
         }
     }
 
     private fun startOutput(revision: Long) {
         val info=requireNotNull(source)
-        val candidates = StreamNegotiator.plans(info,profile,backend,android.os.Build.VERSION.SDK_INT,settings.locked)
+        val planKey = PlanKey(profile.deviceId, info.sampleRate, info.bitsPerSample ?: 32, info.channels,
+            backend, settings.locked, settings.mixerFree, forceDirect, forceShared, android.os.Build.VERSION.SDK_INT)
+        val negotiated = StreamNegotiator.plans(info,profile,backend,android.os.Build.VERSION.SDK_INT,settings.locked)
             .filter { !forceDirect || it.encoding == 22 }
+        val candidates = planCache[planKey]?.let { cached ->
+            listOf(cached) + negotiated.filter { it != cached }
+        } ?: negotiated
+        if (candidates.firstOrNull() != negotiated.firstOrNull()) {
+            Log.i("SonoraNative", "trying cached output plan first: ${candidates.firstOrNull()}")
+        }
         val fast = lowLatency && profile.deviceClass == HardwareDeviceClass.STANDARD_INTERNAL
-        plan = negotiateOutput(candidates, generation, forceShared, { trace ->
+        plan = negotiateOutput(candidates, generation, forceShared, settings.mixerFree, { trace ->
             signal.value = signal.value.copy(negotiation = trace, fallbackReason = trace.fallbackReason)
         }) { candidate, shared, record ->
             if (revision != transportRevision.get()) throw CancellationException("Output superseded")
@@ -221,6 +240,7 @@ class NativeFlacPlaybackEngine(
                 throw e
             }
         }
+        requireNotNull(plan).let { chosen -> synchronized(planCache) { planCache[planKey] = chosen } }
         signal.value = signal.value.copy(negotiation = signal.value.negotiation?.copy(phase = RoutePhase.ACTIVE))
     }
     private fun startDirect(candidate:StreamPlan, record:(MixerRequest)->Unit) {
