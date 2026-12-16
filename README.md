@@ -51,6 +51,27 @@ In SONORA 1.2.3, open Now Playing and tap the layout icon to choose Default, Vin
 
 </details>
 
+## Which APK should I download?
+
+Both builds are the **same app with the same engine and features** — the only
+difference is which CPU architectures are bundled inside:
+
+| Build | File size | Use it when |
+|---|---|---|
+| **ARM64** | smaller (~24 MiB) | Your phone/tablet has a 64-bit ARM processor — this covers almost every Android phone from the last several years (check "Processor" in your device's About screen, or any device-info app) |
+| **Universal** | larger (~41 MiB) | Your device is 32-bit ARM (older phones), an x86 tablet, an emulator image, or you simply don't know your device's CPU architecture |
+
+If you're unsure which one you need, download the **Universal** build — it runs
+on everything. Picking the wrong one is safe to fix: the ARM64 build simply
+won't install on a 32-bit-only device, so just grab Universal instead. Both
+builds are signed with the same release key, so you can switch between them
+later with a normal in-place update and keep your library and sign-ins.
+
+> **Installing from GitHub:** SONORA is distributed outside the Play Store, so
+> Android/Play Protect may show an "unknown developer" warning during install.
+> That's expected for any sideloaded build signed with a personal key — tap
+> **Install anyway** when prompted, or install with `adb install`.
+
 ## Start listening
 
 1. Download **SONORA-1.2.3-ARM64.apk** (most phones) or **SONORA-1.2.3-Universal.apk** (any ABI) and open it on your Android device. Follow the installation prompts.
