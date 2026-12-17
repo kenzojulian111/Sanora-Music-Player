@@ -168,11 +168,11 @@ class EngineCoordinator(
     }
 
     private suspend fun prepareLocked(uri: Uri, forceMedia3: Boolean, trackMime: String?, restore: Checkpoint?): Result<SourceStreamInfo> {
-        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val startedAt = System.nanoTime()
         var phaseAt = startedAt
         fun mark(name: String) {
-            val now = android.os.SystemClock.elapsedRealtime()
-            Log.i("SonoraCoordinator", "open-phase $name=${now - phaseAt}ms total=${now - startedAt}ms uri=$uri")
+            val now = System.nanoTime()
+            Log.i("SonoraCoordinator", "open-phase $name=${(now - phaseAt) / 1_000_000}ms total=${(now - startedAt) / 1_000_000}ms uri=$uri")
             phaseAt = now
         }
         try {

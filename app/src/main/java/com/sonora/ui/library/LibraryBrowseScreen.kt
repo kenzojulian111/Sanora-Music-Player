@@ -43,7 +43,7 @@ fun LibraryBrowseScreen(
     addonSearchState: AddonSearchUiState = AddonSearchUiState(),
     onPlayAddonSong: (com.sonora.addon.AddonSong) -> Unit = {},
     driveSearchState: com.sonora.player.DriveSearchUiState = com.sonora.player.DriveSearchUiState(),
-    onPlayDrive: (String) -> Unit = {},
+    onPlayDrive: (String, String?) -> Unit = { _, _ -> },
 ) {
     val title = when (destination) {
         "tracks" -> "All tracks"; "albums" -> "Albums"; "artists" -> "Artists"

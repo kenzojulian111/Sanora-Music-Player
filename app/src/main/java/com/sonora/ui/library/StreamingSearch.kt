@@ -40,7 +40,7 @@ internal fun LazyListScope.streamingSearchItems(
     addonState: AddonSearchUiState,
     onPlayAddonSong: (AddonSong) -> Unit,
     driveState: com.sonora.player.DriveSearchUiState = com.sonora.player.DriveSearchUiState(),
-    onPlayDrive: (String) -> Unit = {},
+    onPlayDrive: (String, String?) -> Unit = { _, _ -> },
     sections: Set<SearchSection> = SearchSection.entries.toSet(),
 ) {
     if (query.isBlank()) return
@@ -69,7 +69,7 @@ internal fun LazyListScope.streamingSearchItems(
             }
             else -> items(driveState.folderFiles, key = { "drive-file:" + it.id }) { file ->
                 Row(
-                    Modifier.fillMaxWidth().clickable { pauseLocal(); onPlayDrive(file.id) }
+                    Modifier.fillMaxWidth().clickable { pauseLocal(); onPlayDrive(file.id, file.name) }
                         .padding(horizontal = 24.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -99,7 +99,7 @@ internal fun LazyListScope.streamingSearchItems(
         }
         item(key = "drive-row") {
             Row(
-                Modifier.fillMaxWidth().clickable { pauseLocal(); onPlayDrive(driveId) }
+                Modifier.fillMaxWidth().clickable { pauseLocal(); onPlayDrive(driveId, null) }
                     .padding(horizontal = 24.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -214,7 +214,7 @@ internal fun LazyListScope.streamingSearchItems(
 
 /** Card at the top of Search that opens the Drive link import dialog. */
 @androidx.compose.runtime.Composable
-internal fun DriveImportSection(onPlayDrive: (String) -> Unit, onOpenFolder: (String) -> Unit = {}) {
+internal fun DriveImportSection(onPlayDrive: (String, String?) -> Unit, onOpenFolder: (String) -> Unit = {}) {
     var open by rememberSaveable { mutableStateOf(false) }
     GlassSurface(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -232,7 +232,7 @@ internal fun DriveImportSection(onPlayDrive: (String) -> Unit, onOpenFolder: (St
 
 /** Paste-a-link import for a shared Google Drive audio file, like Import Spotify. */
 @androidx.compose.runtime.Composable
-internal fun DriveImportDialog(onDismiss: () -> Unit, onPlayDrive: (String) -> Unit, onOpenFolder: (String) -> Unit = {}) {
+internal fun DriveImportDialog(onDismiss: () -> Unit, onPlayDrive: (String, String?) -> Unit, onOpenFolder: (String) -> Unit = {}) {
     var link by rememberSaveable { mutableStateOf("") }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     AlertDialog(
@@ -261,7 +261,7 @@ internal fun DriveImportDialog(onDismiss: () -> Unit, onPlayDrive: (String) -> U
                 val id = DriveLink.parseId(link)
                 when {
                     folder != null -> { onOpenFolder(folder); onDismiss() }
-                    id != null -> { onPlayDrive(id); onDismiss() }
+                    id != null -> { onPlayDrive(id, null); onDismiss() }
                     else -> error = "That does not look like a Google Drive shared-file or folder link."
                 }
             }) { Text("Import") }

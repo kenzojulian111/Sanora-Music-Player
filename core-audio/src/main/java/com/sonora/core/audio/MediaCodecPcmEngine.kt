@@ -156,6 +156,7 @@ class MediaCodecPcmEngine(context: Context) : SonoraPlaybackEngine, FrameSeekabl
                     sourceScheme = uri.scheme
                     currentUri = uri
                     val parts = createExtractorCodec(uri)
+                    val partsAt = SystemClock.elapsedRealtime()
                     val ex = parts.extractor
                     val format = parts.format
                     val mime = parts.mime
@@ -172,6 +173,7 @@ class MediaCodecPcmEngine(context: Context) : SonoraPlaybackEngine, FrameSeekabl
                     extractor = ex
                     codec = parts.codec
                     check(NativeEngine.openPcm(rate, channels, totalFrames)) { NativeEngine.report() }
+                    val pcmAt = SystemClock.elapsedRealtime()
                     profile = HardwareAudioProfiler.inspect(audio)
                     settings = DeviceAudioProfileStore(appContext).load(profile)
                     gain = 1.0
@@ -185,6 +187,7 @@ class MediaCodecPcmEngine(context: Context) : SonoraPlaybackEngine, FrameSeekabl
                     // Buffer a little before the first play so a slow first
                     // ranged read cannot underrun the output immediately.
                     runCatching { NativeEngine.prefillPcm(700) }
+                    Log.i(TAG, "open timing pcm=${pcmAt - partsAt} prefill=${SystemClock.elapsedRealtime() - pcmAt}ms")
                     refreshLocked()
                     check(state.value != EngineState.Error) { signal.value.detail.ifBlank { "PCM bridge open failed" } }
                     Result.success(sourceInfo)
@@ -215,6 +218,13 @@ class MediaCodecPcmEngine(context: Context) : SonoraPlaybackEngine, FrameSeekabl
     private fun createExtractorCodec(uri: Uri, seekMs: Long = 0): ExtractorParts {
         val ex = MediaExtractor()
         var dec: MediaCodec? = null
+        val startedAt = SystemClock.elapsedRealtime()
+        var at = startedAt
+        fun mark(name: String) {
+            val now = SystemClock.elapsedRealtime()
+            Log.i(TAG, "extractor-phase $name=${now - at}ms total=${now - startedAt}ms")
+            at = now
+        }
         try {
             val url = uri.toString()
             val isRemote = uri.scheme == "http" || uri.scheme == "https"
@@ -228,6 +238,7 @@ class MediaCodecPcmEngine(context: Context) : SonoraPlaybackEngine, FrameSeekabl
                 ex.setDataSource(rangeSource)
                 remoteSource = rangeSource
             } else if (streamHeaders.isNotEmpty()) ex.setDataSource(url, streamHeaders) else ex.setDataSource(url)
+            mark("data-source")
             var trackIndex = -1
             var format: MediaFormat? = null
             for (i in 0 until ex.trackCount) {
@@ -237,6 +248,7 @@ class MediaCodecPcmEngine(context: Context) : SonoraPlaybackEngine, FrameSeekabl
             require(trackIndex >= 0 && format != null) { "No audio track in stream" }
             ex.selectTrack(trackIndex)
             val mime = format!!.getString(MediaFormat.KEY_MIME)!!
+            mark("track")
             if (seekMs > 0) {
                 // Matroska/WebM seeking in MediaExtractor is unusable here:
                 // audio-only streams throw ("Did not locate the video track
@@ -259,6 +271,7 @@ class MediaCodecPcmEngine(context: Context) : SonoraPlaybackEngine, FrameSeekabl
             dec = created
             created.configure(format, null, null, 0)
             created.start()
+            mark("codec")
             return ExtractorParts(ex, created, format, mime)
         } catch (e: Throwable) {
             runCatching { dec?.stop() }

@@ -227,7 +227,7 @@ fun SonoraAppScaffold(
         val track = song.toTrack()
         onPlaySelection(listOf(track), track.id)
     }
-    fun playDrive(id: String) {
+    fun playDrive(id: String, name: String?) {
         val uri = com.sonora.playback.DriveLink.trackUri(id)
         // Best effort: the file's own metadata and embedded cover become the
         // queue entry's title/artist/duration/artwork. Time-boxed so a slow
@@ -235,12 +235,16 @@ fun SonoraAppScaffold(
         scaffoldScope.launch {
             val meta = withTimeoutOrNull(8_000) {
                 withContext(Dispatchers.IO) {
-                    runCatching { com.sonora.playback.DriveStream.metadata(context, id) }.getOrNull()
+                    runCatching { com.sonora.playback.DriveStream.metadata(context, id) }
+                        .onFailure { android.util.Log.w("SonoraDrive", "metadata unavailable for $id", it) }
+                        .getOrNull()
                 }
             }
+            if (meta == null) android.util.Log.w("SonoraDrive", "metadata missing for $id; using listing name")
+            val fallbackTitle = name?.substringBeforeLast('.')?.takeIf { it.isNotBlank() } ?: "Google Drive audio"
             val track = Track(
                 uri, uri,
-                meta?.title?.takeIf { it.isNotBlank() } ?: "Google Drive audio",
+                meta?.title?.takeIf { it.isNotBlank() } ?: fallbackTitle,
                 meta?.artist?.takeIf { it.isNotBlank() } ?: "Google Drive",
                 meta?.album.orEmpty(),
                 meta?.durationMs ?: 0L, null,
@@ -320,7 +324,7 @@ fun SonoraAppScaffold(
                                     ytmSearchState = ytmSearchState, ytmBrowseState = ytmBrowseState,
                                     onPlayYtmSong = { playYtmSong(it) },
                                     addonSearchState = addonSearchState, onPlayAddonSong = { playAddonSong(it) },
-                                    driveSearchState = driveSearchState, onPlayDrive = { playDrive(it) },
+                                    driveSearchState = driveSearchState, onPlayDrive = { id, name -> playDrive(id, name) },
                                 )
                                 route.root == 1 -> ExploreScreen(
                                     ytmExplore = ytmExploreState,
