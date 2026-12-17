@@ -55,6 +55,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import com.sonora.ytm.YtmAccountSession
 import com.sonora.ytm.YtmAuthStore
 import com.sonora.ytm.YtmStreamResolver
@@ -228,8 +229,25 @@ fun SonoraAppScaffold(
     }
     fun playDrive(id: String) {
         val uri = com.sonora.playback.DriveLink.trackUri(id)
-        val track = Track(uri, uri, "Google Drive audio", "Google Drive", "Shared link", 0, null, null)
-        onPlaySelection(listOf(track), track.id)
+        // Best effort: the file's own metadata and embedded cover become the
+        // queue entry's title/artist/duration/artwork. Time-boxed so a slow
+        // Drive never blocks starting playback for long.
+        scaffoldScope.launch {
+            val meta = withTimeoutOrNull(8_000) {
+                withContext(Dispatchers.IO) {
+                    runCatching { com.sonora.playback.DriveStream.metadata(context, id) }.getOrNull()
+                }
+            }
+            val track = Track(
+                uri, uri,
+                meta?.title?.takeIf { it.isNotBlank() } ?: "Google Drive audio",
+                meta?.artist?.takeIf { it.isNotBlank() } ?: "Google Drive",
+                meta?.album.orEmpty(),
+                meta?.durationMs ?: 0L, null,
+                meta?.artwork?.toString(),
+            )
+            onPlaySelection(listOf(track), track.id)
+        }
     }
     val motion = rememberPlayerMotion(now) { now = it }
     LaunchedEffect(playback.currentId != null) {

@@ -168,8 +168,16 @@ class EngineCoordinator(
     }
 
     private suspend fun prepareLocked(uri: Uri, forceMedia3: Boolean, trackMime: String?, restore: Checkpoint?): Result<SourceStreamInfo> {
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        var phaseAt = startedAt
+        fun mark(name: String) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            Log.i("SonoraCoordinator", "open-phase $name=${now - phaseAt}ms total=${now - startedAt}ms uri=$uri")
+            phaseAt = now
+        }
         try {
             disposeLocked()
+            mark("dispose")
             nativeFallbackTried = false
             bridgeFallbackTried = false
             media3RetryTried = false
@@ -228,6 +236,7 @@ class EngineCoordinator(
                     ?: throw IOException("Invalid Google Drive track")
                 playbackUri = Uri.parse(DriveStream.resolve(id))
             }
+            mark("extract")
             val native = !isYtm && !isAddon && !isDrive && (uri.scheme == "qobuz" || (!forceMedia3 && (flacProbe?.invoke(uri) ?: isFlac(uri, trackMime))))
             // Streamed AAC/Opus (YTM, non-FLAC addons) decode through
             // MediaCodec into the native output engine, so streamed sources
@@ -241,7 +250,7 @@ class EngineCoordinator(
             // YTM goes through Media3 for now: ExoPlayer seeks WebM/Opus with the
             // container's cues, while the PCM bridge has to decode from the
             // start on every seek (a 3-minute jump took ~50 s on device).
-            val useBridge = !forceMedia3 && !isDrive && isAddon &&
+            val useBridge = !forceMedia3 && !isDrive && (isYtm || isAddon) &&
                 "flac" !in bridgeMime && listOf("aac", "mp4", "opus", "webm", "mp3", "mpeg", "ogg").any { it in bridgeMime }
             // Construction is synchronous on the service looper; ownership is recorded before open suspends.
             PlaybackRuntime.outputOwner.lock(this)
@@ -270,6 +279,7 @@ class EngineCoordinator(
             }
             var result = selected.open(playbackUri, preferredNativeBackend.value)
             currentCoroutineContext().ensureActive()
+            mark("engine-open")
             if (result.isFailure && useBridge) {
                 // The bridge consumed/extractor-failed on a minted URL that
                 // may now be spent: reopening through prepareLocked with

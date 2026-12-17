@@ -437,6 +437,7 @@ class MediaCodecPcmEngine(context: Context) : SonoraPlaybackEngine, FrameSeekabl
     }
 
     override fun play() = command {
+        val startedAt = SystemClock.elapsedRealtime()
         synchronized(sync) {
             if (!opened || state.value == EngineState.Playing || state.value == EngineState.Draining) return@command
             try {
@@ -452,6 +453,7 @@ class MediaCodecPcmEngine(context: Context) : SonoraPlaybackEngine, FrameSeekabl
             }
             refreshLocked()
         }
+        Log.i(TAG, "play took ${SystemClock.elapsedRealtime() - startedAt}ms plan=${plan?.backend} state=${state.value}")
     }
 
     override fun pause() = command {

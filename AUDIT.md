@@ -363,7 +363,13 @@ Diperbarui 17 Desember 2026.
   Drive, memvalidasi `Content-Type`, cache 20 menit, dan `forget()` saat player melaporkan
   URL mati. `EngineCoordinator` memakai resolver ini untuk `drive://` (bukan lagi
   `DriveLink.downloadUrl` mentah).
-- Test: embedded view, `_DRIVE_ivd`, dan form konfirmasi ditambahkan ke `DriveLinkTest`.
+- Listing folder rekursif ke subfolder (BFS, maksimal 64 folder / kedalaman 4).
+- Saat file Drive diputar, `DriveStream.metadata()` membaca title/artist/album/durasi dan
+  cover tertanam lewat `MediaMetadataRetriever`; cover disimpan sekali di cache dan
+  dipakai sebagai artwork queue (thumbnail muncul di mini player, Now Playing, dan
+  notifikasi).
+- Test: embedded view, `_DRIVE_ivd`, form konfirmasi, dan pemisahan folder-vs-file
+  ditambahkan ke `DriveLinkTest`.
 
 Verifikasi: unit test app lulus; build release belum bisa dipasang (file dex sedang
 dikunci proses build lain, dan install di device menunggu konfirmasi MIUI).

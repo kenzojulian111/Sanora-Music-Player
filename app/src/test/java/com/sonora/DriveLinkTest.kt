@@ -48,6 +48,13 @@ class DriveLinkTest {
         assertEquals("1AbC2dEfGhIjKlMnOpQrStUv", files[0].id)
     }
 
+    @Test fun folderEntriesAreNotListedAsFiles() {
+        // The embedded view renders folders with the same title markup; only
+        // entries with an audio extension may become playable files.
+        val html = """<div class="flip-entry" id="entry-1FoLdErIdExample1234567890"><div class="flip-entry-title">Live at Budokan</div></div>"""
+        org.junit.Assert.assertTrue(DriveFolder.parse(html).isEmpty())
+    }
+
     @Test fun parsesDriveIvdBlob() {
         // The modern page ships a JS-escaped JSON array:
         // [folderName, [[id,[parents],name,mime], ...]]

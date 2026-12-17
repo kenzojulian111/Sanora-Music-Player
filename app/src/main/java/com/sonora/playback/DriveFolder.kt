@@ -15,14 +15,19 @@ import java.util.concurrent.ConcurrentHashMap
 data class DriveFile(val id: String, val name: String)
 
 /**
- * Best-effort listing of a public ("anyone with the link") Drive folder.
+ * Best-effort listing of a public ("anyone with the link") Drive folder,
+ * including its subfolders.
  *
  * No API key or OAuth is involved, so the listing is scraped from the folder
  * pages: the legacy embedded list view, the `_DRIVE_ivd` data blob of the
- * modern page, and finally plain `"<id>","<name>.<ext>"` pairs. The result is
- * cached briefly so typing in the search box does not refetch it.
+ * modern page, and finally plain `"<id>","<name>.<ext>"` pairs. Subfolders are
+ * walked breadth-first with a depth and folder-count cap, and the flat result
+ * is cached briefly so typing in the search box does not refetch it.
  */
 object DriveFolder {
+    private const val FOLDER_MIME = "application/vnd.google-apps.folder"
+    private const val MAX_FOLDERS = 64
+    private const val MAX_DEPTH = 4
     private val AUDIO_EXT = Regex("""\.(mp3|flac|m4a|ogg|opus|wav|aac)$""", RegexOption.IGNORE_CASE)
     private val ID = Regex("[A-Za-z0-9_-]{10,}")
     private val ENTRY = Regex(
@@ -41,59 +46,92 @@ object DriveFolder {
     private const val CACHE_TTL_MS = 5 * 60 * 1000L
     private val cache = ConcurrentHashMap<String, Pair<Long, List<DriveFile>>>()
 
-    /** Everything [parse] can recognise, deduplicated by file id and name-sorted. */
-    fun parse(html: String): List<DriveFile> {
-        val byId = LinkedHashMap<String, DriveFile>()
-        fun add(id: String, rawName: String) {
-            val name = unescape(rawName).trim()
-            if (!ID.matches(id) || name.isBlank() || !AUDIO_EXT.containsMatchIn(name)) return
-            byId.putIfAbsent(id, DriveFile(id, name))
-        }
-        EMBEDDED_ENTRY.findAll(html).forEach { add(it.groupValues[1], it.groupValues[2]) }
-        IVD.find(html)?.let { match -> parseIvd(match.groupValues[1]).forEach { add(it.id, it.name) } }
-        ENTRY.findAll(html).forEach { add(it.groupValues[1], it.groupValues[2]) }
-        return byId.values.sortedBy { it.name.lowercase() }
-    }
+    private class Entry(val id: String, val name: String, val isFolder: Boolean)
 
+    /** Audio files found on one folder page (no recursion), deduplicated and name-sorted. */
+    fun parse(html: String): List<DriveFile> = entries(html)
+        .filter { !it.isFolder && AUDIO_EXT.containsMatchIn(it.name) }
+        .distinctBy { it.id }
+        .map { DriveFile(it.id, it.name) }
+        .sortedBy { it.name.lowercase() }
+
+    /** Lists [folderId] and every audio file in its subfolders (bounded). */
     suspend fun list(folderId: String): List<DriveFile> = withContext(Dispatchers.IO) {
         cache[folderId]?.takeIf { it.first > System.currentTimeMillis() }?.let { return@withContext it.second }
+        val files = LinkedHashMap<String, DriveFile>()
+        val visited = HashSet<String>()
+        val pending = ArrayDeque<Pair<String, Int>>()
+        pending += folderId to 0
+        while (pending.isNotEmpty() && visited.size < MAX_FOLDERS) {
+            val (id, depth) = pending.removeFirst()
+            if (!visited.add(id)) continue
+            // The root must fail loudly; one broken subfolder must not.
+            val entries = if (depth == 0) fetchEntries(id)
+                else runCatching { fetchEntries(id) }.getOrDefault(emptyList())
+            for (entry in entries) {
+                if (entry.isFolder) {
+                    if (depth < MAX_DEPTH) pending += entry.id to depth + 1
+                } else if (AUDIO_EXT.containsMatchIn(entry.name)) {
+                    files.putIfAbsent(entry.id, DriveFile(entry.id, entry.name))
+                }
+            }
+        }
+        val result = files.values.sortedBy { it.name.lowercase() }
+        cache[folderId] = System.currentTimeMillis() + CACHE_TTL_MS to result
+        result
+    }
+
+    private fun entries(html: String): List<Entry> {
+        val byId = LinkedHashMap<String, Entry>()
+        fun add(id: String, rawName: String, isFolder: Boolean) {
+            val name = unescape(rawName).trim()
+            if (!ID.matches(id) || name.isBlank()) return
+            byId.putIfAbsent(id, Entry(id, name, isFolder))
+        }
+        EMBEDDED_ENTRY.findAll(html).forEach { match ->
+            val name = match.groupValues[2]
+            // Folders have no file extension in the embedded view.
+            add(match.groupValues[1], name, isFolder = '.' !in name)
+        }
+        IVD.find(html)?.let { match -> parseIvd(match.groupValues[1]).forEach { add(it.id, it.name, it.isFolder) } }
+        ENTRY.findAll(html).forEach { add(it.groupValues[1], it.groupValues[2], isFolder = false) }
+        return byId.values.toList()
+    }
+
+    private fun fetchEntries(folderId: String): List<Entry> {
         val embedded = runCatching {
             get("https://drive.google.com/embeddedfolderview?id=$folderId#list")
         }.getOrDefault("")
-        val page = if (parse(embedded).isEmpty()) {
-            get("https://drive.google.com/drive/folders/$folderId")
-        } else {
-            embedded
-        }
-        val files = parse(page)
-        if (files.isEmpty() && !page.contains("_DRIVE_ivd") && !page.contains("flip-entry")) {
+        entries(embedded).takeIf { it.isNotEmpty() }?.let { return it }
+        val page = get("https://drive.google.com/drive/folders/$folderId")
+        val found = entries(page)
+        if (found.isEmpty() && !page.contains("_DRIVE_ivd") && !page.contains("flip-entry")) {
             throw IOException("This folder is empty or not shared as anyone with the link")
         }
-        cache[folderId] = System.currentTimeMillis() + CACHE_TTL_MS to files
-        files
+        return found
     }
 
     /**
      * The modern folder page ships its file table as a JS-escaped JSON array
-     * (`window['_DRIVE_ivd']`): nested arrays where a file entry is
+     * (`window['_DRIVE_ivd']`): nested arrays where an entry is
      * `[id, [parents], name, mime, ...]`. Walking for that shape survives
      * Google reordering the surrounding metadata.
      */
-    private fun parseIvd(raw: String): List<DriveFile> {
+    private fun parseIvd(raw: String): List<Entry> {
         val text = unescape(raw).trim()
         val root: Any = runCatching { JSONArray(text) }.getOrNull()
             ?: runCatching { JSONObject(text) }.getOrNull()
             ?: return emptyList()
-        val out = mutableListOf<DriveFile>()
+        val out = mutableListOf<Entry>()
         fun walk(node: Any?) {
             when (node) {
                 is JSONArray -> {
                     val id = node.opt(0) as? String
                     val name = node.opt(2) as? String
                     val mime = node.opt(3) as? String
-                    if (id != null && name != null &&
-                        (AUDIO_EXT.containsMatchIn(name) || mime?.startsWith("audio/") == true)
-                    ) out += DriveFile(id, unescape(name))
+                    val isFolder = mime == FOLDER_MIME
+                    val isAudio = name != null && (AUDIO_EXT.containsMatchIn(name) || mime?.startsWith("audio/") == true)
+                    if (id != null && name != null && (isFolder || isAudio)) out += Entry(id, unescape(name), isFolder)
                     for (i in 0 until node.length()) walk(node.opt(i))
                 }
                 is JSONObject -> node.keys().forEach { walk(node.opt(it)) }

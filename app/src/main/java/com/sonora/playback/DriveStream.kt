@@ -1,12 +1,25 @@
 package com.sonora.playback
 
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
+
+/** What a shared Drive audio file says about itself, read from its stream. */
+data class DriveMetadata(
+    val title: String?,
+    val artist: String?,
+    val album: String?,
+    val durationMs: Long,
+    val artwork: Uri?,
+)
 
 /**
  * Resolves a shared Drive file id into a URL that really serves the audio.
@@ -32,6 +45,37 @@ object DriveStream {
     /** The player reported [id]'s URL dead: the next play resolves again. */
     fun forget(id: String) {
         cache.remove(id)
+    }
+
+    /**
+     * Reads title/artist/album/duration and the embedded cover of [id]'s audio
+     * stream. The cover is written once to the cache dir and returned as a
+     * file URI, so the artwork loader can pick it up like any other cover.
+     */
+    suspend fun metadata(context: Context, id: String): DriveMetadata = withContext(Dispatchers.IO) {
+        val url = resolve(id)
+        val artDir = File(context.cacheDir, "drive-art").apply { mkdirs() }
+        val artFile = File(artDir, id)
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(url, mapOf("User-Agent" to USER_AGENT))
+            val picture = retriever.embeddedPicture
+            val artwork = if (picture != null) {
+                if (!artFile.isFile || artFile.length() == 0L) artFile.writeBytes(picture)
+                Uri.fromFile(artFile)
+            } else {
+                null
+            }
+            DriveMetadata(
+                title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE),
+                artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST),
+                album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM),
+                durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L,
+                artwork = artwork,
+            )
+        } finally {
+            runCatching { retriever.release() }
+        }
     }
 
     private fun check(id: String): String {
