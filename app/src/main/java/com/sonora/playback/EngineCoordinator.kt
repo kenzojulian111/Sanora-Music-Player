@@ -16,9 +16,6 @@ import kotlinx.coroutines.sync.withLock
 
 enum class ActiveEngineType { NATIVE_FLAC, MEDIA3_FALLBACK, PCM_BRIDGE }
 
-/** A muted video stream belonging to the current track, for blurred player backgrounds. */
-data class VideoBackgroundSource(val url: String, val headers: Map<String, String>, val mimeType: String?)
-
 /** Process bus only; playback policy and engine construction belong to PlaybackService. */
 object PlaybackRuntime {
     // A recreated service can start preparing before its predecessor finishes closing on IO.
@@ -57,6 +54,7 @@ class EngineCoordinator(
     private var currentMime: String? = null
     private var forceFallback = PlaybackRuntime.fallback.value
     private var nativeFallbackTried = false
+    private var bridgeFallbackTried = false
     private var media3RetryTried = false
     private var pendingNext: Uri? = null
     private var queuedGeneration = 0L
@@ -83,8 +81,6 @@ class EngineCoordinator(
     val error = mutableError.asStateFlow()
     private val engineType = MutableStateFlow<ActiveEngineType?>(null)
     val activeEngineType = engineType.asStateFlow()
-    private val mutableVideoBackground = MutableStateFlow<VideoBackgroundSource?>(null)
-    val videoBackground = mutableVideoBackground.asStateFlow()
     val diagnostics = PlaybackRuntime.diagnostics.asStateFlow()
     val preferredNativeBackend = PlaybackRuntime.backend.asStateFlow()
 
@@ -101,7 +97,6 @@ class EngineCoordinator(
         } finally {
             if (old != null) publishDiagnostics(old.diagnostics.value)
             engineType.value = null
-            mutableVideoBackground.value = null
             val ownership = PlaybackRuntime.outputOwner
             if (ownership.holdsLock(this@EngineCoordinator)) ownership.unlock(this@EngineCoordinator)
         }
@@ -129,6 +124,11 @@ class EngineCoordinator(
                 } == true
             }.getOrDefault(false)
         }
+    }
+
+    /** A failed YTM stream must not be handed to a retry from the mint cache. */
+    private fun forgetYtmStream(uri: Uri) {
+        if (uri.scheme == "ytm") uri.pathSegments.singleOrNull()?.let(YtmStreamResolver::forget)
     }
 
     private fun invalidateRoute(): Long {
@@ -171,6 +171,7 @@ class EngineCoordinator(
         try {
             disposeLocked()
             nativeFallbackTried = false
+            bridgeFallbackTried = false
             media3RetryTried = false
             mutableState.value = EngineState.Prepared
             mutableProgress.value = restore?.head ?: PlaybackProgress()
@@ -183,7 +184,8 @@ class EngineCoordinator(
             // YouTube Music tracks arrive as ytm://watch/<videoId>: mint the
             // real stream URL (and the headers it must be fetched with) here,
             // once per open — so a seek/reopen always re-resolves instead of
-            // replaying a URL past its expiry. They always play through Media3.
+            // replaying a URL past its expiry. Non-FLAC streams then decode
+            // through the PCM bridge into the native output engine.
             var playbackUri = uri
             var streamHeaders: Map<String, String> = emptyMap()
             var streamMime: String? = null
@@ -193,24 +195,18 @@ class EngineCoordinator(
             if (isYtm) {
                 val videoId = uri.pathSegments.singleOrNull()?.takeIf { it.isNotBlank() }
                     ?: throw IOException("Invalid YouTube Music track")
-                val extracted = YtmStreamResolver.extract(context, videoId)
-                    ?: run { delay(300); YtmStreamResolver.extract(context, videoId) }
-                    ?: throw IOException("YouTube Music stream unavailable")
+                // One deadline for the whole mint, so a struggling extractor
+                // ends in a visible error instead of an endless BUFFERING
+                // spinner. No blind second attempt: a second full pass could
+                // double the wait and InnerTubeX already retries internally.
+                val extracted = try {
+                    withTimeout(YTM_EXTRACT_TIMEOUT_MS) { YtmStreamResolver.extract(context, videoId) }
+                } catch (e: TimeoutCancellationException) {
+                    throw IOException("YouTube Music stream timed out")
+                } ?: throw IOException("YouTube Music stream unavailable")
                 playbackUri = Uri.parse(extracted.url)
                 streamHeaders = extracted.headers
                 streamMime = extracted.mimeType
-                // Video is fetched on the side (its own extraction) so asking
-                // for it can never break or delay the audio stream.
-                scope.launch {
-                    val video = YtmStreamResolver.extractVideo(context, videoId)
-                    val url = video?.videoUrl
-                    if (url != null && current == uri) {
-                        mutableVideoBackground.value = VideoBackgroundSource(url, video.headers, video.videoMimeType)
-                        Log.i("SonoraCoordinator", "video background ready for $videoId")
-                    } else {
-                        Log.i("SonoraCoordinator", "no video background for $videoId")
-                    }
-                }
             } else if (isAddon) {
                 // Addon tracks (FLAC/AAC/MP4 from a user-configured addon
                 // server) mint their stream URL per open, like YouTube Music.
@@ -225,23 +221,27 @@ class EngineCoordinator(
                 streamHeaders = extracted.headers
                 streamMime = extracted.mimeType
             } else if (isDrive) {
-                // Shared Google Drive file: stream the direct-download URL
-                // through Media3 (no expiry minting; the link stays valid).
+                // Shared Google Drive file: resolve a URL that actually serves
+                // the audio (Drive sometimes answers with a confirm page),
+                // then stream it through Media3.
                 val id = uri.authority?.takeIf { it.isNotBlank() }
                     ?: throw IOException("Invalid Google Drive track")
-                playbackUri = Uri.parse(DriveLink.downloadUrl(id))
+                playbackUri = Uri.parse(DriveStream.resolve(id))
             }
             val native = !isYtm && !isAddon && !isDrive && (uri.scheme == "qobuz" || (!forceMedia3 && (flacProbe?.invoke(uri) ?: isFlac(uri, trackMime))))
-            // Streamed AAC/Opus (YTM, non-FLAC addons) can be decoded by
-            // MediaCodec into the native output engine instead of Media3's
-            // AudioTrack. FLAC addons stay excluded: the bridge is PCM16.
+            // Streamed AAC/Opus (YTM, non-FLAC addons) decode through
+            // MediaCodec into the native output engine, so streamed sources
+            // are governed by the same source-rate-only StreamNegotiator as
+            // local FLAC instead of bypassing it through Media3. FLAC addons
+            // stay excluded: the bridge is PCM16. The extractor is fed by a
+            // Media3-style ranged DataSource (RangeHttpMediaDataSource),
+            // because MediaExtractor's built-in HTTP source stalls on
+            // bounded-range googlevideo streams.
             val bridgeMime = streamMime.orEmpty()
-            // DISABLED on-device: MediaExtractor stalls reading bounded-range
-            // googlevideo streams (decode thread blocked in readSampleData),
-            // and the shared minted URL then also 404s through Media3 fallback.
-            // Re-enable only after feeding the extractor from a Media3-style
-            // data source is proven on device. Native PCM ingress stays dormant.
-            val useBridge = false && !forceMedia3 && !isDrive && (isYtm || isAddon) &&
+            // YTM goes through Media3 for now: ExoPlayer seeks WebM/Opus with the
+            // container's cues, while the PCM bridge has to decode from the
+            // start on every seek (a 3-minute jump took ~50 s on device).
+            val useBridge = !forceMedia3 && !isDrive && isAddon &&
                 "flac" !in bridgeMime && listOf("aac", "mp4", "opus", "webm", "mp3", "mpeg", "ogg").any { it in bridgeMime }
             // Construction is synchronous on the service looper; ownership is recorded before open suspends.
             PlaybackRuntime.outputOwner.lock(this)
@@ -254,6 +254,9 @@ class EngineCoordinator(
             if (selected is MediaCodecPcmEngine) {
                 selected.setStreamHeaders(streamHeaders)
                 selected.setNextMimeType(streamMime)
+                // A refused googlevideo URL must not be reused from the mint
+                // cache and its client must be excluded from the next attempt.
+                selected.setStreamRefusedListener { url -> YtmStreamResolver.onRefused(url) }
             }
             engine = selected
             engineType.value = when {
@@ -267,10 +270,19 @@ class EngineCoordinator(
             }
             var result = selected.open(playbackUri, preferredNativeBackend.value)
             currentCoroutineContext().ensureActive()
-            if (result.isFailure && (useBridge || selected is NativeFlacPlaybackEngine)) {
-                // The bridge is progressive hardening, not a requirement: if
-                // MediaCodec/native PCM ingress cannot open this stream, fall
-                // back to the proven Media3 path for the same track.
+            if (result.isFailure && useBridge) {
+                // The bridge consumed/extractor-failed on a minted URL that
+                // may now be spent: reopening through prepareLocked with
+                // forceMedia3 re-mints a fresh stream instead of replaying
+                // the same (possibly 404ing) playbackUri through Media3.
+                Log.i("SonoraCoordinator", "PCM bridge open failed (${result.exceptionOrNull()?.message}); retrying through Media3 with a fresh stream")
+                bridgeFallbackTried = true
+                forgetYtmStream(uri)
+                return openLocked(uri, forceMedia3 = true, trackMime = trackMime, restore = restore)
+            }
+            if (result.isFailure && selected is NativeFlacPlaybackEngine) {
+                // Native FLAC ingress cannot open this source; fall back to
+                // the proven Media3 path for the same (persistent) URI.
                 Log.i("SonoraCoordinator", "selected engine open failed (${result.exceptionOrNull()?.message}); falling back to Media3")
                 disposeLocked()
                 val fallbackEngine = createEngine(false)
@@ -294,6 +306,8 @@ class EngineCoordinator(
             }
             publish(selected)
             if (result.isFailure) {
+                forgetYtmStream(uri)
+                if (uri.scheme == "drive") uri.authority?.let(DriveStream::forget)
                 disposeLocked()
                 playbackRequested.value = false
                 mutableError.value = result.exceptionOrNull()?.message ?: "Cannot open source"
@@ -307,6 +321,7 @@ class EngineCoordinator(
                 scope.launch { selected.playbackState.collect { if (engine === selected) {
                     if (it == EngineState.Error) {
                         playbackRequested.value = false
+                        current?.let(::forgetYtmStream)
                         mutableError.value = selected.diagnostics.value.detail.ifBlank { "Playback failed" }
                         // Native output negotiation can fail at play time on
                         // devices/formats it cannot serve (no AAudio, no
@@ -316,12 +331,31 @@ class EngineCoordinator(
                             nativeFallbackTried = true
                             val retryUri = current
                             if (retryUri != null) {
-                                scope.launch {
+                                launchGuarded {
                                     mutex.withLock {
                                         if (engine === selected && current == retryUri) {
                                             playbackRequested.value = true
                                             mutableError.value = null
                                             Log.i("SonoraCoordinator", "native playback failed; retrying through Media3")
+                                            openLocked(retryUri, forceMedia3 = true, trackMime = currentMime)
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (selected is MediaCodecPcmEngine && engineType.value == ActiveEngineType.PCM_BRIDGE && !bridgeFallbackTried) {
+                            // Bridge decode stall or output negotiation failure
+                            // at play time: retry this track once through
+                            // Media3 with a freshly minted stream, instead of
+                            // staying dead (or reopening the bridge in a loop).
+                            bridgeFallbackTried = true
+                            val retryUri = current
+                            if (retryUri != null) {
+                                launchGuarded {
+                                    mutex.withLock {
+                                        if (engine === selected && current == retryUri) {
+                                            playbackRequested.value = true
+                                            mutableError.value = null
+                                            Log.i("SonoraCoordinator", "PCM bridge playback failed; retrying through Media3 with a fresh stream")
                                             openLocked(retryUri, forceMedia3 = true, trackMime = currentMime)
                                         }
                                     }
@@ -334,7 +368,7 @@ class EngineCoordinator(
                             media3RetryTried = true
                             val retryUri = current
                             if (retryUri != null) {
-                                scope.launch {
+                                launchGuarded {
                                     mutex.withLock {
                                         if (engine === selected && current == retryUri) {
                                             playbackRequested.value = true
@@ -418,7 +452,7 @@ class EngineCoordinator(
 
     private fun startRequestedPlayback(restart: Boolean) {
         val version = generation
-        scope.launch { mutex.withLock {
+        launchGuarded { mutex.withLock {
             if (version != generation || !canPlay || routeChange?.isActive == true && engineType.value == ActiveEngineType.NATIVE_FLAC) return@withLock
             if (state.value == EngineState.Stopped || state.value == EngineState.Error) {
                 if (!restart) return@withLock
@@ -428,6 +462,22 @@ class EngineCoordinator(
         } }
     }
 
+    /**
+     * Launches background playback work that must never take the process
+     * down: failures are logged and surfaced instead of crashing an
+     * unhandled coroutine exception.
+     */
+    private fun launchGuarded(block: suspend CoroutineScope.() -> Unit) {
+        scope.launch {
+            try { block() }
+            catch (e: CancellationException) { throw e }
+            catch (t: Throwable) {
+                Log.e("SonoraCoordinator", "Playback task failed", t)
+                mutableError.value = t.message ?: "Playback task failed"
+            }
+        }
+    }
+
     internal fun setFocusSuppressed(suppressed: Boolean) {
         if (suppressed == transientLoss.value) return
         transientLoss.value = suppressed
@@ -435,7 +485,7 @@ class EngineCoordinator(
     }
 
     private fun pauseOutput() {
-        scope.launch { mutex.withLock {
+        launchGuarded { mutex.withLock {
             val selected = engine ?: return@withLock
             // Preserve EOF and error so the next play/seek can reopen the source.
             if (!canPlay && selected.playbackState.value != EngineState.Stopped &&
@@ -473,7 +523,20 @@ class EngineCoordinator(
             val result = move(selected)
             if (result.isSuccess && version == generation && canPlay && selected.playbackState.value == EngineState.Prepared) selected.play()
             publish(selected)
-            result.onFailure { playbackRequested.value = false; selected.pause(); mutableError.value = it.message ?: "Seek failed" }
+            if (result.isFailure) {
+                mutableError.value = result.exceptionOrNull()?.message ?: "Seek failed"
+                // A transient seek failure (slow stream reopen, decoder restart)
+                // must not silently stop a playing track: only park playback
+                // when the engine is actually dead. Otherwise resume, so the
+                // slider's next move can still land.
+                if (playbackRequested.value && selected.playbackState.value != EngineState.Error) {
+                    runCatching { selected.play() }
+                } else {
+                    playbackRequested.value = false
+                    runCatching { selected.pause() }
+                }
+            }
+            result
         }
     }
     fun stop() {
@@ -481,7 +544,7 @@ class EngineCoordinator(
         transientLoss.value = false
         invalidateRoute()
         cancelPendingOpen()
-        scope.launch { mutex.withLock {
+        launchGuarded { mutex.withLock {
             checkpoint = null
             pendingNext = null
             disposeLocked()
@@ -501,7 +564,7 @@ class EngineCoordinator(
         val active = signal.clientStream.routedDeviceId ?: signal.platformRoute.profile?.deviceId
         val added = connected.any { (id, type) -> previous[id] != type }
         if (!added && active != null && active in connected) {
-            scope.launch { mutex.withLock { engine?.refreshRoute() } }
+            launchGuarded { mutex.withLock { engine?.refreshRoute() } }
         } else routeChanged()
     }
 
@@ -509,15 +572,21 @@ class EngineCoordinator(
         if (current == null) return
         val version = invalidateRoute()
         routeChange=scope.launch {
-            delay(150)
-            mutex.withLock {
-                if (generation != version || current == null) return@withLock
-                if (engineType.value == ActiveEngineType.NATIVE_FLAC || checkpoint != null) reopenLocked(version)
-                else engine?.refreshRoute()
+            try {
+                delay(150)
+                mutex.withLock {
+                    if (generation != version || current == null) return@withLock
+                    if (engineType.value == ActiveEngineType.NATIVE_FLAC || checkpoint != null) reopenLocked(version)
+                    else engine?.refreshRoute()
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (t: Throwable) {
+                Log.e("SonoraCoordinator", "Route change failed", t)
+                mutableError.value = t.message ?: "Route change failed"
             }
         }
     }
-    fun switchBackend(value: OutputBackend) { scope.launch { mutex.withLock {
+    fun switchBackend(value: OutputBackend) { launchGuarded { mutex.withLock {
         if (value != preferredNativeBackend.value) {
             if(flacProbe==null) withContext(Dispatchers.IO) {
                 val store=DeviceAudioProfileStore(context)
@@ -528,11 +597,11 @@ class EngineCoordinator(
             if (engineType.value == ActiveEngineType.NATIVE_FLAC || engineType.value == ActiveEngineType.PCM_BRIDGE) reopenLocked()
         }
     } } }
-    fun selectFallback(value: Boolean) { scope.launch { mutex.withLock {
+    fun selectFallback(value: Boolean) { launchGuarded { mutex.withLock {
         PlaybackRuntime.fallback.value = value
         if (forceFallback != value) { forceFallback = value; reopenLocked() }
     } } }
-    internal fun selectLowLatency(value: Boolean) { scope.launch { mutex.withLock {
+    internal fun selectLowLatency(value: Boolean) { launchGuarded { mutex.withLock {
         if (PlaybackRuntime.nativeLowLatency.value != value) {
             PlaybackRuntime.nativeLowLatency.value = value
             if (engineType.value == ActiveEngineType.NATIVE_FLAC) reopenLocked()
@@ -584,5 +653,10 @@ class EngineCoordinator(
             mutableProgress.value = PlaybackProgress()
             mutableState.value = EngineState.Idle
         }
+    }
+
+    private companion object {
+        /** Whole YTM URL mint, so a struggling extractor cannot buffer forever. */
+        const val YTM_EXTRACT_TIMEOUT_MS = 25_000L
     }
 }

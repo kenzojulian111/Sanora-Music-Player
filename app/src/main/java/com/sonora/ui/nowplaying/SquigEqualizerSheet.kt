@@ -58,7 +58,8 @@ fun SquigEqualizerSheet(signal:AudioSignalPathDiagnostics, close:()->Unit) {
     var loaded by remember(route) { mutableStateOf(false) }
     val eq=review ?: choice.eq
     val response by produceState<EqResponse?>(null,eq,rate) {
-        value=null
+        // Keep the previous plot visible while the new response is computed:
+        // nulling it would remove Plot (and any in-flight band drag) from the tree.
         value=withContext(Dispatchers.Default) { eq.prepare(rate) }
     }
     LaunchedEffect(route) {

@@ -49,11 +49,15 @@ internal fun checkNativeOpen(code: Int, exclusive: Boolean) {
 internal fun negotiateOutput(
     plans: List<StreamPlan>, generation: Long, forceShared: Boolean, mixerFree: Boolean = false,
     publish: (NegotiationTrace) -> Unit,
+    expectedRate: Int = 0,
     open: (StreamPlan, Boolean, (MixerRequest) -> Unit) -> ClientStreamInfo,
 ): StreamPlan {
     val attempts = mutableListOf<OutputAttempt>()
     fun emit(phase: RoutePhase) = publish(NegotiationTrace(generation, phase, attempts.toList()))
     for (plan in plans) {
+        // No plan at a converted rate may ever be opened when the caller
+        // states the source rate: exhaustion fails instead of resampling.
+        if (expectedRate > 0 && plan.rate != expectedRate) continue
         val oboe = plan.backend == OutputBackend.AAudio
         // Mixer-free mode: ordinary DirectPcm streams still pass through the
         // Android mixer, so only confirmed bit-perfect DirectPcm plans qualify;
@@ -104,5 +108,10 @@ internal fun negotiateOutput(
     }
     emit(RoutePhase.FAILED)
     val reason = attempts.lastOrNull()?.detail ?: "No compatible PCM output"
-    error(if (mixerFree) "No mixer-free output available at the source rate. $reason" else reason)
+    error(when {
+        mixerFree -> "No mixer-free output available at the source rate. $reason"
+        expectedRate > 0 ->
+            "No output available at the source rate ($expectedRate Hz); refusing to upsample or downsample. $reason"
+        else -> reason
+    })
 }

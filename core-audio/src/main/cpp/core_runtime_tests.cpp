@@ -261,6 +261,18 @@ int main(int argc,char** argv) {
   close(barrier[0]);close(barrier[1]);
   readCompare(core,replacement,core.rate);core.close();require(fdCount()==fds,"replacement preserves descriptor count");
  }
+ // PCM bridge: seekPcm resumes internally, so the engine's follow-up resume
+ // must succeed as a no-op rather than fail with InvalidState.
+ {
+  DecoderCore pcm;
+  require(pcm.openPcm(48000,2,48000*60),"open pcm source");
+  require(pcm.resume()==0,"pcm start");
+  require(pcm.pcmSeek(48000)==0,"pcm seek");
+  require(pcm.resume()==0,"pcm resume after seek");
+  require(pcm.resume()==0,"pcm resume is idempotent while playing");
+  require(pcm.pause()==0 && pcm.resume()==0,"pcm pause and resume");
+  pcm.close();
+ }
  // Real malformed and truncated input: output remains gated, error and subsequent recovery.
  FILE* bad=tmpfile();require(bad!=nullptr,"malformed temp");fputs("not a FLAC",bad);fflush(bad);rewind(bad);
  require(!core.open(fileno(bad)) && core.state==DecoderCore::Error,"malformed rejected");fclose(bad);

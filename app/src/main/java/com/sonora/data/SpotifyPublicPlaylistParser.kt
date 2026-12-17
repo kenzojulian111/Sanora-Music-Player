@@ -1,5 +1,6 @@
 package com.sonora.data
 
+import com.sonora.playback.readCappedUtf8
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -133,7 +134,9 @@ object SpotifyPublicPlaylistParser {
             connection.connectTimeout = 10_000
             connection.readTimeout = 15_000
             connection.setRequestProperty("User-Agent", "Sonora/1.0 (Android com.sonora)")
-            connection.inputStream.bufferedReader().use { it.readText() }
+            val code = connection.responseCode
+            if (code !in 200..299) throw java.io.IOException("Spotify playlist page answered HTTP $code")
+            connection.inputStream.use { it.readCappedUtf8(4 * 1024 * 1024) }
         } finally {
             connection.disconnect()
         }

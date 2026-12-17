@@ -96,7 +96,7 @@ internal val Track.isHiRes get() = isHiResFlac(mimeType, bitDepth, sampleRate)
     }
 }
 
-enum class Symbol { Edit,Download,Share,Home,Wave,Heart,Star,Pin,Album,Chevron,More,Queue,Lyrics,Globe,Route,Library,Search,History,Person,SpeakerLow,SpeakerHigh, Play,Pause,Previous,Next,Close,Plus,Down,Back,Refresh,Info,Shuffle,Repeat,Folder,Sun,Sort,Grid }
+enum class Symbol { Edit,Download,Share,Home,Wave,Heart,Star,Pin,Album,Chevron,More,Queue,Lyrics,Globe,Route,Library,Search,History,Person,SpeakerLow,SpeakerHigh, Play,Pause,Previous,Next,Close,Plus,Down,Back,Refresh,Info,Shuffle,Repeat,Folder,Sun,Sort,Grid,Lock,Palette }
 @Composable fun Glyph(symbol: Symbol,modifier: Modifier=Modifier) {
  val color=LocalContentColor.current
  val morph = if(symbol == Symbol.Play || symbol == Symbol.Pause)
@@ -163,6 +163,17 @@ enum class Symbol { Edit,Download,Share,Home,Wave,Heart,Star,Pin,Album,Chevron,M
    Symbol.Shuffle -> {line(.18f,.25f,.8f,.75f);line(.18f,.75f,.8f,.25f);line(.6f,.25f,.8f,.25f);line(.8f,.25f,.8f,.45f);line(.6f,.75f,.8f,.75f);line(.8f,.75f,.8f,.55f)}
    Symbol.Repeat -> {line(.2f,.3f,.8f,.3f);line(.8f,.3f,.8f,.55f);line(.8f,.7f,.2f,.7f);line(.2f,.7f,.2f,.45f);line(.8f,.3f,.65f,.15f);line(.2f,.7f,.35f,.85f)}
    Symbol.Folder -> {drawPath(Path().apply {moveTo(w*.15f,h*.3f);lineTo(w*.42f,h*.3f);lineTo(w*.52f,h*.4f);lineTo(w*.85f,h*.4f);lineTo(w*.85f,h*.8f);lineTo(w*.15f,h*.8f);close()},color,style=Stroke(stroke))}
+   Symbol.Lock -> {
+    drawArc(color,180f,180f,false,Offset(w*.3f,h*.12f),androidx.compose.ui.geometry.Size(w*.4f,h*.44f),style=Stroke(stroke))
+    drawRoundRect(color,Offset(w*.22f,h*.44f),androidx.compose.ui.geometry.Size(w*.56f,h*.4f),androidx.compose.ui.geometry.CornerRadius(w*.1f),style=Stroke(stroke))
+    drawCircle(color,stroke*.6f,Offset(w*.5f,h*.64f))
+   }
+   Symbol.Palette -> {
+    drawCircle(color,w*.36f,style=Stroke(stroke))
+    drawCircle(color,stroke*.7f,Offset(w*.4f,h*.38f))
+    drawCircle(color,stroke*.7f,Offset(w*.6f,h*.38f))
+    drawCircle(color,stroke*.7f,Offset(w*.5f,h*.56f))
+   }
    Symbol.Sun -> {drawCircle(color,w*.2f,style=Stroke(stroke));repeat(8) {val a=it*Math.PI/4;line(.5f+.32f*kotlin.math.cos(a).toFloat(),.5f+.32f*kotlin.math.sin(a).toFloat(),.5f+.43f*kotlin.math.cos(a).toFloat(),.5f+.43f*kotlin.math.sin(a).toFloat())}}
   }
  }

@@ -22,12 +22,18 @@ public:
  std::atomic<uint32_t> consumers{0}, starvation{0};
  std::atomic<bool> gated{true}, eof{false}, failed{false};
  std::atomic<uint64_t> producerGeneration{0};
+ // PCM producers currently inside a ring push. pcmSeek waits for this to
+ // drain before resetting the ring (its indices may only be reset while
+ // both sides are quiescent).
+ std::atomic<uint32_t> producers{0};
  std::atomic<uint32_t> providerTimeouts{0};
  std::atomic<State> state{Idle};
  uint64_t total=0,base=0,generation=0,actual=0;
  unsigned rate=0,channels=0,bits=0;
  const char* openError="none";
  bool seekable=false;
+ // True when fed by writePcm() (streamed decode) instead of a FLAC Source.
+ bool pcmMode=false;
  struct Source {
   DecoderCore& owner;
   uint64_t token;
@@ -157,6 +163,7 @@ public:
  }
  bool open(int fd) {
   seekable=false;
+  pcmMode=false;
   close();ring.resetQuiescent();submitted=0;decoded=0;starvation=0;base=generation=actual=total=0;timelineOffset=hardwareOffset=hardwareOrigin=0;rate=channels=bits=0;eof=false;failed=false;
   activeSource=std::make_unique<Source>(*this);
   if(!activeSource->open(fd)) {
@@ -177,28 +184,50 @@ public:
   if(!rate_ || channels_<1 || channels_>2) return false;
   close();ring.resetQuiescent();submitted=0;decoded=0;starvation=0;base=generation=actual=0;timelineOffset=hardwareOffset=hardwareOrigin=0;boundaryPending=false;nextReady=false;
   rate=rate_;channels=channels_;bits=16;total=total_;seekable=true;eof=false;failed=false;
-  ring.sizeForStream(rate,channels,4096);
+  pcmMode=true;
+  // Network-fed PCM needs more than the FLAC default half-second: a stalled
+  // ranged read must not starve the output. Two seconds, capped by the ring.
+  ring.sizeForStream(rate,channels,rate*2);
   state=Prepared;openError="none";return true;
  }
- // Producer thread only. Blocks while the ring is full; aborts (-1) when the
- // generation token changes (seek/close) so a joining control thread never waits on it.
+ // Control-only: waits until PCM mode has buffered [targetMs] (bounded), so
+ // playback starts with margin instead of an almost empty ring.
+ void prefillPcm(unsigned targetMs) {
+  if(!rate || !channels) return;
+  const auto target=std::min<uint32_t>(ring.capacitySamples(),
+   static_cast<uint32_t>(static_cast<uint64_t>(rate)*channels*targetMs/1000));
+  for(int i=0;i<750 && ring.available()<target && !failed.load() && !eof.load();i++)
+   std::this_thread::sleep_for(std::chrono::milliseconds(2));
+ }
+ // Producer thread only. Blocks while the ring is full; returns -2 when the
+ // generation token changed (seek/close) so a joining control thread never
+ // waits on it, and -1 only when the stream itself failed. Callers must not
+ // report -2 as a failure for the generation that replaced them.
  int writePcm(const int32_t* data,uint32_t frames) {
   const auto token=producerGeneration.load();
   uint32_t done=0;
   std::array<int32_t,512> scratch{};
   while(done<frames) {
-   if(token!=producerGeneration.load() || failed.load()) return -1;
+   if(token!=producerGeneration.load()) return -2;
+   if(failed.load()) return -1;
    uint32_t space=ring.freeSpace()/channels;
    if(!space) {std::this_thread::sleep_for(std::chrono::milliseconds(2));continue;}
    uint32_t n=std::min({frames-done,space,256u});
    for(uint32_t i=0;i<n*channels;i++) scratch[i]=data[done*channels+i];
+   producers.fetch_add(1,std::memory_order_acq_rel);
+   if(token!=producerGeneration.load()) {producers.fetch_sub(1,std::memory_order_release);return -2;}
+   if(failed.load()) {producers.fetch_sub(1,std::memory_order_release);return -1;}
    ring.push(scratch.data(),n*channels);decoded.fetch_add(n);
+   producers.fetch_sub(1,std::memory_order_release);
    done+=n;
   }
   return static_cast<int>(frames);
  }
  int pcmSeek(uint64_t target) {
-  gate();++producerGeneration;ring.resetQuiescent();eof=false;failed=false;
+  gate();++producerGeneration;
+  // A PCM producer may be mid-push; reset only after it has left the ring.
+  while(producers.load(std::memory_order_acquire)) std::this_thread::yield();
+  ring.resetQuiescent();eof=false;failed=false;
   if(total && target>total) target=total;
   generation++;base=actual=target;submitted=decoded=target;timelineOffset=0;hardwareOffset=0;hardwareOrigin=target;boundaryPending=false;
   state=Paused;return Ok;
@@ -225,12 +254,21 @@ public:
   gate();state=Paused;return Ok;
  }
  int resume() {
+  // A PCM seek already resumes when it was playing, so a controller's
+  // follow-up resume must be a harmless no-op instead of InvalidState.
+  if(state==Playing || state==Draining) return Ok;
   if((state!=Prepared && state!=Paused) || failed.load()) return InvalidState;
   state=eof.load()?Draining:Playing;gated=false;return Ok;
  }
- int canSeek() const { if(state==Idle || state==Stopped || state==Error || nextSource || failed) return InvalidState;return seekable && total?Ok:NonSeekable; }
+ int canSeek() const {
+  if(state==Idle || state==Stopped || state==Error || nextSource || failed) return InvalidState;
+  // PCM ingress owns no FLAC Source, but it is seekable through pcmSeek().
+  if(!activeSource) return pcmMode && seekable && total ? Ok : InvalidState;
+  return seekable && total ? Ok : NonSeekable;
+ }
  int seek(int64_t requested) {
   const int valid=canSeek();if(valid!=Ok) return valid;
+  if(!activeSource) return InvalidState;
   const auto previous=state.load();gate();haltWorker();
   const auto target=clampSeek(requested,total);
   generation++;ring.resetQuiescent();eof=false;failed=false;timelineOffset=hardwareOffset=hardwareOrigin=0;hardwareOrigin=target;base=actual=target;submitted=target;decoded=target;

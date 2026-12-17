@@ -58,7 +58,12 @@ class FlacLibraryScanner(private val context: Context) {
         var readFailed = false
         val old = dao.inFolder(DEVICE_AUDIO_FOLDER).associateBy(TrackEntity::id)
         val discoveryAt = android.os.SystemClock.elapsedRealtime()
+        // A folder the user also added through SAF is scanned below: index it
+        // once, not as both a MediaStore row and a SAF document.
+        val folders = dao.folders()
         val discovered = MediaStoreRepository(context).scan()
+            .filterNot { coveredByFolder(it, folders) }
+            .map { it.track }
         Log.i(TAG, "MediaStore discoveryMs=" + (android.os.SystemClock.elapsedRealtime()-discoveryAt) + " files=" + discovered.size)
         val writes = batch(old)
         val metadataAt = android.os.SystemClock.elapsedRealtime()
@@ -240,6 +245,31 @@ class FlacLibraryScanner(private val context: Context) {
     private suspend fun removeMissing(old: Set<String>, current: Set<String>) {
         val deleted = old - current
         if (deleted.isNotEmpty()) dao.remove(deleted.toList())
+    }
+
+    /**
+     * True when a saved SAF tree already covers this MediaStore row, so the
+     * file is indexed once (as a SAF document) instead of twice.
+     */
+    private fun coveredByFolder(entry: DeviceAudio, folders: List<ScannedFolderEntity>): Boolean {
+        val relative = entry.relativePath.trim('/')
+        for (folder in folders) {
+            val tree = runCatching { D.getTreeDocumentId(folder.uri.toUri()) }.getOrNull() ?: continue
+            val volume = tree.substringBefore(':', "").ifBlank { "primary" }
+            val path = tree.substringAfter(':', "").trim('/')
+            if (!sameVolume(volume, entry.volume)) continue
+            if (path.isEmpty() || relative.equals(path, ignoreCase = true) ||
+                relative.startsWith("$path/", ignoreCase = true)
+            ) return true
+        }
+        return false
+    }
+
+    /** SAF says "primary" where MediaStore says "external_primary"; SD ids match loosely. */
+    private fun sameVolume(saf: String, mediaStore: String): Boolean {
+        if (saf.equals("primary", ignoreCase = true)) return mediaStore.equals("external_primary", ignoreCase = true)
+        fun normalize(value: String) = value.filter(Char::isLetterOrDigit).uppercase()
+        return normalize(saf) == normalize(mediaStore)
     }
 
     private companion object {

@@ -34,4 +34,4 @@ fun albumKey(track: Track): String = "${track.album}\u0000${track.albumArtist.if
 
 internal fun Track.hasCover() = pictureLength > 0 || !artworkUri.isNullOrBlank()
 
-internal fun List<Track>.albumCover() = firstOrNull { it.hasCover() } ?: first()
+internal fun List<Track>.albumCover(): Track? = firstOrNull { it.hasCover() } ?: firstOrNull()

@@ -59,7 +59,30 @@ class PlaybackService: MediaSessionService() {
    // Vendor DAP controllers may not be marked trusted by Android.
    // Permit transport controls; custom library commands remain trusted-only.
    val allowed=MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(favoriteCommand).add(repeatCommand).build()
-   return MediaSession.ConnectionResult.AcceptedResultBuilder(session).setAvailableSessionCommands(allowed).build()
+   // The service is exported, so any app can connect. Untrusted controllers
+   // (headsets, car units, other apps) get transport + read commands only -
+   // never queue replacement or opening arbitrary URIs through SONORA.
+   val playerCommands=if(controller.isTrusted || controller.packageName==packageName)
+    MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+   else Player.Commands.Builder()
+    .add(Player.COMMAND_PLAY_PAUSE)
+    .add(Player.COMMAND_PREPARE)
+    .add(Player.COMMAND_STOP)
+    .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+    .add(Player.COMMAND_SEEK_TO_NEXT)
+    .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+    .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+    .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+    .add(Player.COMMAND_SEEK_TO_MEDIA_ITEM)
+    .add(Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
+    .add(Player.COMMAND_GET_TIMELINE)
+    .add(Player.COMMAND_GET_METADATA)
+    .add(Player.COMMAND_RELEASE)
+    .build()
+   return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+    .setAvailableSessionCommands(allowed)
+    .setAvailablePlayerCommands(playerCommands)
+    .build()
   }
   override fun onCustomCommand(session:MediaSession,controller:MediaSession.ControllerInfo,customCommand:SessionCommand,args:Bundle):ListenableFuture<SessionResult> {
    if(!controller.isTrusted && controller.packageName!=packageName)
@@ -70,6 +93,7 @@ class PlaybackService: MediaSessionService() {
     favoriteCommand -> player.currentMediaItem?.mediaId?.let { id ->
      val result=com.google.common.util.concurrent.SettableFuture.create<SessionResult>()
      scope.launch {try {dao.toggleFavorite(id);result.set(SessionResult(SessionResult.RESULT_SUCCESS))}
+      catch(e:kotlinx.coroutines.CancellationException){result.set(SessionResult(SessionError.ERROR_UNKNOWN));throw e}
       catch(e:Exception){result.setException(e)}}
      return result
     }
@@ -80,6 +104,7 @@ class PlaybackService: MediaSessionService() {
  }
  private val plays=com.sonora.data.history.MeaningfulPlayAccumulator()
  private val historyWrites= kotlinx.coroutines.channels.Channel<Triple<com.sonora.data.Track?,Long,Long>>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+ private var historyJob: Job?=null
  private var focusHeld=false
  private lateinit var focus: AudioFocusRequest
  private fun abandonFocus() {
@@ -115,7 +140,7 @@ class PlaybackService: MediaSessionService() {
   focus=AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
    .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
    .setWillPauseWhenDucked(true).setAcceptsDelayedFocusGain(false).setOnAudioFocusChangeListener(focusListener).build()
-  scope.launch(Dispatchers.IO) {
+  historyJob=scope.launch(Dispatchers.IO) {
    val db=com.sonora.data.LibraryDatabase.get(this@PlaybackService)
    for((snap,count,ms) in historyWrites) {
      val id = snap?.id ?: continue
@@ -203,13 +228,14 @@ class PlaybackService: MediaSessionService() {
       require(uri.scheme=="content") {"Only library content URIs are accepted"}
       facade?.setForceMedia3(intent.getBooleanExtra("forceMedia3",false))
       val item=androidx.media3.common.MediaItem.Builder().setMediaId("qa:$uri").setUri(uri)
-       .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(intent.getStringExtra("title") ?: "QA library track").build()).build()
+       .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(intent.getStringExtra("title") ?: "QA library track")
+        .setArtworkUri(intent.getStringExtra("artworkUri")?.toUri()).build()).build()
       p.setMediaItem(item);p.prepare();p.play()
      }
      "OPEN" -> {
       val names=intent.getStringExtra("fixtures").orEmpty().split(',')
       require(names.all {it.matches(Regex("test-[a-zA-Z0-9.-]+"))})
-      val media=names.map {name -> androidx.media3.common.MediaItem.Builder().setMediaId("fixture:$name").setUri(android.net.Uri.fromFile(java.io.File(filesDir,name))).setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(name).setArtist("SONORA test fixture").setAlbumTitle("Engine validation").build()).build()}
+      val media=names.map {name -> androidx.media3.common.MediaItem.Builder().setMediaId("fixture:$name").setUri(android.net.Uri.fromFile(java.io.File(filesDir,name))).setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(name).setArtist("SONORA test fixture").setAlbumTitle("Engine validation").setArtworkUri(intent.getStringExtra("artworkUri")?.toUri()).build()).build()}
       facade?.setForceMedia3(intent.getBooleanExtra("forceMedia3",false))
       p.setMediaItems(media);p.prepare();p.play()
      }
@@ -245,10 +271,17 @@ class PlaybackService: MediaSessionService() {
   if(wake.isHeld) wake.release()
   // Never block the main looper while a handoff needs it to close a Media3 renderer.
   val serviceJob=scope.coroutineContext[Job]!!
-  scope.cancel();historyWrites.close()
+  val writer=historyJob
+  // Close the channel first and let the writer drain it: cancelling the scope
+  // immediately would drop the last queued listening-history events.
+  historyWrites.close()
   if(PlaybackRuntime.coordinator===coordinator) PlaybackRuntime.coordinator=null
   CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate).launch {
-   try {serviceJob.join();coordinator.release()} finally {cancel()}
+   try {
+    writer?.join()
+    serviceJob.cancel();serviceJob.join()
+    coordinator.release()
+   } finally {cancel()}
   }
   super.onDestroy()
  }

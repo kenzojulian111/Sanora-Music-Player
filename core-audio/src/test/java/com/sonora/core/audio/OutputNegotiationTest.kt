@@ -85,6 +85,21 @@ class OutputNegotiationTest {
             OpenFailure.RATE_UNSUPPORTED, OpenFailure.UNKNOWN_OPEN_FAILURE), traces.last().attempts.map { it.failure })
     }
 
+    @Test fun convertedRatePlanIsNeverOpenedWhenSourceRateFails() {
+        val converted = native.copy(rate = 48000)
+        val error = assertThrows(IllegalStateException::class.java) {
+            negotiateOutput(listOf(native, converted), 21, false, false, traces::add, 96000) { candidate, _, _ ->
+                check(candidate.rate == 96000) { "converted-rate plan must never be opened" }
+                checkNativeOpen(-883, false)
+                ClientStreamInfo()
+            }
+        }
+        assertTrue(error.message!!.contains("refusing to upsample or downsample"))
+        assertEquals(RoutePhase.FAILED, traces.last().phase)
+        assertEquals(listOf(96000), traces.last().attempts.map { it.rate }.distinct())
+        assertTrue(traces.last().attempts.none { it.rate == 48000 })
+    }
+
     @Test fun disconnectAndCancellationDoNotTryAnotherEndpoint() {
         var calls = 0
         for (failure in listOf(CancellationException(), OutputRejected(OpenFailure.DEVICE_DISCONNECTED, "detached"))) {

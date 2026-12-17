@@ -75,7 +75,9 @@ public:
     bool dithering() const { return noise; }
     bool processing() const {
         const auto& b=banks[active.load()];
-        return pending.load() || b.count || b.preamp!=1 || gain!=1 || noise;
+        // dry/bypass change the output mix, so the integer fast path must not
+        // be taken just because the filters are flat.
+        return pending.load() || b.count || b.preamp!=1 || b.dry!=1 || gain!=1 || noise || bypass.load();
     }
     void write(double value, uint8_t* dst, int ch) {
         value *= gain;
@@ -100,7 +102,10 @@ public:
             const double first = uniform();
             units += first - uniform();
         }
-        const auto sample = static_cast<int32_t>(std::clamp(std::round(units), -scale, scale - 1));
+        const auto rounded = std::round(units);
+        // Extreme EQ/gain can produce NaN/Inf; casting that to int is UB, so
+        // fall back to silence instead.
+        const auto sample = static_cast<int32_t>(std::isfinite(rounded) ? std::clamp(rounded, -scale, scale - 1) : 0.0);
         packPcm(alignPcm(sample, width * 8), dst, width);
     }
     void writeBlock(const int32_t* pcm, int samples, int channels, uint8_t* dst) {

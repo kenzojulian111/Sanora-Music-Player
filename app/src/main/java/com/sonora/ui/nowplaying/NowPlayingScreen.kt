@@ -79,14 +79,6 @@ import com.sonora.core.audio.*
 import com.sonora.data.*
 import com.sonora.playback.PlaybackRuntime
 import com.sonora.playback.PlaybackState
-import com.sonora.playback.VideoBackgroundSource
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.MediaItem
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import com.sonora.ui.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -117,13 +109,6 @@ import kotlinx.coroutines.withContext
  var styles by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
  val hiRes = signal.source?.let { isHiResFlac(it.mimeType, it.bitsPerSample, it.sampleRate) } ?: (track?.isHiRes == true)
  val bitmap = key(p.currentId) { rememberCoverBitmap(track) } ?: thumbnail
- // Muted video belonging to the current YTM track, when the extractor found one.
- val videoSource by produceState<VideoBackgroundSource?>(null, p.currentId) {
-  val c = PlaybackRuntime.coordinator
-  value = c?.videoBackground?.value
-  c?.videoBackground?.collect { value = it }
- }
- var videoMode by androidx.compose.runtime.saveable.rememberSaveable(p.currentId) { mutableStateOf(true) }
  val artwork by produceState(PlayerArtwork(), bitmap, dynamicArtworkTint) {
   value = if (dynamicArtworkTint && bitmap != null) withContext(Dispatchers.Default) {
    PlayerArtwork.from(bitmap)
@@ -132,40 +117,6 @@ import kotlinx.coroutines.withContext
  val palette = artwork.palette
  var section by androidx.compose.runtime.saveable.rememberSaveable {mutableIntStateOf(0)}
  val context = LocalContext.current.applicationContext
- // One muted ExoPlayer for the track video, rehomed between the blurred
- // background layer and the artwork box (Default/Poster video mode).
- val videoPlayer = remember(videoSource?.url, videoSource?.headers) {
-  val src = videoSource ?: return@remember null
-  val http = DefaultHttpDataSource.Factory().setDefaultRequestProperties(src.headers)
-  ExoPlayer.Builder(context).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build().apply {
-   volume = 0f
-   addListener(object : androidx.media3.common.Player.Listener {
-    override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-     android.util.Log.w("SonoraVideo", "background video error: ${error.errorCodeName} ${error.message}")
-    }
-    override fun onPlaybackStateChanged(state: Int) {
-     if (state == androidx.media3.common.Player.STATE_READY) android.util.Log.i("SonoraVideo", "background video READY")
-    }
-   })
-  }
- }
- DisposableEffect(videoPlayer) { onDispose { videoPlayer?.release() } }
- LaunchedEffect(videoSource?.url, videoPlayer) {
-  val src = videoSource; val pl = videoPlayer
-  if (src != null && pl != null) {
-   pl.setMediaItem(MediaItem.Builder().setUri(src.url)
-    .setMimeType(src.mimeType?.takeIf { it.startsWith("video/") }).build())
-   pl.prepare()
-  }
- }
- LaunchedEffect(p.playing, videoPlayer) {
-  if (p.playing) videoPlayer?.play() else videoPlayer?.pause()
- }
- val videoPosNow = positionMs()
- LaunchedEffect(videoPosNow, videoPlayer) {
-  val pl = videoPlayer ?: return@LaunchedEffect
-  if (kotlin.math.abs(pl.currentPosition - videoPosNow) > 2000L) pl.seekTo(videoPosNow)
- }
  val prefs = remember { context.getSharedPreferences("lyrics", Context.MODE_PRIVATE) }
  val modes = listOf("Original","Furigana","Romaji")
  var mode by remember { mutableStateOf(prefs.getString("readingMode", if(prefs.getBoolean("romaji",false)) "Romaji" else "Original") ?: "Original") }
@@ -386,10 +337,6 @@ import kotlinx.coroutines.withContext
    val pane = if (wide) minOf(maxWidth * (if (layout == PlayerTheme.Vinyl) .52f else .46f), maxWidth - 320.dp) else maxWidth
    val hero = if (wide) maxHeight else if (curved) maxHeight * .61f else if (layout == PlayerTheme.Vinyl) minOf(maxWidth * 1.28f, maxHeight * .63f) else (maxHeight - 416.dp).coerceIn(220.dp, maxOf(220.dp, maxWidth * 1.16f))
    val deck = if (wide) 0.dp else maxHeight - hero
-    // Default/Poster can show the video sharp inside the artwork box
-    // (toggleable to a plain thumbnail); Vinyl always uses the blurred
-    // background layer behind the deck.
-    val heroVideo = videoSource != null && videoMode && (layout == PlayerTheme.Default || layout == PlayerTheme.Poster)
    val side = maxOf(hero, pane)
    val widthFraction = pane / side
    val heightFraction = hero / side
@@ -418,14 +365,6 @@ import kotlinx.coroutines.withContext
        }
        onDrawWithContent { clipPath(curve) { this@onDrawWithContent.drawContent() } }
       })
-      if (heroVideo && videoPlayer != null) {
-       AndroidView(factory = { AndroidPlayerView(it, videoPlayer) }, modifier = Modifier.matchParentSize())
-      }
-      if (videoSource != null) {
-       Box(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 48.dp)) {
-        VideoModePill(videoMode) { videoMode = !videoMode }
-       }
-      }
       Box(Modifier.align(Alignment.BottomCenter)) { PlayerProgress(p.currentId, p.durationMs, positionMs, onSeek, curved = true) }
      }
       if (!wide) posterLyrics(Modifier.fillMaxWidth().padding(start=22.dp, end=76.dp, top=12.dp))
@@ -459,8 +398,6 @@ import kotlinx.coroutines.withContext
          if (dynamicArtworkTint) androidx.compose.ui.graphics.lerp(palette.container,palette.accent,.32f).copy(alpha=.07f) else Color.Transparent) {
           if (p.durationMs > 0) positionMs().toFloat() / p.durationMs else 0f
          }
-      } else if (heroVideo && videoPlayer != null) {
-       AndroidView(factory = { AndroidPlayerView(it, videoPlayer) }, modifier = Modifier.fillMaxSize())
       } else
       // Keep the image square while the visible crop morphs from the dock into the hero.
       PlayerCover(bitmap, Modifier.matchParentSize().wrapContentSize(unbounded = true).size(side).graphicsLayer {
@@ -472,11 +409,6 @@ import kotlinx.coroutines.withContext
        scaleY = zoom / lerp(start / heightFraction, 1f, t) * artworkEntrance.value
        alpha *= ((artworkEntrance.value - .96f) / .04f).coerceIn(0f, 1f)
       })
-     }
-     if (videoSource != null && layout == PlayerTheme.Default) {
-      Box(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp)) {
-       VideoModePill(videoMode) { videoMode = !videoMode }
-      }
      }
     }
    }
@@ -592,6 +524,9 @@ import kotlinx.coroutines.withContext
      SymbolButton(Symbol.Lyrics,"Synchronized lyrics",{section=1})
      SymbolButton(Symbol.Route,"Output route and signal path",{section=2})
      SymbolButton(Symbol.Queue,"Up Next queue",{section=3})
+     SymbolButton(Symbol.Lock,"Lockscreen player",{
+      host?.startActivity(android.content.Intent(host, com.sonora.ui.lockscreen.LockscreenActivity::class.java))
+     })
     }
     if (!wide && layout == PlayerTheme.Vinyl) Text(signal.outputName(),Modifier.align(Alignment.CenterHorizontally),style=MaterialTheme.typography.labelSmall,color=muted)
     else if (!wide) Text(signal.outputName()+" · "+signal.fidelityLabel(),Modifier.align(Alignment.CenterHorizontally),style=MaterialTheme.typography.labelSmall,color=muted,textAlign=TextAlign.Center)
@@ -602,17 +537,6 @@ import kotlinx.coroutines.withContext
    val sideButtons: @Composable () -> Unit = {
     Box(Modifier.background(white.copy(.13f), CircleShape)) { rotateButton() }
     more(); favorite(); transport()
-   }
-   // Blurred moving-video background for every layout, unless the video
-   // is shown sharp inside the artwork box instead (Default/Poster).
-   if (videoSource != null && !heroVideo && videoPlayer != null) {
-    Box(Modifier.fillMaxSize()) {
-     TrackVideoSurface(
-      videoPlayer,
-      Modifier.fillMaxSize().then(if (android.os.Build.VERSION.SDK_INT >= 31) Modifier.blur(22.dp) else Modifier.graphicsLayer { alpha = .55f }),
-     )
-     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .42f)))
-    }
    }
    if (wide) {
     Row(Modifier.fillMaxSize()) {
@@ -653,63 +577,6 @@ import kotlinx.coroutines.withContext
  }
  if(styles) PlayerThemeSheet(theme, bitmap, p.title, p.artist, { styles=false }) { styles=false; onTheme(it) }
  if(section==2) SignalPathSheet(signal,backend,onBackend,track?.bitrate) { section=0 }
-}
-
-/** Blurred-background video surface: a TextureView so Compose blur applies to the frames. */
-@Composable private fun TrackVideoSurface(player: ExoPlayer, modifier: Modifier = Modifier) {
- var attached by remember { mutableStateOf<android.view.TextureView?>(null) }
- DisposableEffect(player) {
-  onDispose {
-   attached?.let { player.clearVideoTextureView(it) }
-   attached = null
-  }
- }
- AndroidView(
-  factory = { ctx ->
-   android.view.TextureView(ctx).also { tv ->
-    tv.surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
-     override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
-      player.setVideoTextureView(tv); attached = tv
-     }
-     override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, w: Int, h: Int) {}
-     override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
-      if (attached === tv) { player.clearVideoTextureView(tv); attached = null }
-      return true
-     }
-     override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
-    }
-   }
-  },
-  modifier = modifier,
- )
-}
-
-/** A muted track-video surface for the artwork box (sharp, aspect-correct). */
-private fun AndroidPlayerView(context: Context, player: ExoPlayer): PlayerView =
- PlayerView(context).apply {
-  this.player = player
-  useController = false
-  resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-  setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
- }
-
-/** Video/Thumbnail switch shown on the artwork in Default and Poster layouts. */
-@Composable private fun VideoModePill(videoMode: Boolean, onToggle: () -> Unit) {
- Surface(
-  onClick = onToggle,
-  shape = RoundedCornerShape(50),
-  color = Color.Black.copy(alpha = .5f),
-  modifier = Modifier.semantics {
-   contentDescription = if (videoMode) "Video on. Tap to show thumbnail" else "Thumbnail on. Tap to show video"
-  },
- ) {
-  Text(
-   if (videoMode) "Video" else "Thumbnail",
-   Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-   style = MaterialTheme.typography.labelSmall,
-   color = Color.White,
-  )
- }
 }
 
 // Fade the sharp image into the sampled cover, then the sampled cover into the player backdrop.

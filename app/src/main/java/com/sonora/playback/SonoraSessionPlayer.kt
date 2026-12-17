@@ -26,6 +26,8 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
  private var opening=false
  private var repeat=REPEAT_MODE_OFF
  private var shuffle=false
+ /** Order before shuffle physically reordered [items]; restored when it is turned off. */
+ private var preShuffleItems: List<MediaItem>?=null
  private var queuedIndex: Int?=null
  private var nextAttempted=false
  private var historyId: String?=null
@@ -54,6 +56,8 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
  private var playlistDuration = -1L
  private var playlistSeekable = false
  private var playlistData = emptyList<MediaItemData>()
+ /** Last visible state, so the 100 ms poll only invalidates on real changes. */
+ private var stateSignature: Any? = null
  private var errorText: String? = null
  private var sessionError: PlaybackException? = null
  init {
@@ -93,7 +97,12 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
    }
    historyAt=now;lastHistoryPosition=currentPosition
    if (atEnd()) controls.withLock { if (atEnd()) advance() }
-   invalidateState();delay(100)
+   // getState() rebuilds the whole playlist; only do it when something that
+   // it exposes actually changed (position is served lazily by the supplier).
+   val signature=listOf(coordinator.state.value,coordinator.activeEngineType.value,items.size,index,
+    ready,prepared,opening,queuedIndex,repeat,shuffle,playVersion)
+   if(signature!=stateSignature) {stateSignature=signature;invalidateState()}
+   delay(100)
   }
  }}
  private suspend fun preopenNext() {
@@ -193,7 +202,7 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
   seekVersion++
   coordinator.cancelPendingOpen()
   return action {
-   items=mediaItems;index=if(items.isEmpty()) 0 else startIndex.coerceIn(0,items.lastIndex);prepared=false
+   items=mediaItems;preShuffleItems=null;index=if(items.isEmpty()) 0 else startIndex.coerceIn(0,items.lastIndex);prepared=false
    queuedIndex=null;nextAttempted=false
    if(version!=sourceVersion) return@action
    if(items.isNotEmpty()) open(startPositionMs.takeIf {it!=C.TIME_UNSET} ?: 0) else {pauseSession();coordinator.release()}
@@ -272,20 +281,34 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
  }
  fun setForceMedia3(value: Boolean) { PlaybackRuntime.selectFallback(value) }
   override fun handleSetShuffleModeEnabled(shuffleModeEnabled: Boolean): ListenableFuture<*> = action {
-   shuffle=shuffleModeEnabled
    discardCommittedNext()
-   if(shuffle && items.size-index>2) {
-    val committed=queuedIndex?.let(items::getOrNull)
-    if(committed==null) items=SessionQueueOrder.shuffleUpcoming(items,index)
-    else {
-     val pending=queuedIndex!!
-     if(pending>index) {
-      items=items.take(index+1)+committed+items.drop(index+1).filterIndexed { offset, _ -> index+1+offset!=pending }.shuffled()
-      queuedIndex=index+1
-     } else items=SessionQueueOrder.shuffleUpcoming(items,index)
+   if(shuffleModeEnabled) {
+    if(!shuffle && preShuffleItems==null) preShuffleItems=items
+    if(items.size-index>2) {
+     val committed=queuedIndex?.let(items::getOrNull)
+     if(committed==null) items=SessionQueueOrder.shuffleUpcoming(items,index)
+     else {
+      val pending=queuedIndex!!
+      if(pending>index) {
+       items=items.take(index+1)+committed+items.drop(index+1).filterIndexed { offset, _ -> index+1+offset!=pending }.shuffled()
+       queuedIndex=index+1
+      } else items=SessionQueueOrder.shuffleUpcoming(items,index)
+     }
     }
-   }
+   } else restoreShuffledOrder()
+   shuffle=shuffleModeEnabled
    nextAttempted=false
+  }
+  /** Undoes the physical reorder shuffle applied, keeping the playing item current. */
+  private fun restoreShuffledOrder() {
+   val original=preShuffleItems ?: return
+   preShuffleItems=null
+   // The queue may have changed while shuffled; only restore an untouched set.
+   if(original.size!=items.size || original.map{it.mediaId}.toSet()!=items.map{it.mediaId}.toSet()) return
+   val playing=items.getOrNull(index)?.mediaId
+   items=original
+   index=original.indexOfFirst { it.mediaId==playing }.takeIf { it>=0 }
+    ?: index.coerceIn(0, maxOf(0, original.lastIndex))
   }
   override fun handleMoveMediaItems(fromIndex: Int, toIndex: Int, newIndex: Int): ListenableFuture<*> = action {
    if(fromIndex<=index || newIndex<=index || toIndex<=fromIndex || toIndex>items.size || newIndex>items.size-(toIndex-fromIndex)) return@action

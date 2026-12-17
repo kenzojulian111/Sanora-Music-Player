@@ -57,7 +57,7 @@ internal fun Modifier.albumMotion(id: String?): Modifier {
 
 @Composable
 internal fun AlbumCard(tracks: List<Track>, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val cover = remember(tracks) { tracks.albumCover() }
+    val cover = remember(tracks) { tracks.albumCover() } ?: return
     val bitmap = rememberCoverBitmap(cover, 480)
     val badge = albumTint(bitmap)
     val format = when {

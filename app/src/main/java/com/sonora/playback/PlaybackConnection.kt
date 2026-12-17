@@ -133,6 +133,14 @@ class PlaybackConnection(context: Context) {
     }
     fun repeat() {controller?.let {it.repeatMode=nextRepeat(it.repeatMode)}}
     fun shuffle() {controller?.let {it.shuffleModeEnabled=!it.shuffleModeEnabled}}
+    /** The artwork bytes the playback service published on the session, if any. */
+    fun artworkData(): ByteArray? = controller?.mediaMetadata?.artworkData
+    /** Toggles the library favorite through the playback service's custom command. */
+    fun favorite() {
+        controller?.sendCustomCommand(
+            androidx.media3.session.SessionCommand("com.sonora.FAVORITE", Bundle.EMPTY), Bundle.EMPTY,
+        )
+    }
     fun close() { closed = true; controller?.removeListener(listener); MediaController.releaseFuture(future); controller = null }
 }
 

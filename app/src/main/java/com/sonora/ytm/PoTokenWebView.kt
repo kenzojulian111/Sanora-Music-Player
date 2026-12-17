@@ -192,7 +192,7 @@ class PoTokenWebView private constructor(
     fun onRunBotguardResult(botguardResponse: String) {
         makeBotguardServiceRequest(
             "https://www.youtube.com/api/jnn/v1/GenerateIT",
-            "[ \"$REQUEST_KEY\", \"$botguardResponse\" ]",
+            org.json.JSONArray().put(REQUEST_KEY).put(botguardResponse).toString(),
         ) { responseBody ->
             try {
                 val (integrityToken, expirationTimeInSeconds) = parseIntegrityTokenData(responseBody)
@@ -245,11 +245,14 @@ class PoTokenWebView private constructor(
                 withContext(Dispatchers.Main) {
                     suspendCancellableCoroutine { cont ->
                         poTokenContinuations[requestKey] = cont
+                        // Any cancellation (playback stopped, scope gone) must
+                        // not leave the caller pinned in the map forever.
+                        cont.invokeOnCancellation { poTokenContinuations.remove(requestKey) }
                         // The IIFE keeps requestKey/u8Identifier lexically
                         // captured per call for the same reason as above.
                         webView.evaluateJavascript(
                             """(function() {
-                                var requestKey = "$requestKey"
+                                var requestKey = ${org.json.JSONObject.quote(requestKey)}
                                 try {
                                     var u8Identifier = ${stringToU8(identifier)}
                                     obtainPoToken(u8Identifier).then(function(poTokenU8) {
@@ -299,9 +302,10 @@ class PoTokenWebView private constructor(
     // ---- Internals --------------------------------------------------------------
 
     private fun popAllPoTokenContinuations(): Map<String, Continuation<String>> {
-        val copy = poTokenContinuations.toMap()
-        poTokenContinuations.clear()
-        return copy
+        // synchronizedMap only guards individual calls, not iteration.
+        return synchronized(poTokenContinuations) {
+            poTokenContinuations.toMap().also { poTokenContinuations.clear() }
+        }
     }
 
     private fun makeBotguardServiceRequest(

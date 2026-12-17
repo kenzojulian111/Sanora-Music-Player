@@ -18,7 +18,7 @@ internal data class Stage(val label:String, val title:String, val facts:String)
 internal data class PipelineReport(val stages:List<Stage>, val findings:List<Finding>) {
     fun exportText(version:String) = buildString {
         appendLine("SONORA $version    /    Signal Path")
-        appendLine(findings.first().timestamp)
+        findings.firstOrNull()?.timestamp?.let { appendLine(it) }
         stages.forEach { appendLine(); appendLine(it.label.uppercase()); appendLine(it.title); appendLine(it.facts) }
         append("Downstream output UNVERIFIED")
     }

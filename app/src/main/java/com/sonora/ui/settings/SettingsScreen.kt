@@ -181,6 +181,14 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    HorizontalDivider(color = Color.White.copy(alpha = .08f))
+                    OutlinedButton({
+                        context.startActivity(
+                            android.content.Intent(context, com.sonora.ui.lockscreen.LockscreenActivity::class.java)
+                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }, Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) { Text("Open lockscreen") }
+                    Text("A full-screen player over the system lockscreen, tinted by the playing artwork. Add the SONORA Lockscreen tile to Quick Settings to open it while the phone is locked.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             item {

@@ -1,6 +1,8 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <application>
         <!-- The Compose test host has no app content or entry point. -->
         <activity android:name="androidx.activity.ComponentActivity" android:showWhenLocked="true" />
+        <!-- Debug builds are driven from adb during QA; release keeps this private. -->
+        <activity android:name=".ui.lockscreen.LockscreenActivity" android:exported="true" tools:replace="android:exported" />
     </application>
 </manifest>

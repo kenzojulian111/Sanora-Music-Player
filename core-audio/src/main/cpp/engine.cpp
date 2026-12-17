@@ -75,7 +75,13 @@ public:
   if(!std::isfinite(level) || level<0) return oboe::Result::ErrorIllegalArgument;
   if(!canRenderRate(core.rate,rate)) return oboe::Result::ErrorInvalidRate;
   if(encoding!=2 && encoding!=4 && encoding!=21 && encoding!=22) return oboe::Result::ErrorInvalidFormat;
-  if(stream) {stream->close();stream.reset();}
+  if(stream) {
+   // Closing the stream under a playing core makes the resume() that
+   // follows (JNI configureOutput) fail with InvalidState. Park the core
+   // first; the caller resumes it once the new stream is up.
+   if(oboeOutput && (core.state==DecoderCore::Playing || core.state==DecoderCore::Draining)) core.pause();
+   stream->close();stream.reset();
+  }
   errors.reset();requestedEncoding=encoding;
   longestUs=0;overBudget=0;callbacks=0;
   direct=!oboeOutput;shared=forceShared;lowLatency=requestLowLatency && core.rate<=48000 && core.bits<24;
@@ -217,6 +223,9 @@ extern "C" JNIEXPORT jint JNICALL JNI_FN(configureOutput)(JNIEnv*,jobject,jint e
 }
 extern "C" JNIEXPORT jboolean JNICALL JNI_FN(openDirect)(JNIEnv*,jobject,jint fd) {std::lock_guard<std::mutex> l(control);return engine.open(fd);}
 extern "C" JNIEXPORT jboolean JNICALL JNI_FN(openPcm)(JNIEnv*,jobject,jint rate,jint channels,jlong total) {std::lock_guard<std::mutex> l(control);return engine.openPcm(rate,channels,total);}
+// Control thread only; touches ring counters (atomics), so it never needs the
+// control mutex that a concurrent nativeSnapshot may hold.
+extern "C" JNIEXPORT void JNICALL JNI_FN(prefillPcm)(JNIEnv*,jobject,jint targetMs) {engine.core.prefillPcm(static_cast<unsigned>(targetMs));}
 extern "C" JNIEXPORT jint JNICALL JNI_FN(writePcm)(JNIEnv* env,jobject,jobject buffer) {
  // Producer thread (MediaCodec decode). No control lock: the ring and the
  // generation token are the synchronization, exactly like libFLAC's writer.
@@ -232,7 +241,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_FN(writePcm)(JNIEnv* env,jobject,jobject b
   const uint32_t n=std::min(frames-done,1024u);
   for(uint32_t i=0;i<n*engine.core.channels;i++) scratch[i]=alignPcm(samples[done*engine.core.channels+i],16);
   const int written=engine.core.writePcm(scratch.data(),n);
-  if(written<0) return -1;
+  if(written<0) return written;
   done+=n;
  }
  return static_cast<jint>(frames);

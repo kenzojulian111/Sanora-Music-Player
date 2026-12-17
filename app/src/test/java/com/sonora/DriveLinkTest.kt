@@ -2,6 +2,7 @@ package com.sonora
 
 import com.sonora.playback.DriveFolder
 import com.sonora.playback.DriveLink
+import com.sonora.playback.DriveStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -36,6 +37,41 @@ class DriveLinkTest {
         assertEquals("album.flac", files[0].name)
         assertEquals("song one.mp3", files[1].name)
         assertEquals("1AbC2dEfGhIjKlMnOpQrStUv", files[1].id)
+    }
+
+    @Test fun parsesEmbeddedFolderViewEntries() {
+        val html = """<div class="flip-entry" id="entry-1AbC2dEfGhIjKlMnOpQrStUv"><div class="flip-entry-title">Track &amp; One.flac</div></div>
+            <div class="flip-entry" id="entry-1FoLdErIdExample1234567890"><div class="flip-entry-title">cover.jpg</div></div>"""
+        val files = DriveFolder.parse(html)
+        assertEquals(1, files.size)
+        assertEquals("Track & One.flac", files[0].name)
+        assertEquals("1AbC2dEfGhIjKlMnOpQrStUv", files[0].id)
+    }
+
+    @Test fun parsesDriveIvdBlob() {
+        // The modern page ships a JS-escaped JSON array:
+        // [folderName, [[id,[parents],name,mime], ...]]
+        val ivd =
+            """[[\"folderName\"],[[\"1AbC2dEfGhIjKlMnOpQrStUv\",[\"parent\"],\"song one.mp3\",\"audio/mpeg\"],""" +
+                """[\"1FoLdErIdExample1234567890\",[\"parent\"],\"album.flac\",\"audio/flac\"],""" +
+                """[\"1FoLdErIdExample1234567890\",[\"parent\"],\"note.txt\",\"text/plain\"]]]"""
+        val html = """<script>window['_DRIVE_ivd'] = '$ivd';</script>"""
+        val files = DriveFolder.parse(html)
+        assertEquals(listOf("album.flac", "song one.mp3"), files.map { it.name })
+    }
+
+    @Test fun followsDriveConfirmPageForm() {
+        val html = """<form id="download-form" action="https://drive.usercontent.google.com/download" method="get">
+            <input type="hidden" name="id" value="1AbC2dEfGhIjKlMnOpQrStUv">
+            <input type="hidden" name="export" value="download">
+            <input type="hidden" name="confirm" value="t">
+            <input type="hidden" name="uuid" value="abc-123">
+            </form>"""
+        val url = DriveStream.formAction(html)
+        assertEquals(
+            "https://drive.usercontent.google.com/download?id=1AbC2dEfGhIjKlMnOpQrStUv&export=download&confirm=t&uuid=abc-123",
+            url,
+        )
     }
 
     @Test fun downloadUrlAndTrackUri() {

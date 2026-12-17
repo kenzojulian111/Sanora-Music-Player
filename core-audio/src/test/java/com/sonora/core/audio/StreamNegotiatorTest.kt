@@ -162,6 +162,26 @@ class StreamNegotiatorTest {
         }
     }
 
+    @Test fun everyPlanStaysAtSourceRateAcrossBackendsApisLocksAndProfiles() {
+        val profiles = listOf(
+            profile,
+            profile.copy(supportedSampleRates = listOf(48000), deviceClass = HardwareDeviceClass.STANDARD_INTERNAL),
+            profile.copy(supportedSampleRates = emptyList(), deviceClass = HardwareDeviceClass.WIRED_ANALOG),
+            profile.copy(supportedSampleRates = listOf(44100, 192000), deviceClass = HardwareDeviceClass.HI_RES_WIRED_OR_DAP),
+            profile.copy(deviceClass = HardwareDeviceClass.WIRELESS_OR_DIGITAL),
+        )
+        for (p in profiles) for (api in listOf(26, 30, 31, 33, 34, 36))
+            for (backend in OutputBackend.entries) for (lock in listOf(true, false))
+                for (bits in listOf(16, 24, 32)) {
+                    val plans = StreamNegotiator.plans(
+                        source.copy(bitsPerSample = bits), p, backend, api, lock)
+                    assertTrue("plans must exist", plans.isNotEmpty())
+                    assertTrue(
+                        "converted plan leaked: api=$api backend=$backend lock=$lock bits=$bits $plans",
+                        plans.all { it.rate == source.sampleRate })
+                }
+    }
+
     @Test fun noRateCandidatesBesidesSourceAtAnyApi() {
         val p = profile.copy(supportedSampleRates = listOf(48000),
             directModes = listOf(MixerMode(88200, 21, 12), MixerMode(64000, 21, 4), MixerMode(80000, 6, 12)),

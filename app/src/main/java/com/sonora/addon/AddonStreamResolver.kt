@@ -171,7 +171,7 @@ object AddonStreamResolver {
             return rowFallback(trackId)
         }
         return Extracted(
-            url = url,
+            url = validatedStreamUrl(url),
             mimeType = mimeOf(answer),
             formatLabel = answer.formatLabel,
             isLossless = answer.isLossless,
@@ -180,7 +180,14 @@ object AddonStreamResolver {
 
     private fun rowFallback(trackId: String): Extracted? {
         val url = rowStreamUrls[trackId]?.takeIf { it.isNotBlank() } ?: return null
-        return Extracted(url = url, mimeType = null, formatLabel = "Addon", isLossless = false)
+        return Extracted(url = validatedStreamUrl(url), mimeType = null, formatLabel = "Addon", isLossless = false)
+    }
+
+    /** Addon responses are untrusted: only HTTP(S) audio URLs may reach the player. */
+    private fun validatedStreamUrl(url: String): String {
+        val scheme = Uri.parse(url).scheme?.lowercase(Locale.ROOT)
+        if (scheme != "http" && scheme != "https") throw IOException("Addon returned an unsupported stream URL")
+        return url
     }
 
     private fun mimeOf(answer: AddonStream): String? = when (answer.transport) {

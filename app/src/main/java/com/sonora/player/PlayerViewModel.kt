@@ -131,10 +131,11 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
  private var ytmHomeLoadedAt=0L
  private var ytmHomeKey: String?=null
  fun refreshYtmHome(force: Boolean=false) {
-  val key=ytmStore.activeSession()?.let {"${it.accountId}:${it.activeProfileId}"}
-  val now=System.currentTimeMillis()
-  if(!force && mutableYtmHome.value.sections.isNotEmpty() && key==ytmHomeKey && now-ytmHomeLoadedAt<10*60*1000) return
   viewModelScope.launch(Dispatchers.IO) {
+   // Keystore + encrypted-file read: never on the caller's (main) thread.
+   val key=ytmStore.activeSession()?.let {"${it.accountId}:${it.activeProfileId}"}
+   val now=System.currentTimeMillis()
+   if(!force && mutableYtmHome.value.sections.isNotEmpty() && key==ytmHomeKey && now-ytmHomeLoadedAt<10*60*1000) return@launch
    refreshYtmAccountState()
    if(!ytmStore.isSignedIn) {mutableYtmHome.value=YtmHomeUiState();ytmHomeKey=null;return@launch}
    mutableYtmHome.update {it.copy(loading=true,error=null)}
@@ -164,9 +165,10 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
  val ytmExplore=mutableYtmExplore.asStateFlow()
  private var ytmExploreKey: String?=null
  fun refreshYtmExplore() {
-  val key=ytmStore.activeSession()?.let {"${it.accountId}:${it.activeProfileId}"}
-  if(mutableYtmExplore.value.sections.isNotEmpty() && key==ytmExploreKey) return
   viewModelScope.launch(Dispatchers.IO) {
+   // Keystore + encrypted-file read: never on the caller's (main) thread.
+   val key=ytmStore.activeSession()?.let {"${it.accountId}:${it.activeProfileId}"}
+   if(mutableYtmExplore.value.sections.isNotEmpty() && key==ytmExploreKey) return@launch
    // Explore browsing works signed-out too (the moods catalogue is public);
    // the key only separates caches per account.
    mutableYtmExplore.update {it.copy(loading=true)}

@@ -16,6 +16,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sonora.data.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -44,7 +45,7 @@ internal fun ImportedPlaylists(
     val context = LocalContext.current.applicationContext
     val dao = remember(context) { LibraryDatabase.get(context).imports() }
     val importer = remember(context) { PlaylistImports(context) }
-    val saved by remember(dao) { dao.observePlaylists() }.collectAsState(emptyList())
+    val saved by remember(dao) { dao.observePlaylists() }.collectAsStateWithLifecycle(emptyList())
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var importing by rememberSaveable { mutableStateOf(false) }
     val current = saved.find { it.playlistId == selected } ?: saved.firstOrNull()
@@ -54,7 +55,7 @@ internal fun ImportedPlaylists(
         remember(dao, ids) {
             if (ids.isEmpty()) flowOf(emptyList<ImportedPlaylistTrackEntity>())
             else combine(ids.map { dao.observeTracks(it) }) { lists -> lists.flatMap { it } }
-        }.collectAsState(emptyList())
+        }.collectAsStateWithLifecycle(emptyList())
     }
     val matches = remember(rows, query, songs) {
         if (!songs) emptyList() else if (!searching) rows else rows.filter {

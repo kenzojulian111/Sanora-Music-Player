@@ -182,7 +182,8 @@ class AddonClient(
                 http.newCall(request).execute().use { response ->
                     when {
                         response.isSuccessful ->
-                            return@withContext response.body?.string()?.takeIf { it.isNotBlank() }
+                            return@withContext readBoundedBody(response.body)
+                                .takeIf { it.isNotBlank() }
                                 ?: throw AddonException("Empty response")
                         response.code == 401 &&
                             response.header("WWW-Authenticate")
@@ -217,6 +218,24 @@ class AddonClient(
         throw AddonException("unreachable")
     }
 
+    /**
+     * Reads a response with a hard size cap: an addon is user-configured and
+     * untrusted, so a multi-GB body must not OOM the app.
+     */
+    private fun readBoundedBody(body: okhttp3.ResponseBody): String {
+        if (body.contentLength() > MAX_RESPONSE_BYTES) throw AddonException("Addon response too large")
+        val source = body.source()
+        val buffer = okio.Buffer()
+        var total = 0L
+        while (true) {
+            val read = source.read(buffer, 16 * 1024L)
+            if (read == -1L) break
+            total += read
+            if (total > MAX_RESPONSE_BYTES) throw AddonException("Addon response too large")
+        }
+        return buffer.readString(Charsets.UTF_8)
+    }
+
     private fun retryAfterMs(header: String?, attempt: Int): Long {
         val stated = header?.trim()?.toDoubleOrNull()?.times(1000)?.toLong()
         return (stated ?: (BACKOFF_BASE_MS shl attempt)).coerceIn(BACKOFF_BASE_MS, BACKOFF_CAP_MS)
@@ -243,6 +262,8 @@ class AddonClient(
         private const val BACKOFF_BASE_MS = 500L
         private const val BACKOFF_CAP_MS = 8_000L
         private const val PROBE_QUERY = "music"
+        /** Cap for any addon HTTP body (manifest, search, stream): 4 MiB. */
+        private const val MAX_RESPONSE_BYTES = 4L shl 20
 
         private val HIGH_WORDS = listOf("high", "320", "normal", "standard")
         private val LOW_WORDS = listOf("low", "96", "128", "min")

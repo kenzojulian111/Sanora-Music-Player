@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.room.*
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName="tracks")
+@Entity(tableName="tracks",indices=[Index("folder")])
 data class TrackEntity(@PrimaryKey val id: String,val uri: String,val title: String,val artist: String,val album: String,
  val durationMs: Long,val mimeType: String?,val artworkUri: String?,val sampleRate: Int,val bitDepth: Int?,val channelCount: Int,
  val folder: String,val startFrame: Long,val endFrame: Long?,val lyrics: String?,val pictureOffset: Long?,val pictureLength: Int,
@@ -70,7 +70,7 @@ data class ReadingOverride(val trackId:String,val token:String,val kana:String)
  @Query("DELETE FROM folders WHERE uri=:uri") suspend fun removeFolder(uri: String)
  @Query("DELETE FROM tracks WHERE id IN (:ids)") suspend fun remove(ids: List<String>)
 }
-@Database(entities=[TrackEntity::class,ScannedFolderEntity::class,PlayHistoryEntity::class,FavoriteEntity::class,PlaylistEntity::class,PlaylistTrackEntity::class,com.sonora.data.history.PlaybackHistoryEntity::class,CachedLyricsEntity::class,ReadingOverride::class,ImportedPlaylistEntity::class,ImportedPlaylistTrackEntity::class],views=[AlbumEntity::class,ArtistEntity::class],version=9,exportSchema=true)
+@Database(entities=[TrackEntity::class,ScannedFolderEntity::class,PlayHistoryEntity::class,FavoriteEntity::class,PlaylistEntity::class,PlaylistTrackEntity::class,com.sonora.data.history.PlaybackHistoryEntity::class,CachedLyricsEntity::class,ReadingOverride::class,ImportedPlaylistEntity::class,ImportedPlaylistTrackEntity::class],views=[AlbumEntity::class,ArtistEntity::class],version=10,exportSchema=true)
 abstract class LibraryDatabase: RoomDatabase() {
  abstract fun imports(): ImportDao
  abstract fun library(): LibraryDao
@@ -154,6 +154,11 @@ abstract class LibraryDatabase: RoomDatabase() {
     db.execSQL("ALTER TABLE playback_events ADD COLUMN artist TEXT NOT NULL DEFAULT ''")
     db.execSQL("ALTER TABLE playback_events ADD COLUMN album TEXT NOT NULL DEFAULT ''")
     db.execSQL("ALTER TABLE playback_events ADD COLUMN artworkUri TEXT")
+   }
+  },object: androidx.room.migration.Migration(9,10) {
+   override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+    // Every folder operation (scan, removal, per-folder counts) queries by folder.
+    db.execSQL("CREATE INDEX IF NOT EXISTS index_tracks_folder ON tracks(folder)")
    }
   })
  }

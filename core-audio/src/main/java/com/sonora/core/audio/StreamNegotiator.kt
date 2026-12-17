@@ -6,7 +6,8 @@ import com.sonora.audio.*
 internal data class StreamPlan(val tier:Int,val backend:OutputBackend,val rate:Int,val encoding:Int,val perfect:Boolean=false)
 
 internal object StreamNegotiator {
-    fun plans(source: SourceStreamInfo, profile: HardwareProfile, backend: OutputBackend, api: Int, lock: Boolean = true): List<StreamPlan> = buildList {
+    fun plans(source: SourceStreamInfo, profile: HardwareProfile, backend: OutputBackend, api: Int, lock: Boolean = true): List<StreamPlan> {
+        val result = buildList {
         val bits = source.bitsPerSample ?: 32
         require(source.sampleRate > 0 && bits in 4..32 && source.channels in 1..2) { "Invalid FLAC output format" }
         val mask = if (source.channels == 1) CHANNEL_OUT_MONO else CHANNEL_OUT_STEREO
@@ -33,6 +34,11 @@ internal object StreamNegotiator {
         }
         val mixer = if (api >= 34 && usb && OutputBackend.DirectPcm in backends) profile.bitPerfectModes else emptyList()
         fun attempt(rate: Int, fallback: Int? = null) {
+            // Hard invariant: a converted-rate plan must never be constructible,
+            // even as a last resort when every source-rate plan fails.
+            require(rate == source.sampleRate) {
+                "Converted-rate plans are forbidden: $rate Hz != source ${source.sampleRate} Hz"
+            }
             if (lock && mixer.isNotEmpty()) for (encoding in formats) {
                 if (MixerMode(rate, encoding, mask) in mixer) {
                     add(StreamPlan(fallback ?: 1, OutputBackend.DirectPcm, rate, encoding, true))
@@ -62,6 +68,11 @@ internal object StreamNegotiator {
         // or not Pure FLAC lock is on. If the device cannot open the source
         // rate, negotiation fails instead of converting the sample rate.
         attempt(source.sampleRate)
-        return@buildList
+        }
+        require(result.isNotEmpty()) { "No source-rate output plan for ${source.sampleRate} Hz" }
+        require(result.all { it.rate == source.sampleRate }) {
+            "Output plans must stay at the source rate: ${result.map { it.rate }.distinct()} != ${source.sampleRate}"
+        }
+        return result
     }
 }

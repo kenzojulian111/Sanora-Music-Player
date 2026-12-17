@@ -24,6 +24,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import java.io.File
@@ -71,6 +74,10 @@ object YtmStreamResolver {
     /** Clients refused a track mid-playback, by videoId, and until when. */
     private val excluded = ConcurrentHashMap<String, ConcurrentHashMap<String, Long>>()
 
+    /** A stream minted recently enough that re-extracting would only risk a stall. */
+    private class Remembered(val extracted: Extracted, val atMs: Long)
+    private val remembered = ConcurrentHashMap<String, Remembered>()
+
     private val http = HttpClient(OkHttp) {
         engine {
             preconfigured = OkHttpClient.Builder()
@@ -116,6 +123,10 @@ object YtmStreamResolver {
     private val remoteStore = RemotePlayerConfigStore(http, repository, logger)
     private val cipherService = YouTubeCipherService(http, remoteStore, logger)
     private val innerTube = InnerTube(http, logger = logger)
+    // InnerTube is one shared mutable client (cookie/visitorData/locale are
+    // per-call fields): concurrent extractions - audio plus the background
+    // video - must not interleave their per-call mutation.
+    private val extractLock = Mutex()
 
     private var prefs: android.content.SharedPreferences? = null
     private var playerDir: File? = null
@@ -178,6 +189,7 @@ object YtmStreamResolver {
     fun onSessionChanged() {
         excluded.clear()
         minted.clear()
+        remembered.clear()
     }
 
     /**
@@ -208,59 +220,109 @@ object YtmStreamResolver {
      * @throws com.metrolist.innertubex.extraction.StreamResolveException when
      *   InnerTubeX exhausted its catalog.
      */
-    suspend fun extract(context: Context, videoId: String, maxKbps: Int = Int.MAX_VALUE, wantVideo: Boolean = false): Extracted? {
+    suspend fun extract(context: Context, videoId: String, maxKbps: Int = Int.MAX_VALUE): Extracted? {
         ensureInit(context)
         val activeStore = checkNotNull(store) { "YtmStreamResolver not initialized" }
         val activeClient = checkNotNull(client) { "YtmStreamResolver not initialized" }
+        return extractLock.withLock {
+        // A stream minted moments ago is still valid: re-extracting on every
+        // seek/reopen costs seconds and can fail entirely, leaving playback
+        // buffering. Reuse it briefly; a refused URL is dropped below.
+        val cacheKey = "$videoId:${maxKbps <= LOW_KBPS}"
+        remembered[cacheKey]?.takeIf { System.currentTimeMillis() - it.atMs < REUSE_MS }?.let { cached ->
+            val extracted = cached.extracted
+            Log.i(TAG, "reuse stream $cacheKey age=${System.currentTimeMillis() - cached.atMs}ms client=${extracted.clientName}")
+            // Re-register so headersFor(url) keeps resolving after minted was trimmed.
+            if (minted.size >= MAX_REMEMBERED) minted.clear()
+            minted[extracted.url] = extracted
+            extracted.videoUrl?.let { minted[it] = extracted }
+            return@withLock extracted
+        }
         innerTube.cookie = activeStore.activeSession()?.cookie
         innerTube.visitorData = activeClient.ensureVisitorData()
         innerTube.locale = YouTubeLocale(
             gl = java.util.Locale.getDefault().country.ifBlank { "US" },
             hl = java.util.Locale.getDefault().language.ifBlank { "en" },
         )
-        val stream = extractor.extract(
-            videoId = videoId,
-            hints = (if (wantVideo) ContentHints().copy(wantVideo = true, maxVideoHeight = 720) else ContentHints())
-                .withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true),
-            excludedClients = excludedFor(videoId),
-            audioQuality = if (maxKbps <= LOW_KBPS) AudioQuality.LOW else AudioQuality.AUTO,
-            clientPlaybackNonce = generateClientPlaybackNonce(),
-        ) ?: return null
-        check(stream.sabrBootstrap == null) { "SABR is not supported by this playback engine" }
-        val mime = stream.mimeType.orEmpty()
-        val extracted = Extracted(
-            videoId = videoId,
-            url = stream.audioUrl,
-            kbps = (stream.bitrate ?: 0) / 1000,
-            mimeType = if (stream.codecs.isNullOrBlank()) mime else "$mime; codecs=\"${stream.codecs}\"",
-            clientName = stream.clientName,
-            profileId = stream.profileId,
-            headers = stream.headers,
-            videoUrl = stream.videoUrl?.takeIf { it.isNotBlank() },
-            videoMimeType = stream.videoMimeType,
-        )
+        var refusedAttempts = 0
+        while (true) {
+            val stream = extractor.extract(
+                videoId = videoId,
+                hints = ContentHints()
+                    .withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true, allowProgressive = false),
+                excludedClients = excludedFor(videoId),
+                audioQuality = if (maxKbps <= LOW_KBPS) AudioQuality.LOW else AudioQuality.AUTO,
+                clientPlaybackNonce = generateClientPlaybackNonce(),
+            ) ?: return@withLock null
+            check(stream.sabrBootstrap == null) { "SABR is not supported by this playback engine" }
+            val mime = stream.mimeType.orEmpty()
+            val extracted = Extracted(
+                videoId = videoId,
+                url = stream.audioUrl,
+                kbps = (stream.bitrate ?: 0) / 1000,
+                mimeType = if (stream.codecs.isNullOrBlank()) mime else "$mime; codecs=\"${stream.codecs}\"",
+                clientName = stream.clientName,
+                profileId = stream.profileId,
+                headers = stream.headers,
+                videoUrl = stream.videoUrl?.takeIf { it.isNotBlank() },
+                videoMimeType = stream.videoMimeType,
+            )
+            registerMinted(extracted)
+            // A URL the server refuses would only stall the engine: exclude the
+            // client that minted it and mint again from another one.
+            val code = probeStream(extracted)
+            if (code != null && code in REFUSED_CODES) {
+                if (refusedAttempts < MAX_REFUSED_RETRIES) {
+                    refusedAttempts++
+                    Log.w(TAG, "minted stream refused (HTTP $code, client=${stream.profileId}); retrying with it excluded")
+                    onRefused(extracted.url)
+                    continue
+                }
+                Log.w(TAG, "minted stream still refused (HTTP $code, client=${stream.profileId})")
+                throw java.io.IOException("YouTube Music stream refused (HTTP $code)")
+            }
+            Log.i(TAG, "extract ${stream.videoId}: audio=${extracted.kbps}kbps client=${stream.profileId} probe=${code ?: "unreachable"} videoHeight=${stream.videoHeight}")
+            remembered[cacheKey] = Remembered(extracted, System.currentTimeMillis())
+            return@withLock extracted
+        }
+        @Suppress("UNREACHABLE_CODE")
+        return@withLock null
+        }
+    }
+
+    private fun registerMinted(extracted: Extracted) {
         if (minted.size >= MAX_REMEMBERED) minted.clear()
         minted[extracted.url] = extracted
         extracted.videoUrl?.let { minted[it] = extracted }
-        Log.i(TAG, "extract ${stream.videoId}: audio=${extracted.kbps}kbps hasVideo=${extracted.videoUrl != null} videoHeight=${stream.videoHeight}")
-        return extracted
+    }
+
+    private val probeHttp by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build()
     }
 
     /**
-     * Best-effort second extraction for the track's video stream, used for
-     * blurred player backgrounds. Kept separate from the audio extraction:
-     * asking for video makes some clients discard their audio, so a video
-     * failure must never break playback.
+     * HTTP status of a two-byte ranged GET with the stream's own headers, or
+     * null when the network itself failed (then the URL is not blamed).
      */
-    suspend fun extractVideo(context: Context, videoId: String): Extracted? =
+    private suspend fun probeStream(extracted: Extracted): Int? = withContext(Dispatchers.IO) {
         try {
-            extract(context, videoId, wantVideo = true)?.takeIf { it.videoUrl != null }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.i(TAG, "video extraction unavailable for $videoId: ${e.message}")
+            val builder = okhttp3.Request.Builder()
+                .url(extracted.url)
+                .header("Range", "bytes=0-1")
+            for ((name, value) in extracted.headers) {
+                if (!name.equals("Range", ignoreCase = true) && !name.equals("Content-Length", ignoreCase = true)) {
+                    builder.header(name, value)
+                }
+            }
+            probeHttp.newCall(builder.build()).execute().use { it.code }
+        } catch (e: java.io.IOException) {
+            Log.w(TAG, "stream probe failed: ${e.message}")
             null
         }
+    }
 
     /** Headers the media fetch for [url] must carry, when InnerTubeX minted it. */
     fun headersFor(url: String): Map<String, String>? = minted[url]?.headers
@@ -273,10 +335,24 @@ object YtmStreamResolver {
      */
     fun onRefused(url: String): String? {
         val refused = minted.remove(url) ?: return null
+        // The URL is dead: never hand it out from the reuse cache again.
+        remembered.filterValues { it.extracted.url == url || it.extracted.videoUrl == url }
+            .keys.forEach(remembered::remove)
         excluded.getOrPut(refused.videoId) { ConcurrentHashMap() }[refused.profileId] =
             System.currentTimeMillis() + EXCLUDE_MS
         scope.launch { runCatching { cipherService.refreshAfterStreamRejection() } }
         return refused.videoId
+    }
+
+    /**
+     * Drops every remembered stream for [videoId]. Called when playback of that
+     * track failed: a cached URL that just failed must never be handed to the
+     * retry (it would keep failing until the reuse window expires).
+     */
+    fun forget(videoId: String) {
+        val prefix = "$videoId:"
+        remembered.keys.filter { it.startsWith(prefix) }.forEach(remembered::remove)
+        minted.keys.filter { minted[it]?.videoId == videoId }.forEach(minted::remove)
     }
 
     private fun excludedFor(videoId: String): Set<String> {
@@ -292,4 +368,10 @@ object YtmStreamResolver {
     private const val EXCLUDE_MS = 10 * 60 * 1000L
     private const val MAX_REMEMBERED = 64
     private const val KEPT_PLAYERS = 3
+    /** HTTP answers that mean this stream URL is dead, not unlucky. */
+    private val REFUSED_CODES = setOf(401, 403, 410)
+    /** Re-mints before giving up: each one excludes the refusing client. */
+    private const val MAX_REFUSED_RETRIES = 2
+    /** How long a minted stream may be reused before extracting again. */
+    private const val REUSE_MS = 10 * 60 * 1000L
 }

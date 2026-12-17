@@ -44,6 +44,9 @@ internal fun PlayerProgress(
     var pending by remember { mutableStateOf<Long?>(null) }
     val now = position().coerceIn(0, end)
     val shown = preview ?: pending ?: now
+    // Live scrubbing reopens the source for streamed tracks (each Opus/WebM
+    // seek decodes from the beginning), so those only seek on release.
+    val liveSeek = id?.startsWith("ytm:") != true && id?.startsWith("addon:") != true
     // Live scrubbing: while dragging, seek the engine (throttled) so the
     // audio and lyrics follow the thumb in near-real time instead of only
     // jumping when the finger lifts.
@@ -52,7 +55,7 @@ internal fun PlayerProgress(
     pending?.let { target ->
         val landed = abs(target - now) < 500
         LaunchedEffect(target, landed) {
-            if (!landed) delay(1500)
+            if (!landed) delay(if (liveSeek) 4000 else 10_000)
             pending = null
         }
     }
@@ -62,10 +65,12 @@ internal fun PlayerProgress(
                 onChange = { value ->
                     val target = (value.toDouble() * end).toLong()
                     preview = target
-                    val t = android.os.SystemClock.uptimeMillis()
-                    if (t - lastLiveSeekMs >= 200) {
-                        lastLiveSeekMs = t
-                        seek(target)
+                    if (liveSeek) {
+                        val t = android.os.SystemClock.uptimeMillis()
+                        if (t - lastLiveSeekMs >= 500) {
+                            lastLiveSeekMs = t
+                            seek(target)
+                        }
                     }
                 },
                 onFinish = { preview?.let { pending = it; seek(it) }; preview = null })
@@ -143,20 +148,30 @@ private fun ElasticSlider(
     var pull by remember { mutableFloatStateOf(0f) }
     val stretch by animateFloatAsState(pull, if (dragged) snap() else spring(.94f, 640f), label = "slider stretch")
     val fill by animateFloatAsState(value, if (pressed || dragged) snap() else tween(120, easing = LinearEasing), label = "slider fill")
+    val currentOnChange by rememberUpdatedState(onChange)
+    val currentOnFinish by rememberUpdatedState(onFinish)
+    val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Rtl
     Slider(value, onChange, enabled = enabled, interactionSource = touch, onValueChangeFinished = onFinish,
         modifier = modifier.semantics { contentDescription = label }.pointerInput(enabled) {
             if (!enabled) return@pointerInput
             val reach = 20.dp.toPx()
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
+                val width = size.width.toFloat().coerceAtLeast(1f)
+                var lastFraction = -1f
                 while (true) {
                     val pointer = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
                     if (!pointer.pressed) break
                     val x = pointer.position.x
                     val over = x - x.coerceIn(0f, size.width.toFloat())
                     pull = if (dragged) over * .55f / (1f + abs(over) * .55f / reach) else 0f
+                    // The Material slider only starts a drag on its thumb, and
+                    // SONORA draws no thumb: scrub from anywhere on the track.
+                    val fraction = (x / width).coerceIn(0f, 1f).let { if (rtl) 1f - it else it }
+                    if (fraction != lastFraction) { lastFraction = fraction; currentOnChange(fraction) }
                 }
                 pull = 0f
+                if (lastFraction >= 0f) currentOnFinish()
             }
         },
         thumb = {},

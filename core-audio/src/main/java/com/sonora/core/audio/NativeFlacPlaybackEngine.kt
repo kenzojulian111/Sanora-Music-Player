@@ -219,7 +219,7 @@ class NativeFlacPlaybackEngine(
         val fast = lowLatency && profile.deviceClass == HardwareDeviceClass.STANDARD_INTERNAL
         plan = negotiateOutput(candidates, generation, forceShared, settings.mixerFree, { trace ->
             signal.value = signal.value.copy(negotiation = trace, fallbackReason = trace.fallbackReason)
-        }) { candidate, shared, record ->
+        }, info.sampleRate) { candidate, shared, record ->
             if (revision != transportRevision.get()) throw CancellationException("Output superseded")
             Log.i("SonoraNative", "Opening backend=" + candidate.backend + " rate=" + candidate.rate + " encoding=" + candidate.encoding + " candidateDevice=" + profile.deviceId + " shared=" + shared)
             val oboe = candidate.backend == OutputBackend.AAudio

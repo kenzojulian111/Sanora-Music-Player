@@ -17,6 +17,7 @@ internal object NativeEngine {
  external fun configureOutput(encoding:Int, rate:Int, oboe:Boolean, shared:Boolean, lowLatency:Boolean,gain:Double,dither:Boolean):Int
  external fun openDirect(fd: Int): Boolean
     external fun openPcm(rate: Int, channels: Int, totalFrames: Long): Boolean
+    external fun prefillPcm(targetMs: Int)
     external fun writePcm(buffer: java.nio.ByteBuffer): Int
     external fun pcmEof()
     external fun pcmFail()

@@ -29,6 +29,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,6 +74,7 @@ fun SearchField(
                 .size(32.dp)
                 .clip(CircleShape)
                 .clickable(enabled = query.isNotBlank(), onClick = submit)
+                .semantics { contentDescription = "Submit search" }
                 .padding(6.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -100,7 +103,8 @@ fun SearchField(
                 keyboardActions = KeyboardActions(onSearch = { submit() }),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .focusRequester(focusRequester),
+                    .focusRequester(focusRequester)
+                    .semantics { contentDescription = placeholder },
             )
         }
         if (query.isNotEmpty()) {
@@ -112,7 +116,8 @@ fun SearchField(
                         onQueryChange("")
                         focusRequester.requestFocus()
                         keyboardController?.show()
-                    },
+                    }
+                    .semantics { contentDescription = "Clear search" },
                 contentAlignment = Alignment.Center,
             ) {
                 Glyph(Symbol.Close, Modifier.size(18.dp))

@@ -134,10 +134,12 @@ fun LibraryBrowseScreen(
                     }
                 } }
             }
-            "artists" -> LazyColumn(contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = LocalDockClearance.current)) {
-                val groups = library.tracks.groupBy { it.artist }.toSortedMap()
+            "artists" -> {
+                val groups = remember(library.tracks) { library.tracks.groupBy { it.artist }.toSortedMap() }
+                LazyColumn(contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = LocalDockClearance.current)) {
                 if (groups.isEmpty()) item { EmptyCollection("Meet your artists", "Scan local music to browse by artist.", onAddFolder) }
                 items(groups.entries.toList(), key = { it.key }) { (artist, tracks) -> CollectionRow(artist, "${tracks.size} tracks", tracks.first(), Symbol.Person) { onOpen("artist", artist) } }
+                }
             }
             "folders" -> LazyColumn(contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 12.dp, bottom = LocalDockClearance.current), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 item {
@@ -163,7 +165,7 @@ fun LibraryBrowseScreen(
                     PlaylistCard(playlist.name, library.playlistSongs(playlist.id), { onOpen("playlist", playlist.id) }, pinned = playlist.pinned)
                 }
             }
-            "search" -> key(query) {
+            "search" -> run {
                 LazyColumn(Modifier.fillMaxSize()) {
                     item(key = "search-scope-toggle") {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -67,14 +67,14 @@ class Media3FallbackEngine(context: Context) : SonoraPlaybackEngine {
     }
     /**
      * Headers a minted stream URL must be fetched with (the identity of the
-     * client that minted it). The coordinator sets these before [open]; the
-     * map instance itself is handed to the HTTP data source factory, which
-     * reads it when each media source is created at prepare time.
+     * client that minted it). The factory copies the map into its own
+     * RequestProperties, which every data source snapshots at open(), so
+     * updating the factory here is what actually sends the headers.
      */
-    private val streamRequestProperties = mutableMapOf<String, String>()
+    private val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+        .setAllowCrossProtocolRedirects(true)
     fun setStreamHeaders(headers: Map<String, String>) {
-        streamRequestProperties.clear()
-        streamRequestProperties.putAll(headers)
+        httpDataSourceFactory.setDefaultRequestProperties(headers)
     }
     /** Explicit container mime for the next [open], for extensionless manifest URLs (DASH/HLS). */
     private var nextMimeType: String? = null
@@ -82,12 +82,7 @@ class Media3FallbackEngine(context: Context) : SonoraPlaybackEngine {
         nextMimeType = mimeType
     }
     private val mediaSourceFactory = DefaultMediaSourceFactory(context.applicationContext).setDataSourceFactory(
-        DefaultDataSource.Factory(
-            context.applicationContext,
-            DefaultHttpDataSource.Factory()
-                .setAllowCrossProtocolRedirects(true)
-                .setDefaultRequestProperties(streamRequestProperties)
-        )
+        DefaultDataSource.Factory(context.applicationContext, httpDataSourceFactory)
     )
     private val player = ExoPlayer.Builder(context.applicationContext, renderers).setLooper(Looper.getMainLooper()).setMediaSourceFactory(mediaSourceFactory).build().apply {
         setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), false)

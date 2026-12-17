@@ -45,7 +45,7 @@ class PoTokenGenerator(
     private val createMinter: suspend () -> PoTokenMinter,
     private val available: () -> Boolean = { true },
 ) {
-    private var webViewBadImpl = false
+    @Volatile private var webViewBadImpl = false
 
     private val lock = Mutex()
     private var sessionId: String? = null
