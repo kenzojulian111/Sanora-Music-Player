@@ -165,7 +165,7 @@ internal fun LockscreenScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box(Modifier.fillMaxWidth()) {
-                    LockClock(palette, Alignment.CenterHorizontally, modifier = Modifier.align(Alignment.Center))
+                    LockClock(palette, Alignment.CenterHorizontally, compact = true, modifier = Modifier.align(Alignment.Center))
                     LockThemeButton(palette, { picker = true }, Modifier.align(Alignment.TopEnd))
                 }
                 if (theme == LockscreenTheme.POSTER) Spacer(Modifier.fillMaxWidth().weight(1f))

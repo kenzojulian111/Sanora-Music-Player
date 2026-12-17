@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -62,25 +63,16 @@ internal fun DiscLockscreen(
     var liked by remember { mutableStateOf(false) }
     var lyricsOpen by remember { mutableStateOf(false) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val disc = maxWidth * 1.5f
+        val disc = maxWidth * .82f
         LockDisc(
             cover = cover,
-            playing = playback.playing,
             progress = progress,
             palette = palette,
-            modifier = Modifier.size(disc)
-                .align(Alignment.CenterEnd)
-                .offset(x = disc / 2 + maxWidth * .02f, y = 0.dp),
-        )
-        LockDiscLabels(
             artist = playback.artist,
             album = playback.album,
-            palette = palette,
-            modifier = Modifier.align(Alignment.CenterEnd)
-                .width(maxWidth * .27f)
-                .fillMaxHeight(.36f)
-                .offset(y = -maxHeight * .055f)
-                .padding(end = 14.dp),
+            modifier = Modifier.size(disc)
+                .align(Alignment.CenterEnd)
+                .offset(x = disc * .35f, y = -maxHeight * .09f),
         )
         Column(
             Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars)
@@ -105,7 +97,7 @@ internal fun DiscLockscreen(
             onToggle = onToggle,
             onNext = onNext,
             onFavorite = { liked = !liked; onFavorite() },
-            modifier = Modifier.align(Alignment.CenterStart).padding(start = 36.dp).offset(y = -maxHeight * .09f),
+            modifier = Modifier.align(Alignment.CenterStart).padding(start = 30.dp),
         )
         if (lyricsOpen && !lyrics.isNullOrBlank()) LockLyricsSheet(lyrics, palette) { lyricsOpen = false }
     }
@@ -120,15 +112,17 @@ internal fun firstLyricLine(lyrics: String?): String? = lyrics?.lineSequence()
 private fun LockHeading(playback: PlaybackState, palette: LockscreenPalette, lyrics: String?) {
     val line = remember(lyrics) { firstLyricLine(lyrics) }
     Column(Modifier.fillMaxWidth()) {
+        // Reference layout: "TITLE –" huge, artist smaller, both in the
+        // artwork accent; the lyric line below in plain text colour.
         Text(
             buildAnnotatedString {
-                withStyle(SpanStyle(color = palette.accent, fontSize = 31.sp, fontWeight = FontWeight.ExtraBold)) {
+                withStyle(SpanStyle(color = palette.accent, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)) {
                     append(playback.title.uppercase())
                 }
-                withStyle(SpanStyle(color = palette.accent.copy(alpha = .84f), fontSize = 22.sp, fontWeight = FontWeight.Bold)) {
+                withStyle(SpanStyle(color = palette.accent.copy(alpha = .9f), fontSize = 20.sp, fontWeight = FontWeight.Bold)) {
                     append(" – ")
                 }
-                withStyle(SpanStyle(color = palette.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)) {
+                withStyle(SpanStyle(color = palette.accent.copy(alpha = .92f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)) {
                     append(playback.artist.uppercase())
                 }
             },
@@ -137,9 +131,9 @@ private fun LockHeading(playback: PlaybackState, palette: LockscreenPalette, lyr
         )
         if (!line.isNullOrBlank()) Text(
             line,
-            Modifier.padding(top = 10.dp),
+            Modifier.padding(top = 12.dp),
             fontSize = 14.sp, fontWeight = FontWeight.Medium,
-            color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            color = palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -147,76 +141,64 @@ private fun LockHeading(playback: PlaybackState, palette: LockscreenPalette, lyr
 @Composable
 private fun LockDisc(
     cover: Bitmap?,
-    playing: Boolean,
     progress: () -> Float,
     palette: LockscreenPalette,
+    artist: String,
+    album: String,
     modifier: Modifier = Modifier,
 ) {
-    var angle by remember { mutableFloatStateOf(0f) }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val reduced = LocalReducedEffects.current
-    LaunchedEffect(playing, lifecycle, reduced) {
-        if (!playing || reduced) return@LaunchedEffect
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            var previous = withFrameNanos { it }
-            while (true) withFrameNanos { now ->
-                angle = (angle + (now - previous) / 1_000_000_000f * 6f) % 360f
-                previous = now
-            }
-        }
-    }
+    val face = palette.bottom
+    val rim = androidx.compose.ui.graphics.lerp(face, Color.Black, .22f)
+    val well = androidx.compose.ui.graphics.lerp(face, Color.Black, .40f)
     Box(modifier) {
         Canvas(Modifier.fillMaxSize()) {
             val radius = size.minDimension / 2
             val center = Offset(size.width / 2, size.height / 2)
-            drawCircle(
-                Brush.radialGradient(listOf(palette.middle, palette.bottom), center = center, radius = radius),
-                radius = radius, center = center,
-            )
-            for (i in 0..22) drawCircle(
-                palette.text.copy(alpha = .05f),
-                radius = radius * (.5f + i * .022f), center = center,
-                style = Stroke(1f),
-            )
-            drawCircle(palette.border, radius = radius, center = center, style = Stroke(1.dp.toPx()))
-            drawCircle(palette.top.copy(alpha = .92f), radius = radius * .5f, center = center)
+            // Flat record in a deeper shade of the artwork (reference style):
+            // no grooves, just a rim and the recessed artwork well.
+            drawCircle(face, radius = radius, center = center)
+            drawCircle(rim, radius = radius * .94f, center = center)
+            drawCircle(face, radius = radius * .90f, center = center)
+            drawCircle(well, radius = radius * .27f, center = center)
+            // Thin progress arc hugging the outer edge.
             val fraction = progress().coerceIn(0f, 1f)
             if (fraction > 0f) drawArc(
-                color = palette.accent,
+                color = Color.White.copy(alpha = .92f),
                 startAngle = -90f,
                 sweepAngle = 360f * fraction,
                 useCenter = false,
-                topLeft = Offset(center.x - radius + 3, center.y - radius + 3),
-                size = Size(radius * 2 - 6, radius * 2 - 6),
-                style = Stroke(3.dp.toPx(), cap = StrokeCap.Round),
+                topLeft = Offset(center.x - radius * .97f, center.y - radius * .97f),
+                size = Size(radius * 1.94f, radius * 1.94f),
+                style = Stroke(2.dp.toPx(), cap = StrokeCap.Round),
             )
         }
-        Box(
-            Modifier.fillMaxSize(.73f).align(Alignment.Center)
-                .graphicsLayer { rotationZ = angle }
-                .clip(CircleShape),
-        ) { CoverBitmap(cover, Modifier.fillMaxSize(), 0.dp) }
-    }
-}
-
-@Composable
-private fun LockDiscLabels(
-    artist: String,
-    album: String,
-    palette: LockscreenPalette,
-    modifier: Modifier = Modifier,
-) {
-    Column(modifier, verticalArrangement = Arrangement.SpaceBetween) {
-        Text(
-            artist.uppercase(), fontSize = 11.sp, letterSpacing = 2.sp,
-            fontWeight = FontWeight.SemiBold, color = palette.text.copy(alpha = .92f),
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            album.uppercase(), fontSize = 11.sp, letterSpacing = 2.sp,
-            fontWeight = FontWeight.SemiBold, color = palette.text.copy(alpha = .92f),
-            maxLines = 2, overflow = TextOverflow.Ellipsis,
-        )
+        // Artwork well, shaded top and bottom so the labels stay legible.
+        Box(Modifier.fillMaxSize(.54f).align(Alignment.Center).clip(CircleShape)) {
+            CoverBitmap(cover, Modifier.fillMaxSize(), 0.dp)
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        listOf(Color.Black.copy(alpha = .20f), Color.Transparent, Color.Black.copy(alpha = .34f)),
+                    ),
+                ),
+            )
+        }
+        // Track labels over the artwork, like the reference.
+        Box(Modifier.fillMaxSize(.54f).align(Alignment.Center).padding(16.dp)) {
+            Text(
+                artist.uppercase(),
+                Modifier.align(Alignment.TopStart),
+                fontSize = 10.sp, letterSpacing = 1.sp, fontWeight = FontWeight.SemiBold,
+                color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (album.isNotBlank()) Text(
+                album.uppercase(),
+                Modifier.align(Alignment.BottomEnd),
+                fontSize = 10.sp, letterSpacing = 1.sp, fontWeight = FontWeight.SemiBold,
+                color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            )
+        }
     }
 }
 
@@ -235,16 +217,22 @@ private fun ControlRail(
 ) {
     val shape = RoundedCornerShape(30.dp)
     Column(
-        modifier.width(54.dp).clip(shape).background(palette.glass)
-            .border(0.75.dp, palette.border, shape).padding(vertical = 18.dp),
+        modifier.width(54.dp)
+            .shadow(26.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
+            .clip(shape).background(androidx.compose.ui.graphics.lerp(palette.bottom, Color.Black, .30f))
+            .border(0.75.dp, palette.border.copy(alpha = .6f), shape).padding(vertical = 26.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(30.dp),
     ) {
-        RailButton(Symbol.Repeat, if (repeatMode != 0) "Repeat off" else "Repeat", if (repeatMode != 0) palette.accent else palette.secondary, onRepeat)
+        RailButton(Symbol.Repeat, when (repeatMode) {
+            1 -> "Repeat queue on"
+            2 -> "Repeat one on"
+            else -> "Repeat off"
+        }, palette.accent, onRepeat)
         RailButton(Symbol.Previous, "Previous track", palette.accent, onPrevious)
         RailButton(if (playing) Symbol.Pause else Symbol.Play, if (playing) "Pause" else "Play", palette.accent, onToggle)
         RailButton(Symbol.Next, "Next track", palette.accent, onNext)
-        RailButton(Symbol.Heart, if (liked) "Remove favorite" else "Favorite", if (liked) Color(0xFFE6455A) else palette.secondary, onFavorite)
+        RailButton(Symbol.Heart, if (liked) "Remove favorite" else "Favorite", if (liked) Color(0xFFE6455A) else palette.accent, onFavorite)
     }
 }
 
@@ -276,7 +264,7 @@ private fun LockBottomBar(
                 Symbol.Chevron,
                 Modifier.size(18.dp).graphicsLayer { rotationZ = -90f },
             )
-            Text("See all lyrics", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = palette.accent)
+            Text("See all lyrics", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = palette.text)
         }
         Spacer(Modifier.height(12.dp))
         Box(
@@ -284,7 +272,13 @@ private fun LockBottomBar(
                 .border(0.75.dp, palette.border, CircleShape)
                 .padding(horizontal = 22.dp, vertical = 8.dp),
         ) {
-            Text("Archive by $archiveName", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.secondary)
+            Text(
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = palette.text.copy(alpha = .85f))) { append("Archive by ") }
+                    withStyle(SpanStyle(color = palette.accent, fontWeight = FontWeight.Bold)) { append(archiveName) }
+                },
+                fontSize = 12.sp, fontWeight = FontWeight.Medium,
+            )
         }
         Spacer(Modifier.height(8.dp))
     }

@@ -123,6 +123,21 @@ class PlaybackService: MediaSessionService() {
  private val noisy=object: BroadcastReceiver() {override fun onReceive(context: Context,intent: Intent) {
   if(intent.action==AudioManager.ACTION_AUDIO_BECOMING_NOISY && PlaybackRuntime.pauseOnNoisy.value) session?.player?.pause()
  }}
+ // Optional lockscreen player: show it over the keyguard when the screen
+ // wakes while the device is locked. Needs the "display over other apps"
+ // permission, otherwise Android blocks the background activity start.
+ private val screenOn=object: BroadcastReceiver() {override fun onReceive(context: Context,intent: Intent) {
+  if(intent.action!=Intent.ACTION_SCREEN_ON) return
+  if(!com.sonora.ui.lockscreen.LockscreenSettings.wakeEnabled(this@PlaybackService)) return
+  if(getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked!=true) return
+  if(session?.player?.currentMediaItem==null) return
+  try {
+   startActivity(Intent(this@PlaybackService,com.sonora.ui.lockscreen.LockscreenActivity::class.java)
+    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+  } catch(e: Exception) {
+   android.util.Log.w("SonoraService","Lockscreen launch blocked",e)
+  }
+ }}
  private val routes=object: AudioDeviceCallback() {
   override fun onAudioDevicesAdded(devices: Array<out AudioDeviceInfo>) = update(devices)
   override fun onAudioDevicesRemoved(devices: Array<out AudioDeviceInfo>) = update(devices)
@@ -192,23 +207,27 @@ class PlaybackService: MediaSessionService() {
        com.sonora.data.Track(id, cfg.uri.toString(), meta.title?.toString().orEmpty(), meta.artist?.toString().orEmpty(),
          meta.albumTitle?.toString().orEmpty(), 0, cfg.mimeType, meta.artworkUri?.toString())
       } ?: return@withContext null
-      // Drive links carry no metadata in the queue entry: read title/artist/
-      // album/duration/cover from the stream once, persist it, and let the
-      // library flow update the player and Albums/Artists.
-      val enriched = if (t.uri.startsWith("drive://") && t.artworkUri == null) {
+      // Drive links carry no metadata in the queue entry: register them in the
+      // library as soon as they play (so Albums/Library show them) and enrich
+      // title/artist/album/duration/cover from the stream when it has any.
+      val enriched = if (t.uri.startsWith("drive://")) {
        val driveId = t.uri.removePrefix("drive://")
        val seen = getSharedPreferences("drive_metadata", MODE_PRIVATE)
-       if (driveId.isBlank() || seen.getBoolean(driveId, false)) t
-       else runCatching { com.sonora.playback.DriveStream.metadata(applicationContext, driveId) }.getOrNull()?.let { meta ->
-        seen.edit().putBoolean(driveId, true).apply()
-        t.copy(
-         title = meta.title?.takeIf { it.isNotBlank() } ?: t.title,
-         artist = meta.artist?.takeIf { it.isNotBlank() } ?: t.artist,
-         album = meta.album?.takeIf { it.isNotBlank() } ?: t.album,
-         durationMs = meta.durationMs.takeIf { it > 0 } ?: t.durationMs,
-         artworkUri = meta.artwork?.toString(),
-        ).also { runCatching { dao.put(listOf(com.sonora.data.TrackEntity.from(it))) } }
-       } ?: t
+       val base = if (t.folder.isBlank()) t.copy(folder = "Google Drive") else t
+       if (driveId.isBlank() || seen.getBoolean(driveId, false)) base
+       else {
+        val meta = runCatching { com.sonora.playback.DriveStream.metadata(applicationContext, driveId) }.getOrNull()
+        val row = base.copy(
+         title = meta?.title?.takeIf { it.isNotBlank() } ?: base.title,
+         artist = meta?.artist?.takeIf { it.isNotBlank() } ?: base.artist,
+         album = meta?.album?.takeIf { it.isNotBlank() } ?: base.album,
+         durationMs = meta?.durationMs?.takeIf { it > 0 } ?: base.durationMs,
+         artworkUri = meta?.artwork?.toString() ?: base.artworkUri,
+        )
+        runCatching { dao.put(listOf(com.sonora.data.TrackEntity.from(row))) }
+        if (meta != null) seen.edit().putBoolean(driveId, true).apply()
+        row
+       }
       } else t
       val key="${enriched.uri}:${enriched.modified}:${enriched.pictureOffset}:${enriched.pictureLength}:${enriched.artworkUri}"
       notificationArt.get(key)?.let { return@withContext it }
@@ -228,6 +247,7 @@ class PlaybackService: MediaSessionService() {
    }
   })
   ContextCompat.registerReceiver(this,noisy,IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),ContextCompat.RECEIVER_NOT_EXPORTED)
+  ContextCompat.registerReceiver(this,screenOn,IntentFilter(Intent.ACTION_SCREEN_ON),ContextCompat.RECEIVER_NOT_EXPORTED)
   updateOutputs()
   audio.registerAudioDeviceCallback(routes,Handler(Looper.getMainLooper()))
  }
@@ -282,7 +302,7 @@ class PlaybackService: MediaSessionService() {
  }
  override fun onGetSession(controllerInfo: MediaSession.ControllerInfo)=session
  override fun onDestroy() {
-  unregisterReceiver(noisy);audio.unregisterAudioDeviceCallback(routes)
+  unregisterReceiver(noisy);unregisterReceiver(screenOn);audio.unregisterAudioDeviceCallback(routes)
   abandonFocus()
   coordinator.pause()
   session?.release();session=null

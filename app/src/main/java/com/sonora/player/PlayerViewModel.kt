@@ -102,6 +102,16 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
    emit(DriveSearchUiState(folderId=folder,folderLoading=true))
    try {
     val files=com.sonora.playback.DriveFolder.list(folder)
+    // Files listed from a Drive folder join the library immediately, so they
+    // show up in Library/Albums right after the import; playback later
+    // enriches them with their own metadata.
+    val rows=files.mapNotNull { file ->
+     val id="drive://${file.id}"
+     if(dao.trackById(id)!=null) null
+     else TrackEntity.from(Track(id,id,file.name.substringBeforeLast('.'),"Google Drive","Google Drive",
+      0,null,null,folder="Google Drive"))
+    }
+    if(rows.isNotEmpty()) dao.put(rows)
     emit(DriveSearchUiState(folderId=folder,folderFiles=files))
    } catch(e: CancellationException) {throw e}
    catch(_: Exception) {emit(DriveSearchUiState(folderId=folder,folderError="Couldn't list this folder. Check the link sharing."))}

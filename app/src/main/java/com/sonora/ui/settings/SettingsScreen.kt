@@ -189,6 +189,39 @@ fun SettingsScreen(
                         )
                     }, Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) { Text("Open lockscreen") }
                     Text("A full-screen player over the system lockscreen, tinted by the playing artwork. Add the SONORA Lockscreen tile to Quick Settings to open it while the phone is locked.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    var wake by remember { mutableStateOf(com.sonora.ui.lockscreen.LockscreenSettings.wakeEnabled(context)) }
+                    var overlays by remember { mutableStateOf(android.provider.Settings.canDrawOverlays(context)) }
+                    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+                    DisposableEffect(lifecycle) {
+                        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                                overlays = android.provider.Settings.canDrawOverlays(context)
+                            }
+                        }
+                        lifecycle.addObserver(observer)
+                        onDispose { lifecycle.removeObserver(observer) }
+                    }
+                    SettingToggle(
+                        "Show when the screen wakes",
+                        "Open this player after the phone screen turns on while it is locked",
+                        wake,
+                    ) { checked ->
+                        wake = checked
+                        com.sonora.ui.lockscreen.LockscreenSettings.setWakeEnabled(context, checked)
+                        if (checked && !android.provider.Settings.canDrawOverlays(context)) {
+                            context.startActivity(
+                                android.content.Intent(
+                                    android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    android.net.Uri.parse("package:${context.packageName}"),
+                                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    }
+                    if (wake && !overlays) Text(
+                        "Allow \"display over other apps\" (and on MIUI also \"display pop-up windows while running in the background\") so the lockscreen can open while the phone is locked.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 }
             }
             item {

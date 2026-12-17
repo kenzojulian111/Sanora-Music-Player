@@ -30,3 +30,17 @@ internal object LockscreenThemeStore {
             .edit().putString(KEY, theme.name).apply()
     }
 }
+
+/** Behaviour switches for the lockscreen overlay, beside the theme choice. */
+internal object LockscreenSettings {
+    private const val PREFS = "sonora_playback_settings"
+    private const val KEY_WAKE = "lockscreenOnWake"
+
+    /** Whether the lockscreen player opens when the screen turns on while locked. */
+    fun wakeEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_WAKE, false)
+
+    fun setWakeEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_WAKE, enabled).apply()
+    }
+}

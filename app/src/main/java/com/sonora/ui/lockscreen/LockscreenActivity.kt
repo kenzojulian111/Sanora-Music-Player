@@ -31,6 +31,13 @@ import kotlinx.coroutines.withContext
 class LockscreenActivity : ComponentActivity() {
     private lateinit var connection: PlaybackConnection
     private lateinit var keyguard: KeyguardManager
+    // The user may unlock with fingerprint/pattern instead of our gesture:
+    // the overlay must not stay on top of an unlocked device.
+    private val userPresent = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+            if (intent?.action == android.content.Intent.ACTION_USER_PRESENT) finish()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,6 +54,9 @@ class LockscreenActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         volumeControlStream = AudioManager.STREAM_MUSIC
+        androidx.core.content.ContextCompat.registerReceiver(this, userPresent,
+            android.content.IntentFilter(android.content.Intent.ACTION_USER_PRESENT),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         val preferences = getSharedPreferences("sonora_playback_settings", MODE_PRIVATE)
         SonoraAppMotion.speed = preferences.getFloat("animationSpeed", 1f)
         connection = PlaybackConnection(this)
@@ -127,8 +137,15 @@ class LockscreenActivity : ComponentActivity() {
                     lyrics = track?.lyrics,
                     archiveName = archiveName,
                     onUnlock = {
-                        keyguard.requestDismissKeyguard(this@LockscreenActivity, null)
-                        finish()
+                        // Let the system bouncer decide, and finish only once the
+                        // keyguard is really gone (USER_PRESENT covers unlocks
+                        // started outside the app, e.g. fingerprint).
+                        keyguard.requestDismissKeyguard(
+                            this@LockscreenActivity,
+                            object : KeyguardManager.KeyguardDismissCallback() {
+                                override fun onDismissSucceeded() { finish() }
+                            },
+                        )
                     },
                 )
             }
@@ -136,6 +153,7 @@ class LockscreenActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(userPresent) }
         if (::connection.isInitialized) connection.close()
         super.onDestroy()
     }

@@ -353,6 +353,26 @@ Diperbarui 17 Desember 2026.
   sebagai error.
 - **M3 (UI)** - `SearchField` diberi label aksesibilitas (field, tombol submit, tombol clear).
 
+### Lockscreen (17 Des 2026)
+
+- Toggle "Show when the screen wakes" di Settings -> APPEARANCE (plus tile
+  Quick Settings "SONORA Lockscreen"): membuka player lockscreen saat layar
+  menyala dalam kondisi terkunci, dengan prompt izin "display over other apps".
+- Overlay menutup dirinya setelah unlock asli (fingerprint/pattern).
+- Layout DISC disamakan dengan referensi (`docs/reference`): piringan polos
+  berwarna artwork gelap (bukan vinyl hitam), arc progress tipis, artwork
+  bulat dengan label artist/album menimpa, heading inline aksen, rail tinggi
+  dengan ikon aksen.
+- COVER: jam dibuat ringkas supaya cover mendapat ruang lebih besar.
+
+### Drive di Library/Albums (17 Des 2026)
+
+- File yang di-list dari folder Drive langsung di-index ke tabel tracks,
+  jadi muncul di Library/Albums/Artists segera setelah import (judul =
+  nama file, artist/album = "Google Drive").
+- Track Drive yang diputar langsung didaftarkan (tanpa menunggu ambang
+  15 detik history) dan diperkaya metadata/cover-nya bila stream punya.
+
 ### Google Drive streaming (17 Des 2026)
 
 - `DriveFolder` sekarang mem-parse tiga bentuk halaman: embedded list view, blob
