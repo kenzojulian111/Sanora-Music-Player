@@ -127,6 +127,7 @@ internal fun LockscreenScreen(
                 onPrevious = onPrevious,
                 onRepeat = onRepeat,
                 onFavorite = onFavorite,
+                onSeek = onSeek,
             )
         } else {
         val landscape = maxWidth > maxHeight

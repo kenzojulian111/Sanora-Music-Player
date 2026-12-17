@@ -102,21 +102,23 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
    emit(DriveSearchUiState(folderId=folder,folderLoading=true))
    try {
     val files=com.sonora.playback.DriveFolder.list(folder)
-    // Files listed from a Drive folder join the library immediately, so they
-    // show up in Library/Albums right after the import; playback later
-    // enriches them with their own metadata.
-    val rows=files.mapNotNull { file ->
-     val id="drive://${file.id}"
-     if(dao.trackById(id)!=null) null
-     else TrackEntity.from(Track(id,id,file.name.substringBeforeLast('.'),"Google Drive","Google Drive",
-      0,null,null,folder="Google Drive"))
-    }
-    if(rows.isNotEmpty()) dao.put(rows)
+    indexDriveFiles(files)
     emit(DriveSearchUiState(folderId=folder,folderFiles=files))
    } catch(e: CancellationException) {throw e}
    catch(_: Exception) {emit(DriveSearchUiState(folderId=folder,folderError="Couldn't list this folder. Check the link sharing."))}
   } else flowOf(DriveSearchUiState(driveId=com.sonora.playback.DriveLink.parseId(text)))
  }.flowOn(Dispatchers.IO).stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),DriveSearchUiState())
+ /** Adds Drive files to the library so Albums/Artists/Library show them. */
+ private suspend fun indexDriveFiles(files: List<com.sonora.playback.DriveFile>) {
+  val rows=files.mapNotNull { file ->
+   val id="drive://${file.id}"
+   if(dao.trackById(id)!=null) null
+   else TrackEntity.from(Track(id,id,file.name.substringBeforeLast('.'),"Google Drive","Google Drive",
+    0,null,null,folder="Google Drive"))
+  }
+  if(rows.isNotEmpty()) dao.put(rows)
+  android.util.Log.i("SonoraDrive","drive index files=${files.size} added=${rows.size}")
+ }
  // In-app update notice: checked at most daily against the public GitHub
  // latest release. Updating in place keeps data and sign-ins untouched.
  val updateAvailable=MutableStateFlow<UpdateInfo?>(null)
@@ -316,6 +318,15 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
   PlaybackRuntime.backend.value=runCatching {OutputBackend.valueOf(preferenceStore.getString("preferredBackend",OutputBackend.Auto.name)!!)}.getOrDefault(OutputBackend.Auto)
   PlaybackRuntime.fallback.value=restored.forceMedia3Fallback
   viewModelScope.launch {dao.observeTracks().collect {rows -> mutableLibrary.value=mutableLibrary.value.copy(tracks=rows.map {it.track()})}}
+  // Saved Drive folders re-join the library after a restart, so imported files
+  // stay in Albums/Artists without reopening the link (best effort, bounded).
+  viewModelScope.launch(Dispatchers.IO) {
+   runCatching {com.sonora.playback.DriveSources.all(getApplication())}.getOrDefault(emptyList())
+    .take(3).forEach { folder ->
+     runCatching {indexDriveFiles(com.sonora.playback.DriveFolder.list(folder))}
+      .onFailure {android.util.Log.w("SonoraDrive","drive re-index failed for $folder",it)}
+    }
+  }
   viewModelScope.launch {dao.observeFolders().collect {rows -> mutableLibrary.value=mutableLibrary.value.copy(folders=rows)}}
   viewModelScope.launch {dao.observeHistory().collect {rows -> mutableLibrary.update {it.copy(history=rows)}}}
   viewModelScope.launch {dao.observeFavorites().collect {rows -> mutableLibrary.update {it.copy(favorites=rows.toSet())}}}

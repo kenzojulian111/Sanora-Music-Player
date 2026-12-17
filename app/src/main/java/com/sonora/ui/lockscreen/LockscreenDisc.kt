@@ -6,10 +6,19 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.tween
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -23,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -39,6 +49,8 @@ import com.sonora.playback.PlaybackState
 import com.sonora.ui.CoverBitmap
 import com.sonora.ui.Glyph
 import com.sonora.ui.Symbol
+import com.sonora.ui.components.liquidGlass
+import com.sonora.ui.panelEasing
 import com.sonora.ui.theme.LocalReducedEffects
 
 /**
@@ -59,20 +71,27 @@ internal fun DiscLockscreen(
     onPrevious: () -> Unit,
     onRepeat: () -> Unit,
     onFavorite: () -> Unit,
+    onSeek: (Long) -> Unit,
 ) {
     var liked by remember { mutableStateOf(false) }
     var lyricsOpen by remember { mutableStateOf(false) }
+    val reduced = LocalReducedEffects.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val disc = maxWidth * .82f
+        // Leave room below the record for the lyric block and the controls on
+        // short screens; on tall phones this is still maxWidth-driven.
+        val disc = minOf(maxWidth * .98f, maxHeight * .56f)
         LockDisc(
             cover = cover,
+            playing = playback.playing,
             progress = progress,
             palette = palette,
             artist = playback.artist,
             album = playback.album,
             modifier = Modifier.size(disc)
                 .align(Alignment.CenterEnd)
-                .offset(x = disc * .35f, y = -maxHeight * .09f),
+                // Reference: the record bleeds off the right edge, only its
+                // left half visible.
+                .offset(x = disc * .5f, y = 0.dp),
         )
         Column(
             Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars)
@@ -87,6 +106,12 @@ internal fun DiscLockscreen(
                 archiveName = archiveName,
             )
         }
+        // Lyrics sit 20 dp below the record's lower edge.
+        DiscLyrics(
+            lyrics, palette, progress, playback.durationMs,
+            modifier = Modifier.align(Alignment.TopCenter)
+                .offset(y = maxHeight * .5f + disc / 2 + 20.dp),
+        )
         ControlRail(
             palette = palette,
             playing = playback.playing,
@@ -99,7 +124,22 @@ internal fun DiscLockscreen(
             onFavorite = { liked = !liked; onFavorite() },
             modifier = Modifier.align(Alignment.CenterStart).padding(start = 30.dp),
         )
-        if (lyricsOpen && !lyrics.isNullOrBlank()) LockLyricsSheet(lyrics, palette) { lyricsOpen = false }
+        AnimatedVisibility(
+            visible = lyricsOpen && !lyrics.isNullOrBlank(),
+            // Same motion as the player's lyric page transition.
+            enter = if (reduced) fadeIn(tween(100))
+                else fadeIn(tween(180, 40)) + slideInVertically(tween(280, easing = panelEasing)) { it / 3 },
+            exit = if (reduced) fadeOut(tween(80))
+                else fadeOut(tween(140)) + slideOutVertically(tween(180, easing = panelEasing)) { -it / 3 },
+        ) {
+            LockLyricsSheet(
+                lyrics = lyrics.orEmpty(),
+                palette = palette,
+                position = { (progress() * playback.durationMs).toLong() },
+                durationMs = playback.durationMs,
+                onSeek = onSeek,
+            ) { lyricsOpen = false }
+        }
     }
 }
 
@@ -138,28 +178,69 @@ private fun LockHeading(playback: PlaybackState, palette: LockscreenPalette, lyr
     }
 }
 
+/** Up to three synced lyric lines under the record, the active one lit. */
+@Composable
+private fun DiscLyrics(lyrics: String?, palette: LockscreenPalette, fraction: () -> Float, durationMs: Long, modifier: Modifier = Modifier) {
+    if (lyrics.isNullOrBlank()) return
+    val lines = remember(lyrics) { com.sonora.data.LrcParser.parse(lyrics).filter { it.text.isNotBlank() } }
+    if (lines.isEmpty()) return
+    val active by remember(lines, durationMs) {
+        derivedStateOf {
+            val position = (fraction() * durationMs).toLong()
+            lines.indexOfLast { it.timeMs <= position }.coerceAtLeast(0)
+        }
+    }
+    Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        lines.getOrNull(active - 1)?.let {
+            Text(it.text, color = palette.secondary.copy(alpha = .55f), fontSize = 13.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        }
+        Text(lines[active].text, color = palette.text, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+            maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.padding(vertical = 4.dp))
+        lines.getOrNull(active + 1)?.let {
+            Text(it.text, color = palette.secondary.copy(alpha = .55f), fontSize = 13.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        }
+    }
+}
+
 @Composable
 private fun LockDisc(
     cover: Bitmap?,
+    playing: Boolean,
     progress: () -> Float,
     palette: LockscreenPalette,
     artist: String,
     album: String,
     modifier: Modifier = Modifier,
 ) {
-    val face = palette.bottom
-    val rim = androidx.compose.ui.graphics.lerp(face, Color.Black, .22f)
-    val well = androidx.compose.ui.graphics.lerp(face, Color.Black, .40f)
+    // The record turns while playing; everything with text stays upright.
+    var angle by remember { mutableFloatStateOf(0f) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val reduced = LocalReducedEffects.current
+    LaunchedEffect(playing, lifecycle, reduced) {
+        if (!playing || reduced) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var previous = withFrameNanos { it }
+            while (true) withFrameNanos { now ->
+                angle = (angle + (now - previous) / 1_000_000_000f * 6f) % 360f
+                previous = now
+            }
+        }
+    }
     Box(modifier) {
         Canvas(Modifier.fillMaxSize()) {
             val radius = size.minDimension / 2
             val center = Offset(size.width / 2, size.height / 2)
-            // Flat record in a deeper shade of the artwork (reference style):
-            // no grooves, just a rim and the recessed artwork well.
+            // Black vinyl, faintly tinted by the artwork, with a glassy rim.
+            val face = androidx.compose.ui.graphics.lerp(palette.bottom, Color.Black, .82f)
             drawCircle(face, radius = radius, center = center)
-            drawCircle(rim, radius = radius * .94f, center = center)
+            drawCircle(androidx.compose.ui.graphics.lerp(face, Color.White, .06f), radius = radius * .94f, center = center)
             drawCircle(face, radius = radius * .90f, center = center)
-            drawCircle(well, radius = radius * .27f, center = center)
+            drawCircle(androidx.compose.ui.graphics.lerp(face, Color.Black, .45f), radius = radius * .27f, center = center)
+            drawCircle(palette.border, radius = radius, center = center, style = Stroke(1.5.dp.toPx()))
+            drawCircle(Color.White.copy(alpha = .14f), radius = radius * .93f, center = center, style = Stroke(1.5f))
             // Thin progress arc hugging the outer edge.
             val fraction = progress().coerceIn(0f, 1f)
             if (fraction > 0f) drawArc(
@@ -172,9 +253,14 @@ private fun LockDisc(
                 style = Stroke(2.dp.toPx(), cap = StrokeCap.Round),
             )
         }
-        // Artwork well, shaded top and bottom so the labels stay legible.
+        // Spinning artwork label.
+        Box(
+            Modifier.fillMaxSize(.54f).align(Alignment.Center)
+                .graphicsLayer { rotationZ = angle }
+                .clip(CircleShape),
+        ) { CoverBitmap(cover, Modifier.fillMaxSize(), 0.dp) }
+        // Fixed legibility shade so the labels keep their contrast.
         Box(Modifier.fillMaxSize(.54f).align(Alignment.Center).clip(CircleShape)) {
-            CoverBitmap(cover, Modifier.fillMaxSize(), 0.dp)
             Box(
                 Modifier.fillMaxSize().background(
                     Brush.verticalGradient(
@@ -218,9 +304,9 @@ private fun ControlRail(
     val shape = RoundedCornerShape(30.dp)
     Column(
         modifier.width(54.dp)
-            .shadow(26.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
-            .clip(shape).background(androidx.compose.ui.graphics.lerp(palette.bottom, Color.Black, .30f))
-            .border(0.75.dp, palette.border.copy(alpha = .6f), shape).padding(vertical = 26.dp),
+            .liquidGlass(shape, palette.bottom.copy(alpha = .55f))
+            .border(1.dp, palette.border.copy(alpha = .75f), shape)
+            .padding(vertical = 26.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(30.dp),
     ) {
@@ -266,38 +352,94 @@ private fun LockBottomBar(
             )
             Text("See all lyrics", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = palette.text)
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
         Box(
             Modifier.clip(CircleShape).background(palette.glass)
                 .border(0.75.dp, palette.border, CircleShape)
-                .padding(horizontal = 22.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 5.dp),
         ) {
             Text(
                 buildAnnotatedString {
                     withStyle(SpanStyle(color = palette.text.copy(alpha = .85f))) { append("Archive by ") }
                     withStyle(SpanStyle(color = palette.accent, fontWeight = FontWeight.Bold)) { append(archiveName) }
                 },
-                fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                fontSize = 10.sp, fontWeight = FontWeight.Medium,
             )
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
     }
 }
 
 @Composable
-private fun LockLyricsSheet(lyrics: String, palette: LockscreenPalette, dismiss: () -> Unit) {
+private fun LockLyricsSheet(
+    lyrics: String,
+    palette: LockscreenPalette,
+    position: () -> Long,
+    durationMs: Long,
+    onSeek: (Long) -> Unit,
+    dismiss: () -> Unit,
+) {
+    val lines = remember(lyrics) { com.sonora.data.LrcParser.parse(lyrics).filter { it.text.isNotBlank() } }
+    val synced = lines.firstOrNull()?.timeMs?.let { it >= 0 } == true
+    val active by remember(lines) {
+        derivedStateOf { if (synced) com.sonora.data.LrcParser.activeIndex(lines, position()) else -1 }
+    }
+    val listState = rememberLazyListState()
+    // Same staggered follow animation as the player's lyrics page.
+    val stagger = remember { com.sonora.ui.nowplaying.LyricsStagger() }
+    val reduced = LocalReducedEffects.current
+    val density = LocalDensity.current
+    val blur = remember(density, reduced) {
+        val radius = with(density) { 2.4.dp.toPx() }
+        if (reduced || android.os.Build.VERSION.SDK_INT < 31) null
+        else androidx.compose.ui.graphics.BlurEffect(radius, radius, androidx.compose.ui.graphics.TileMode.Decal)
+    }
+    var following by remember { mutableStateOf(true) }
+    // Grabbing the list takes it out of follow mode; the header offers a way back.
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling -> if (scrolling) following = false }
+    }
     Column(
         Modifier.fillMaxSize().background(palette.bottom.copy(alpha = .98f))
-            .windowInsetsPadding(WindowInsets.systemBars).padding(24.dp),
+            .windowInsetsPadding(WindowInsets.systemBars).padding(horizontal = 24.dp, vertical = 16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Lyrics", Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = palette.text)
+            if (!following && synced) TextButton({ following = true }) { Text("Follow", color = palette.accent) }
             TextButton({ dismiss() }) { Text("Close", color = palette.accent) }
         }
-        Text(
-            lyrics.replace(Regex("""\[[^\]]+\]"""), "").trim(),
-            Modifier.weight(1f).verticalScroll(rememberScrollState()),
-            fontSize = 15.sp, lineHeight = 24.sp, color = palette.text.copy(alpha = .9f),
-        )
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            // Same reading anchor as the player's lyrics page: the active line
+            // sits about a third from the top, previous lines stay readable above.
+            val anchor = maxHeight * .32f
+            LaunchedEffect(active, following, lines, listState, reduced) {
+                if (lines.isEmpty() || !following || active !in lines.indices) return@LaunchedEffect
+                val gap = lines.getOrNull(active + 1)?.let { it.timeMs - lines[active].timeMs } ?: 1000L
+                if (reduced) listState.scrollToItem(active)
+                else stagger.follow(listState, active, (gap * .75).toInt().coerceIn(150, 580))
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = anchor, bottom = maxHeight * .55f),
+            ) {
+                itemsIndexed(lines) { index, line ->
+                    com.sonora.ui.nowplaying.SyncedLine(
+                        line = line,
+                        next = lines.getOrNull(index + 1)?.timeMs,
+                        reading = null,
+                        synced = synced,
+                        active = index == active,
+                        highlighted = index == active,
+                        blur = blur,
+                        position = position,
+                        lag = { stagger.lagOf(index) },
+                    ) {
+                        onSeek(line.timeMs.coerceIn(0, durationMs.coerceAtLeast(0)))
+                        following = true
+                    }
+                }
+            }
+        }
     }
 }

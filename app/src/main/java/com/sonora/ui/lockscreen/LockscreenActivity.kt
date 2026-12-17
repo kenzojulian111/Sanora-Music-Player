@@ -14,6 +14,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sonora.data.LibraryDatabase
 import com.sonora.data.Track
+import com.sonora.data.loadLyricsAuto
 import com.sonora.playback.PlaybackConnection
 import com.sonora.ui.rememberCoverBitmap
 import com.sonora.ui.theme.SonoraAppMotion
@@ -95,6 +96,19 @@ class LockscreenActivity : ComponentActivity() {
                 }
             }
             val embedded = rememberCoverBitmap(track, 720)
+            // track.lyrics is only filled for library rows. Streamed tracks
+            // (YouTube Music, addons, Drive) have none, so the lockscreen asks
+            // the same auto loader Now Playing uses: embedded first, then the
+            // provider order. Results are cached in the lyrics table.
+            val lyrics by produceState<String?>(initialValue = track?.lyrics, track?.id) {
+                val current = track ?: return@produceState
+                value = current.lyrics
+                val dao = LibraryDatabase.get(applicationContext).library()
+                val loaded = withContext(Dispatchers.IO) {
+                    runCatching { dao.loadLyricsAuto(current) }.getOrNull()
+                } ?: return@produceState
+                if (loaded.lines.any { it.text.isNotBlank() }) value = loaded.toLrc()
+            }
             val cover by produceState<android.graphics.Bitmap?>(embedded, playback.currentId) {
                 value = embedded
                 if (embedded != null || playback.currentId == null) return@produceState
@@ -134,7 +148,7 @@ class LockscreenActivity : ComponentActivity() {
                     onRepeat = connection::repeat,
                     onShuffle = connection::shuffle,
                     onFavorite = connection::favorite,
-                    lyrics = track?.lyrics,
+                    lyrics = lyrics,
                     archiveName = archiveName,
                     onUnlock = {
                         // Let the system bouncer decide, and finish only once the
@@ -156,5 +170,15 @@ class LockscreenActivity : ComponentActivity() {
         runCatching { unregisterReceiver(userPresent) }
         if (::connection.isInitialized) connection.close()
         super.onDestroy()
+    }
+}
+
+/** The loaded lines back as LRC, the format the lockscreen lyric views parse. */
+private fun com.sonora.data.OfflineLyrics.toLrc(): String = lines.joinToString("\n") { line ->
+    if (line.timeMs < 0) line.text else {
+        val minutes = line.timeMs / 60_000
+        val seconds = (line.timeMs % 60_000) / 1000
+        val hundredths = (line.timeMs % 1000) / 10
+        "[%02d:%02d.%02d]%s".format(minutes, seconds, hundredths, line.text)
     }
 }
