@@ -9,6 +9,9 @@ import java.net.URL
 
 private const val TAG = "RangeHttpDataSource"
 
+/** Window read ahead per connection: enough to cover container indexes and cue tables. */
+private const val CACHE_BYTES = 256 * 1024
+
 /**
  * MediaExtractor feeder with ExoPlayer-style ranged HTTP reads.
  *
@@ -36,6 +39,14 @@ class RangeHttpMediaDataSource(
     @Volatile private var liveInput: InputStream? = null
     @Volatile private var liveConnection: HttpURLConnection? = null
 
+    // Read-ahead cache: MediaExtractor issues many small reads (WebM header,
+    // SeekHead/Cues jumps) and every position change would otherwise cost a
+    // new HTTP connection. One connection fills a window that subsequent
+    // reads are served from. Accessed only under [lock] (or before close).
+    private val cache = ByteArray(CACHE_BYTES)
+    private var cacheStart = -1L
+    private var cacheLength = 0
+
     override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
         require(position >= 0 && offset >= 0 && size >= 0 && offset + size <= buffer.size) {
             "Invalid readAt($position, offset=$offset, size=$size)"
@@ -44,19 +55,29 @@ class RangeHttpMediaDataSource(
         // MediaExtractor may call readAt from multiple threads; the whole
         // read sequence must be atomic or chunks land in the wrong buffer.
         return synchronized(lock) {
+            if (cacheStart >= 0 && position >= cacheStart && position < cacheStart + cacheLength) {
+                val skip = (position - cacheStart).toInt()
+                val count = minOf(size, cacheLength - skip)
+                System.arraycopy(cache, skip, buffer, offset, count)
+                return@synchronized count
+            }
             var attempts = 0
             while (true) {
                 val stream = ensureStreamAtLocked(position) ?: return@synchronized -1
                 val read = try {
-                    stream.read(buffer, offset, size)
+                    stream.read(cache, 0, cache.size)
                 } catch (e: IOException) {
                     if (input === stream) resetLocked()
                     if (closed) return@synchronized -1
                     throw e
                 }
-                if (read >= 0) {
+                if (read > 0) {
                     if (input === stream) nextPosition = position + read
-                    return@synchronized read
+                    cacheStart = position
+                    cacheLength = read
+                    val count = minOf(size, read)
+                    System.arraycopy(cache, 0, buffer, offset, count)
+                    return@synchronized count
                 }
                 // This connection hit its (possibly bounded) range end. If
                 // the resource continues past it, reopen at the same
@@ -205,6 +226,8 @@ class RangeHttpMediaDataSource(
     }
 
     private fun resetLocked() {
+        cacheStart = -1L
+        cacheLength = 0
         val stream = input
         val conn = connection
         input = null

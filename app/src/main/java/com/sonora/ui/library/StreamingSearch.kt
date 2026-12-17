@@ -11,12 +11,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import com.sonora.addon.AddonSong
 import com.sonora.player.AddonSearchUiState
 import com.sonora.ui.GlassSurface
+import com.sonora.ui.Glyph
+import com.sonora.ui.Symbol
 import com.sonora.playback.DriveLink
+import com.sonora.playback.DriveSources
 import com.sonora.player.YtmSearchUiState
 import com.sonora.ui.time
 import com.sonora.ytm.YtmSong
@@ -216,6 +221,8 @@ internal fun LazyListScope.streamingSearchItems(
 @androidx.compose.runtime.Composable
 internal fun DriveImportSection(onPlayDrive: (String, String?) -> Unit, onOpenFolder: (String) -> Unit = {}) {
     var open by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current.applicationContext
+    var saved by remember(context) { mutableStateOf(DriveSources.all(context)) }
     GlassSurface(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Google Drive", style = MaterialTheme.typography.titleMedium)
@@ -225,9 +232,35 @@ internal fun DriveImportSection(onPlayDrive: (String, String?) -> Unit, onOpenFo
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             OutlinedButton({ open = true }, Modifier.fillMaxWidth()) { Text("Import Drive link") }
+            if (saved.isNotEmpty()) {
+                Text("Saved folders", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                saved.forEach { folderId ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onOpenFolder(folderId) },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Glyph(Symbol.Folder, Modifier.size(18.dp))
+                        Text(
+                            folderId.take(22) + if (folderId.length > 22) "…" else "",
+                            Modifier.weight(1f).padding(horizontal = 8.dp),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        TextButton({
+                            DriveSources.remove(context, folderId)
+                            saved = DriveSources.all(context)
+                        }) { Text("Remove") }
+                    }
+                }
+            }
         }
     }
-    if (open) DriveImportDialog({ open = false }, onPlayDrive, onOpenFolder)
+    if (open) DriveImportDialog({ open = false }, onPlayDrive) { folderId ->
+        DriveSources.add(context, folderId)
+        saved = DriveSources.all(context)
+        onOpenFolder(folderId)
+    }
 }
 
 /** Paste-a-link import for a shared Google Drive audio file, like Import Spotify. */
