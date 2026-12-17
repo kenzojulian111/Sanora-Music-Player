@@ -192,9 +192,27 @@ class PlaybackService: MediaSessionService() {
        com.sonora.data.Track(id, cfg.uri.toString(), meta.title?.toString().orEmpty(), meta.artist?.toString().orEmpty(),
          meta.albumTitle?.toString().orEmpty(), 0, cfg.mimeType, meta.artworkUri?.toString())
       } ?: return@withContext null
-      val key="${t.uri}:${t.modified}:${t.pictureOffset}:${t.pictureLength}:${t.artworkUri}"
+      // Drive links carry no metadata in the queue entry: read title/artist/
+      // album/duration/cover from the stream once, persist it, and let the
+      // library flow update the player and Albums/Artists.
+      val enriched = if (t.uri.startsWith("drive://") && t.artworkUri == null) {
+       val driveId = t.uri.removePrefix("drive://")
+       val seen = getSharedPreferences("drive_metadata", MODE_PRIVATE)
+       if (driveId.isBlank() || seen.getBoolean(driveId, false)) t
+       else runCatching { com.sonora.playback.DriveStream.metadata(applicationContext, driveId) }.getOrNull()?.let { meta ->
+        seen.edit().putBoolean(driveId, true).apply()
+        t.copy(
+         title = meta.title?.takeIf { it.isNotBlank() } ?: t.title,
+         artist = meta.artist?.takeIf { it.isNotBlank() } ?: t.artist,
+         album = meta.album?.takeIf { it.isNotBlank() } ?: t.album,
+         durationMs = meta.durationMs.takeIf { it > 0 } ?: t.durationMs,
+         artworkUri = meta.artwork?.toString(),
+        ).also { runCatching { dao.put(listOf(com.sonora.data.TrackEntity.from(it))) } }
+       } ?: t
+      } else t
+      val key="${enriched.uri}:${enriched.modified}:${enriched.pictureOffset}:${enriched.pictureLength}:${enriched.artworkUri}"
       notificationArt.get(key)?.let { return@withContext it }
-      val image=ArtworkLoader.load(contentResolver,applicationContext,t,key,512) ?: return@withContext null
+      val image=ArtworkLoader.load(contentResolver,applicationContext,enriched,key,512) ?: return@withContext null
       val out=ByteArrayOutputStream()
       if(image.compress(android.graphics.Bitmap.CompressFormat.JPEG,88,out)) out.toByteArray().takeIf { it.size <= 384*1024 }?.also { notificationArt.put(key,it) } else null
      }

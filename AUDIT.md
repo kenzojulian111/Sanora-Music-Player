@@ -454,6 +454,14 @@ tidak berhasil direproduksi pada pengujian ini.
   sehingga `ring starved` ribuan kali; sekarang `starv=0` sepanjang seek 3,2 menit.
 - **Ring PCM** - kapasitas ~2 detik (dari 0,5 detik) + prefill 700 ms saat open.
 - **Diagnostik** - log `poll ...`, `ring starved`, `xruns`, dan cache `reuse stream`.
+- **Read-ahead cache** - `RangeHttpMediaDataSource` menyimpan jendela 256 KB per koneksi,
+  jadi banyak read kecil MediaExtractor (header WebM, lompatan SeekHead/Cues) tidak
+  membuka koneksi HTTP baru tiap kali. Terukur: `data-source` 6850 ms -> 2611 ms.
+- **Loading diukur di device** - open YTM lewat PCM bridge 13,8 dtk: dispose 0 ms,
+  extract 6,0-7,5 dtk, engine-open 7,0 dtk (data-source 6,85 dtk, codec 67 ms,
+  prefill 87 ms), play 0,2-0,3 dtk. Setelah read-ahead: engine-open 2,8 dtk, total
+  10,3 dtk. Biaya terbesar yang tersisa adalah ekstraksi URL di InnerTubeX saat
+  client terpilih butuh cipher solve.
 - **Routing YTM** - hasil uji: open lewat PCM bridge butuh 3-12 detik (setup extractor,
   codec, negosiasi output, prefill) sedangkan Media3 0,7 detik; seek WebM/Opus di bridge
   harus mendekode dari awal (~50 detik untuk lompatan 3 menit) sedangkan seek Media3

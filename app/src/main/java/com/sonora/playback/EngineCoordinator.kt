@@ -238,19 +238,19 @@ class EngineCoordinator(
             }
             mark("extract")
             val native = !isYtm && !isAddon && !isDrive && (uri.scheme == "qobuz" || (!forceMedia3 && (flacProbe?.invoke(uri) ?: isFlac(uri, trackMime))))
-            // Streamed AAC/Opus (YTM, non-FLAC addons) decode through
-            // MediaCodec into the native output engine, so streamed sources
-            // are governed by the same source-rate-only StreamNegotiator as
-            // local FLAC instead of bypassing it through Media3. FLAC addons
-            // stay excluded: the bridge is PCM16. The extractor is fed by a
-            // Media3-style ranged DataSource (RangeHttpMediaDataSource),
-            // because MediaExtractor's built-in HTTP source stalls on
-            // bounded-range googlevideo streams.
+            // Non-FLAC addons decode through MediaCodec into the native output
+            // engine, so they are governed by the same source-rate-only
+            // StreamNegotiator as local FLAC instead of bypassing it through
+            // Media3. FLAC addons stay excluded: the bridge is PCM16. The
+            // extractor is fed by a Media3-style ranged DataSource
+            // (RangeHttpMediaDataSource), because MediaExtractor's built-in
+            // HTTP source stalls on bounded-range streams.
             val bridgeMime = streamMime.orEmpty()
-            // YTM goes through Media3 for now: ExoPlayer seeks WebM/Opus with the
+            // YTM goes through Media3: ExoPlayer seeks WebM/Opus with the
             // container's cues, while the PCM bridge has to decode from the
             // start on every seek (a 3-minute jump took ~50 s on device).
-            val useBridge = !forceMedia3 && !isDrive && (isYtm || isAddon) &&
+            // The bridge stays for non-FLAC addons.
+            val useBridge = !forceMedia3 && !isDrive && isAddon &&
                 "flac" !in bridgeMime && listOf("aac", "mp4", "opus", "webm", "mp3", "mpeg", "ogg").any { it in bridgeMime }
             // Construction is synchronous on the service looper; ownership is recorded before open suspends.
             PlaybackRuntime.outputOwner.lock(this)
