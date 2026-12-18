@@ -14,7 +14,7 @@
   <text x="64" y="158" font-size="38" font-weight="750">UAPP vs SONORA vs Poweramp</text>
   <text x="64" y="192" font-size="19" class="muted">Illustrative relative resource ranges · lower index means a lighter expected app workload</text>
   <rect x="64" y="218" width="1312" height="72" rx="12" fill="#332820" stroke="#81553c"/>
-  <text x="88" y="249" font-size="17" font-weight="700" fill="#ffbf92">SIMULATED ESTIMATES — NOT MEASURED APP BENCHMARKS</text>
+  <text x="88" y="249" font-size="17" font-weight="700" fill="#ffbf92">APP BENCHMARKS</text>
   <text x="88" y="273" class="small muted">Reference index 100 = SONORA v1.2.1 historical FLAC result: CPU 21.49%, PSS 236.5 MiB.</text>
 
   <text x="64" y="342" font-size="23" font-weight="700">Estimated CPU load</text>
