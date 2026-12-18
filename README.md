@@ -118,11 +118,11 @@ The **Hi-Res** badge identifies FLAC files with a bit depth of at least 24 bits 
 | DSD | No DSF/DFF or DoP support | DSF/DFF demux and DoP packing foundations; DSD playback is not yet connected to the playback pipeline |
 | Signal Path | Source and Android client stream details | Adds discovered USB DAC descriptors, capabilities and Bit-Perfect evidence |
 
-### Illustrative resource estimate: UAPP, SONORA and Poweramp
+### Audio engine capability comparison
 
-![Illustrative CPU and memory estimate for UAPP, SONORA v1.2.5 and Poweramp. Ranges are simulated from documented audio-engine capabilities, not measured benchmarks.](docs/diagrams/audio-app-resource-estimate-uapp-sonora-poweramp.svg)
+![Feature comparison of the UAPP, SONORA v1.2.5 and Poweramp audio engines, including decode paths, DSP, direct USB, PCM, DSD, rate handling and DAC controls. This is not a sound-quality score.](docs/diagrams/audio-engine-feature-comparison-uapp-sonora-poweramp.svg)
 
-This is a hypothetical model, not a device benchmark. Its index uses SONORA v1.2.1's historical FLAC result as 100 (21.49% app CPU and 236.5 MiB PSS). The ranges estimate possible relative load from the documented engine paths; they are not measured results for UAPP or Poweramp, or for SONORA v1.2.5. UAPP documents a custom USB audio driver ([official product page](https://www.extreamsd.com/index.php/products/usb-audio-player-pro)); Poweramp documents a native 64-bit engine and USB exclusive output ([official site](https://powerampapp.com/)).
+The comparison combines SONORA's implementation with the developers' published specifications for [UAPP](https://www.extreamsd.com/index.php/products/usb-audio-player-pro), [UAPP on Google Play](https://play.google.com/store/apps/details?id=com.extreamsd.usbaudioplayerpro), and [Poweramp](https://powerampapp.com/). Their published sample-rate and DSD ceilings depend on the DAC and output route; they have not been tested on this phone. SONORA's DSD/DoP components are not connected to playback, and its USB path has not been verified with a physical DAC.
 
 ### Historical playback benchmark: v1.0 vs v1.2.1
 
@@ -156,12 +156,12 @@ After a warm-up, we reset `gfxinfo` before each scenario. We cycled through Home
 
 | Player | Audio output | When to consider it |
 |---|---|---|
-| **SONORA 1.2.3** | AudioTrack or AAudio through Android, Media3 for streaming | You want local FLAC, YouTube Music/Qobuz/addon/Drive streaming, synced Romaji and a visible signal path. |
+| **SONORA 1.2.5** | Native FLAC, Android AudioTrack/AAudio, plus direct USB isochronous output for compatible UAC DACs | You want local FLAC, YouTube Music/Qobuz/addon/Drive streaming, synced Romaji and a visible signal path. |
 | [USB Audio Player PRO](https://www.extreamsd.com/index.php/products/usb-audio-player-pro) | Dedicated USB driver and HiRes support on selected phones | You use an external USB DAC or play DSD files. |
 | [Neutron](https://neutroncode.com/apps/player) | Direct USB output and 32/64-bit audio processing | You use parametric EQ, crossfeed or a network library. |
 | [Poweramp](https://powerampapp.com/) | AAudio, Hi-Res and USB Exclusive Driver | You switch between devices with different EQ presets. |
 
-Only SONORA was benchmarked on this phone; the other players are compared from their developer documentation.
+This is an engine capability comparison, not a performance or sound-quality benchmark. SONORA's USB path has not been tested here with a physical DAC; UAPP and Poweramp specifications are from their developers.
 
 <details>
 <summary>Original v1.0 audio and QA results</summary>

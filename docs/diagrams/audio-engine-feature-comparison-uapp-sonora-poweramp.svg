@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1150" viewBox="0 0 1800 1150" role="img" aria-labelledby="title desc">
+  <title id="title">Audio engine capability comparison: UAPP, SONORA 1.2.5 and Poweramp</title>
+  <desc id="desc">A feature-by-feature comparison of documented audio engine capabilities. It is not a sound quality or performance score.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#10171d"/><stop offset="1" stop-color="#17232b"/></linearGradient>
+    <linearGradient id="sonora" x2="1"><stop stop-color="#ff9b55"/><stop offset="1" stop-color="#ff6b52"/></linearGradient>
+    <style>
+      text{font-family:Inter,"Segoe UI",Arial,sans-serif;fill:#e8eef1}.muted{fill:#9aabb4}.tiny{font-size:14px;letter-spacing:.1em}.label{font-size:17px;font-weight:700;letter-spacing:.06em}.body{font-size:18px}.small{font-size:16px}.head{font-size:23px;font-weight:750}.rule{stroke:#35464f;stroke-width:1.2}
+    </style>
+  </defs>
+  <rect width="1800" height="1150" rx="28" fill="url(#bg)"/>
+  <path d="M64 60h38" stroke="url(#sonora)" stroke-width="5" stroke-linecap="round"/>
+  <text x="64" y="104" font-size="16" font-weight="700" letter-spacing=".16em" fill="#ff9b55">AUDIO ENGINE · CAPABILITY COMPARISON</text>
+  <text x="64" y="158" font-size="39" font-weight="750">UAPP · SONORA v1.2.5 · Poweramp</text>
+  <text x="64" y="193" font-size="18" class="muted">Documented engine paths and format support · no invented performance or sound-quality scores</text>
+
+  <rect x="64" y="224" width="290" height="74" rx="12" fill="#1a2730" stroke="#35464f"/>
+  <rect x="366" y="224" width="438" height="74" rx="12" fill="#1a2730" stroke="#35464f"/>
+  <rect x="816" y="224" width="468" height="74" rx="12" fill="#382920" stroke="#d98553" stroke-width="1.7"/>
+  <rect x="1296" y="224" width="440" height="74" rx="12" fill="#1a2730" stroke="#35464f"/>
+  <text x="88" y="268" class="label muted">ENGINE AREA</text>
+  <text x="390" y="256" class="head">USB Audio Player PRO</text><text x="390" y="281" class="small muted">UAPP</text>
+  <text x="840" y="256" class="head">SONORA v1.2.5</text><text x="840" y="281" class="small" fill="#ffbd90">This project</text>
+  <text x="1320" y="256" class="head">Poweramp</text><text x="1320" y="281" class="small muted">Current documented engine</text>
+
+  <!-- rows -->
+  <g>
+    <path d="M64 316h1672M64 409h1672M64 502h1672M64 595h1672M64 688h1672M64 781h1672M64 874h1672M64 967h1672" class="rule"/>
+    <rect x="64" y="316" width="290" height="92" fill="#1a2730"/>
+    <rect x="64" y="409" width="290" height="92" fill="#1a2730"/>
+    <rect x="64" y="502" width="290" height="92" fill="#1a2730"/>
+    <rect x="64" y="595" width="290" height="92" fill="#1a2730"/>
+    <rect x="64" y="688" width="290" height="92" fill="#1a2730"/>
+    <rect x="64" y="781" width="290" height="92" fill="#1a2730"/>
+    <rect x="64" y="874" width="290" height="92" fill="#1a2730"/>
+
+    <text x="88" y="352" class="label">DECODE / FORMATS</text><text x="88" y="379" class="small muted">Local files</text>
+    <text x="390" y="350" class="body">WAV, FLAC, AIFF, APE, DSD</text><text x="390" y="379" class="small muted">Also WAVPACK, MQA, AAC, M4A and more</text>
+    <text x="840" y="350" class="body">Native libFLAC; MediaCodec bridge</text><text x="840" y="379" class="small muted">Native high-res WAV / AIFF / ALAC / APE not wired</text>
+    <text x="1320" y="350" class="body">Native engine: FLAC, ALAC, WAV, APE, DSD</text><text x="1320" y="379" class="small muted">Also WV, WebM, MP3 and more</text>
+
+    <text x="88" y="445" class="label">DSP PRECISION</text><text x="88" y="472" class="small muted">EQ / processing</text>
+    <text x="390" y="443" class="body">10 / 31-band EQ; parametric EQ add-on</text><text x="390" y="472" class="small muted">Bit-perfect mode available</text>
+    <text x="840" y="443" class="body">64-bit float DSP; PCM24 / PCM32</text><text x="840" y="472" class="small muted">Bit-Perfect bypasses EQ, DSP and ReplayGain</text>
+    <text x="1320" y="443" class="body">Native 64-bit pipeline; EQ / DSP in 64-bit</text><text x="1320" y="472" class="small muted">Optional Float64 processing path</text>
+
+    <text x="88" y="538" class="label">DIRECT USB</text><text x="88" y="565" class="small muted">Android mixer bypass</text>
+    <text x="390" y="536" class="body">Custom USB + internal Hi-Res drivers</text><text x="390" y="565" class="small muted">USB route bypasses Android audio system</text>
+    <text x="840" y="536" class="body">USB isochronous; UAC1 / UAC2 / UAC3</text><text x="840" y="565" class="small muted">DAC compatibility and physical stream unverified</text>
+    <text x="1320" y="536" class="body">USB Exclusive; UAC1 / UAC2 / basic UAC3</text><text x="1320" y="565" class="small muted">Custom driver with DAC-specific fixes</text>
+
+    <text x="88" y="631" class="label">PCM OUTPUT</text><text x="88" y="658" class="small muted">Depth / rate</text>
+    <text x="390" y="629" class="body">Up to 32-bit / 768 kHz*</text><text x="390" y="658" class="small muted">Rate and format depend on connected DAC</text>
+    <text x="840" y="629" class="body">PCM24 packed / PCM32 integer</text><text x="840" y="658" class="small muted">Exact source rate, if endpoint accepts it; no SRC</text>
+    <text x="1320" y="629" class="body">16 / 24 / 24-in-32 / int32 / float32</text><text x="1320" y="658" class="small muted">USB Exclusive supports up to 768 kHz*</text>
+
+    <text x="88" y="724" class="label">DSD</text><text x="88" y="751" class="small muted">DSF / DFF / DoP</text>
+    <text x="390" y="722" class="body">Native DSD, DoP, or convert to PCM</text><text x="390" y="751" class="small muted">DSF / DFF playback supported</text>
+    <text x="840" y="722" class="body">Demux + DoP packing foundation only</text><text x="840" y="751" class="small muted">DSD playback is not connected to the pipeline</text>
+    <text x="1320" y="722" class="body">Native / DoP DSD64–DSD1024*</text><text x="1320" y="751" class="small muted">DSF / DFF playback; DAC-dependent</text>
+
+    <text x="88" y="817" class="label">RATE HANDLING</text><text x="88" y="844" class="small muted">Resampling</text>
+    <text x="390" y="815" class="body">Can convert when DAC lacks source rate</text><text x="390" y="844" class="small muted">Exact output depends on driver and hardware</text>
+    <text x="840" y="815" class="body">Direct path requires the exact source rate</text><text x="840" y="844" class="small muted">Android shared route can still resample</text>
+    <text x="1320" y="815" class="body">Track-rate following + SoX resampler</text><text x="1320" y="844" class="small muted">Configured fallback / conversion options</text>
+
+    <text x="88" y="910" class="label">DAC CONTROLS</text><text x="88" y="937" class="small muted">Volume / quirks</text>
+    <text x="390" y="908" class="body">Software / hardware volume, when supported</text><text x="390" y="937" class="small muted">Broad USB DAC compatibility stated by developer</text>
+    <text x="840" y="908" class="body">Feature Unit hardware volume</text><text x="840" y="937" class="small muted">Quirk table not populated; no physical DAC tested</text>
+    <text x="1320" y="908" class="body">USB DAC volume + built-in DAC fixes</text><text x="1320" y="937" class="small muted">28 specific fixes listed by developer</text>
+  </g>
+
+  <rect x="64" y="991" width="1672" height="98" rx="14" fill="#19262e" stroke="#35464f"/>
+  <text x="88" y="1024" class="label" fill="#ffb17c">HOW TO READ THIS COMPARISON</text>
+  <text x="88" y="1052" class="small">This compares engine capabilities, not sound quality. Results vary by DAC, device, route and settings. *Maximums are vendor-stated ceilings, not tested on this phone.</text>
+  <text x="88" y="1077" class="small muted">SONORA's DSD support is groundwork only; software Bit-Perfect evidence cannot verify the physical DAC bit stream.</text>
+  <text x="64" y="1124" class="small muted">Sources: project implementation and README · UAPP / ExtreamSD official product page · Poweramp official audio-engine documentation.</text>
+</svg>
