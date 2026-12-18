@@ -105,6 +105,8 @@ The **Hi-Res** badge identifies FLAC files with a bit depth of at least 24 bits 
 
 ### Architecture: v1.0 vs v1.2.5
 
+![SONORA audio engine architecture comparison: v1.0 vs v1.2.5](docs/diagrams/sonora-audio-engine-v1.0-v1.2.5.svg)
+
 | Layer | v1.0 | v1.2.5 |
 |---|---|---|
 | FLAC decode | Native libFLAC engine | Native libFLAC engine retained |

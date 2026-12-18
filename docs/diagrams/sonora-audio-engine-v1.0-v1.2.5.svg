@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1000" viewBox="0 0 1440 1000" role="img" aria-labelledby="title desc">
+  <title id="title">SONORA audio engine: version 1.0 compared with 1.2.5</title>
+  <desc id="desc">Architecture comparison of audio decoding, DSP, routing, rate handling, DAC volume, and DSD support. DSD playback is not yet connected in version 1.2.5.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#10171d"/><stop offset="1" stop-color="#17232b"/></linearGradient>
+    <linearGradient id="accent" x2="1"><stop stop-color="#ff9b55"/><stop offset="1" stop-color="#ff6b52"/></linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 8 5 1 9" fill="none" stroke="#70818c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></marker>
+    <style>
+      text{font-family:Inter,"Segoe UI",Arial,sans-serif;fill:#e8eef1}.muted{fill:#9aabb4}.tiny{font-size:14px;letter-spacing:.08em}.label{font-size:15px;font-weight:700;letter-spacing:.09em}.body{font-size:18px}.small{font-size:16px}.strong{font-weight:700}.card{fill:#19262e;stroke:#31434d;stroke-width:1.5}.line{stroke:#34464f;stroke-width:1.2}.old{fill:#19262e;stroke:#3b4a52;stroke-width:1.5}.new{fill:#1d2c32;stroke:#d98553;stroke-width:1.7}
+    </style>
+  </defs>
+  <rect width="1440" height="1000" rx="28" fill="url(#bg)"/>
+  <path d="M64 64h38" stroke="url(#accent)" stroke-width="5" stroke-linecap="round"/>
+  <text x="64" y="111" font-size="16" font-weight="700" letter-spacing=".16em" fill="#ff9b55">SONORA · AUDIO ENGINE</text>
+  <text x="64" y="169" font-size="42" font-weight="750">From v1.0 to v1.2.5</text>
+  <text x="64" y="205" class="body muted">What changed in the playback path</text>
+
+  <rect x="64" y="244" width="610" height="86" rx="14" class="old"/>
+  <text x="92" y="281" class="tiny muted">EARLIER RELEASE</text><text x="92" y="312" font-size="25" font-weight="700">v1.0</text>
+  <text x="218" y="296" class="small muted">Native FLAC + Android audio routes</text>
+  <rect x="766" y="244" width="610" height="86" rx="14" class="new"/>
+  <text x="794" y="281" class="tiny" fill="#ffb17c">CURRENT COMPARISON</text><text x="794" y="312" font-size="25" font-weight="700">v1.2.5</text>
+  <text x="920" y="296" class="small">Expanded native processing + USB path</text>
+  <path d="M684 287h64" fill="none" stroke="#70818c" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- paired processing cards -->
+  <g>
+    <rect x="64" y="368" width="610" height="128" rx="14" class="card"/>
+    <text x="92" y="400" class="label muted">DECODE</text>
+    <path d="M94 425h44v44H94zM101 436h30m-30 9h30m-30 9h21" fill="none" stroke="#94a7b1" stroke-width="2" stroke-linecap="round"/>
+    <text x="164" y="442" class="body strong">Native FLAC engine</text><text x="164" y="470" class="small muted">Media3 fallback for other formats</text>
+    <rect x="766" y="368" width="610" height="128" rx="14" class="card"/>
+    <text x="794" y="400" class="label" fill="#ffb17c">DECODE</text>
+    <path d="M796 425h44v44h-44zM803 436h30m-30 9h30m-30 9h21" fill="none" stroke="#ffad73" stroke-width="2" stroke-linecap="round"/>
+    <text x="866" y="442" class="body strong">Native FLAC retained</text><text x="866" y="470" class="small muted">MP3 / Opus / AAC can enter native PCM path</text>
+
+    <rect x="64" y="516" width="610" height="128" rx="14" class="card"/>
+    <text x="92" y="548" class="label muted">DSP</text>
+    <path d="M95 585h46m-40-15v30m18-30v30m18-30v30" fill="none" stroke="#94a7b1" stroke-width="2" stroke-linecap="round"/>
+    <text x="164" y="590" class="body strong">Original processing path</text><text x="164" y="618" class="small muted">No bit-perfect bypass mode</text>
+    <rect x="766" y="516" width="610" height="128" rx="14" class="card"/>
+    <text x="794" y="548" class="label" fill="#ffb17c">DSP</text>
+    <path d="M797 585h46m-40-15v30m18-30v30m18-30v30" fill="none" stroke="#ffad73" stroke-width="2" stroke-linecap="round"/>
+    <text x="866" y="590" class="body strong">64-bit float DSP</text><text x="866" y="618" class="small muted">PCM24 / PCM32 + Bit-Perfect bypass</text>
+
+    <rect x="64" y="664" width="610" height="128" rx="14" class="card"/>
+    <text x="92" y="696" class="label muted">OUTPUT</text>
+    <path d="M96 738h34m-8-8 8 8-8 8" fill="none" stroke="#94a7b1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="164" y="738" class="body strong">Android AudioTrack / AAudio</text><text x="164" y="766" class="small muted">System-supported rates and fallback</text>
+    <rect x="766" y="664" width="610" height="128" rx="14" class="card"/>
+    <text x="794" y="696" class="label" fill="#ffb17c">OUTPUT</text>
+    <path d="M798 738h34m-8-8 8 8-8 8" fill="none" stroke="#ffad73" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="866" y="738" class="body strong">Android routes + direct USB</text><text x="866" y="766" class="small muted">UAC1 / UAC2 / UAC3, DAC-dependent</text>
+
+    <rect x="64" y="812" width="610" height="112" rx="14" class="card"/>
+    <text x="92" y="844" class="label muted">DSD &amp; DAC CONTROL</text>
+    <text x="92" y="883" class="body strong">No DSF / DFF or DoP</text>
+    <rect x="766" y="812" width="610" height="112" rx="14" class="card"/>
+    <text x="794" y="844" class="label" fill="#ffb17c">DSD &amp; DAC CONTROL</text>
+    <text x="794" y="876" class="small strong">DSF / DFF demux + DoP packing groundwork</text>
+    <text x="794" y="903" class="small muted">DSD playback not connected · USB Feature Unit volume</text>
+  </g>
+  <text x="64" y="964" class="small muted">USB behavior depends on DAC support. No v1.2.5 performance benchmark is shown here.</text>
+</svg>
