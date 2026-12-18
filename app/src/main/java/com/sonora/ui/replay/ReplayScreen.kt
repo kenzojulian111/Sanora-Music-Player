@@ -178,7 +178,7 @@ private suspend fun renderReplay(context: Context,s: ReplaySummary,range: Replay
   val image=createBitmap(1080,2150);val c=Canvas(image)
   val avatar=profileAvatar?.let {ArtworkLoader.load(context.contentResolver,context,Track("avatar",it,"","","",0,null,it),"avatar:$it")}
   c.drawPaint(Paint().apply { shader=LinearGradient(0f,0f,1080f,1900f,tint,android.graphics.Color.rgb(12,12,14),Shader.TileMode.CLAMP) })
-  val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply {color=android.graphics.Color.WHITE;typeface=Typeface.create(androidx.core.content.res.ResourcesCompat.getFont(context,com.sonora.R.font.plus_jakarta_sans),Typeface.BOLD)}
+  val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply {color=android.graphics.Color.WHITE;typeface=Typeface.create(androidx.core.content.res.ResourcesCompat.getFont(context,com.sonora.R.font.roboto_variable),Typeface.BOLD)}
   fun text(value: String,y: Float,size: Float,x: Float = 80f, width: Float = 1000f - x) {
    paint.textSize=size
    val count=paint.breakText(value,true,width,null)

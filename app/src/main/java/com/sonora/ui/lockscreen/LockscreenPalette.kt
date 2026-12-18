@@ -43,11 +43,15 @@ internal data class LockscreenPalette(
             light = false,
         )
 
-        private val cache = android.util.LruCache<Int, LockscreenPalette>(16)
+        private val cache = android.util.LruCache<Long, LockscreenPalette>(16)
 
         fun from(cover: Bitmap): LockscreenPalette {
             val generation = cover.generationId
-            return cache.get(generation) ?: sample(cover).also { cache.put(generation, it) }
+            // Generation ids track mutations and can overlap between bitmap
+            // instances; include object identity so a new song cannot inherit
+            // the previous cover's palette.
+            val key = (System.identityHashCode(cover).toLong() shl 32) xor (generation.toLong() and 0xffffffffL)
+            return cache.get(key) ?: sample(cover).also { cache.put(key, it) }
         }
 
         private fun sample(cover: Bitmap): LockscreenPalette {

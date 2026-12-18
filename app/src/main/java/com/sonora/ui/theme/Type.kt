@@ -13,7 +13,7 @@ import com.sonora.R
 @OptIn(ExperimentalTextApi::class)
 private val sonoraSans = FontFamily(
     listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold, FontWeight.ExtraBold).map { weight ->
-        Font(R.font.plus_jakarta_sans, weight = weight, variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)))
+        Font(R.font.roboto_variable, weight = weight, variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)))
     },
 )
 

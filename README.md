@@ -147,7 +147,7 @@ Only SONORA was benchmarked on this phone; the other players are compared from t
 
 </details>
 
-**Known limitations** · SONORA has no standalone USB driver, DSD/DoP output, or USB hardware volume control. Bit-perfect playback depends on the device, route, and Android audio policy. Google Drive links must be shared as anyone-with-the-link, and very large files may hit Drive's download-warning page.
+**Known limitations** · Direct USB isochronous output and DAC Feature Unit volume are available only when the attached device exposes a supported UAC control path; UAC3 and a maintained DAC quirk database are not implemented. DSD/DoP playback, native high-resolution decoding for WAV, AIFF, ALAC, and APE, and UPnP/DLNA, SMB, or WebDAV library sources are not yet available. Bit-perfect status describes software/system evidence; SONORA cannot measure the physical DAC bit stream. Google Drive links must be shared as anyone-with-the-link, and very large files may hit Drive's download-warning page.
 
 ## Build from source
 

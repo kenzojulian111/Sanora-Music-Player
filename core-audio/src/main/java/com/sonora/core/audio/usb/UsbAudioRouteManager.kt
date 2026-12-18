@@ -32,6 +32,7 @@ data class UsbAudioDeviceInfo(
         ).joinToString(" ").ifBlank { "USB audio device" }
     val playbackCapable: Boolean get() = descriptors.playbackStreams.isNotEmpty()
     val uacLabel: String get() = when {
+        descriptors.isUac3 -> "UAC3"
         descriptors.isUac2 -> "UAC2"
         descriptors.control?.version == 0x0100 -> "UAC1"
         else -> "UAC" // unpermitted/unparsed: the version is not known yet

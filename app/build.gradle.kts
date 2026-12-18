@@ -45,8 +45,8 @@ android {
   manifestPlaceholders["redirectSchemeName"] = "https"
   minSdk = 26
   targetSdk = 36
-  versionCode = 8
-  versionName = "1.2.4"
+  versionCode = 9
+  versionName = "1.2.5"
   ndk {
    // Two release variants: ARM64-only (default) and Universal (all ABIs).
    // build-release.ps1 builds both; -PsonoraUniversal=true selects Universal.

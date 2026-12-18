@@ -14,16 +14,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -77,9 +81,9 @@ internal fun DiscLockscreen(
     var lyricsOpen by remember { mutableStateOf(false) }
     val reduced = LocalReducedEffects.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        // Leave room below the record for the lyric block and the controls on
-        // short screens; on tall phones this is still maxWidth-driven.
-        val disc = minOf(maxWidth * .98f, maxHeight * .56f)
+        // The record intentionally fills the right side, matching the
+        // reference's oversized crop.
+        val disc = minOf(maxWidth * 1.1f, maxHeight * .62f)
         LockDisc(
             cover = cover,
             playing = playback.playing,
@@ -89,15 +93,20 @@ internal fun DiscLockscreen(
             album = playback.album,
             modifier = Modifier.size(disc)
                 .align(Alignment.CenterEnd)
-                // Reference: the record bleeds off the right edge, only its
-                // left half visible.
-                .offset(x = disc * .5f, y = 0.dp),
+                // Let the record bleed past the right edge while keeping its
+                // artwork face visible beside the control rail.
+                .offset(x = disc * .33f, y = 0.dp),
         )
         Column(
             Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars)
                 .padding(horizontal = 30.dp, vertical = 16.dp),
         ) {
-            LockHeading(playback, palette, lyrics)
+            LockHeading(
+                playback = playback,
+                palette = palette,
+                lyrics = lyrics,
+                position = { (progress() * playback.durationMs).toLong() },
+            )
             Spacer(Modifier.weight(1f))
             LockBottomBar(
                 palette = palette,
@@ -106,11 +115,15 @@ internal fun DiscLockscreen(
                 archiveName = archiveName,
             )
         }
-        // Lyrics sit 20 dp below the record's lower edge.
+        // Keep the three-line synced lyric preview below the record as in the
+        // lockscreen design; the heading above shows the current line too.
         DiscLyrics(
-            lyrics, palette, progress, playback.durationMs,
+            lyrics = lyrics,
+            palette = palette,
+            fraction = progress,
+            durationMs = playback.durationMs,
             modifier = Modifier.align(Alignment.TopCenter)
-                .offset(y = maxHeight * .5f + disc / 2 + 20.dp),
+                .offset(y = maxHeight * .5f + disc / 2),
         )
         ControlRail(
             palette = palette,
@@ -149,8 +162,22 @@ internal fun firstLyricLine(lyrics: String?): String? = lyrics?.lineSequence()
     ?.firstOrNull { it.isNotBlank() }
 
 @Composable
-private fun LockHeading(playback: PlaybackState, palette: LockscreenPalette, lyrics: String?) {
-    val line = remember(lyrics) { firstLyricLine(lyrics) }
+private fun LockHeading(
+    playback: PlaybackState,
+    palette: LockscreenPalette,
+    lyrics: String?,
+    position: () -> Long,
+) {
+    val lines = remember(lyrics) { com.sonora.data.LrcParser.parse(lyrics.orEmpty()).filter { it.text.isNotBlank() } }
+    val active by remember(lines) {
+        derivedStateOf {
+            if (lines.isEmpty()) -1
+            else com.sonora.data.LrcParser.activeIndex(lines, position()).coerceAtLeast(0)
+        }
+    }
+    val activeLine = lines.getOrNull(active)
+    val lyric = activeLine?.text ?: remember(lyrics) { firstLyricLine(lyrics) }.orEmpty()
+    val reduced = LocalReducedEffects.current
     Column(Modifier.fillMaxWidth()) {
         // Reference layout: "TITLE –" huge, artist smaller, both in the
         // artwork accent; the lyric line below in plain text colour.
@@ -169,12 +196,37 @@ private fun LockHeading(playback: PlaybackState, palette: LockscreenPalette, lyr
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        if (!line.isNullOrBlank()) Text(
-            line,
-            Modifier.padding(top = 12.dp),
-            fontSize = 14.sp, fontWeight = FontWeight.Medium,
-            color = palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
+        if (lyric.isNotBlank()) androidx.compose.animation.AnimatedContent(
+            targetState = lyric,
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp).clipToBounds(),
+            transitionSpec = {
+                if (reduced) fadeIn(tween(100)) togetherWith fadeOut(tween(80))
+                else (fadeIn(tween(180, 30)) + slideInVertically(tween(340, easing = panelEasing)) { it / 2 }) togetherWith
+                    (fadeOut(tween(130)) + slideOutVertically(tween(260, easing = panelEasing)) { -it / 2 })
+            },
+            label = "lockscreen synced lyric",
+        ) { displayed ->
+            val line = activeLine?.takeIf { it.text == displayed }
+            val sung by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = line?.takeIf { it.marks.isNotEmpty() }?.sungOffset(position()) ?: 0f,
+                animationSpec = tween(100),
+                label = "lockscreen word sync",
+            )
+            val annotated = buildAnnotatedString {
+                if (line?.marks.isNullOrEmpty()) {
+                    withStyle(SpanStyle(color = palette.text.copy(alpha = .82f))) { append(displayed) }
+                } else {
+                    val cut = sung.toInt().coerceIn(0, displayed.length)
+                    withStyle(SpanStyle(color = palette.accent, fontWeight = FontWeight.SemiBold)) { append(displayed.take(cut)) }
+                    withStyle(SpanStyle(color = palette.text.copy(alpha = .82f))) { append(displayed.drop(cut)) }
+                }
+            }
+            Text(
+                annotated,
+                fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -190,18 +242,53 @@ private fun DiscLyrics(lyrics: String?, palette: LockscreenPalette, fraction: ()
             lines.indexOfLast { it.timeMs <= position }.coerceAtLeast(0)
         }
     }
+    val reduced = LocalReducedEffects.current
+    // Same lyric transition as the Now Playing preview: fade plus a short
+    // vertical slide, with the outgoing line blurred where supported.
+    val transition: androidx.compose.animation.AnimatedContentTransitionScope<String>.() -> androidx.compose.animation.ContentTransform = {
+        if (reduced) fadeIn(tween(100)) togetherWith fadeOut(tween(80))
+        else (fadeIn(tween(180, 40)) + slideInVertically(tween(280, easing = panelEasing)) { it / 3 }) togetherWith
+            (fadeOut(tween(140)) + slideOutVertically(tween(180, easing = panelEasing)) { -it / 3 })
+    }
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        lines.getOrNull(active - 1)?.let {
-            Text(it.text, color = palette.secondary.copy(alpha = .55f), fontSize = 13.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        }
-        Text(lines[active].text, color = palette.text, fontSize = 17.sp, fontWeight = FontWeight.Bold,
-            maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            modifier = Modifier.padding(vertical = 4.dp))
-        lines.getOrNull(active + 1)?.let {
-            Text(it.text, color = palette.secondary.copy(alpha = .55f), fontSize = 13.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        }
+        LyricSlot(lines.getOrNull(active - 1)?.text.orEmpty(), palette.secondary.copy(alpha = .55f),
+            11.sp, FontWeight.Normal, reduced, transition)
+        LyricSlot(lines[active].text, palette.text, 15.sp, FontWeight.Bold, reduced, transition,
+            Modifier.padding(vertical = 2.dp))
+        LyricSlot(lines.getOrNull(active + 1)?.text.orEmpty(), palette.secondary.copy(alpha = .55f),
+            11.sp, FontWeight.Normal, reduced, transition)
+    }
+}
+
+@Composable
+private fun LyricSlot(
+    text: String,
+    color: Color,
+    size: androidx.compose.ui.unit.TextUnit,
+    weight: FontWeight,
+    reduced: Boolean,
+    transitionSpec: androidx.compose.animation.AnimatedContentTransitionScope<String>.() -> androidx.compose.animation.ContentTransform,
+    modifier: Modifier = Modifier,
+) {
+    val current = text
+    androidx.compose.animation.AnimatedContent(
+        current,
+        modifier.fillMaxWidth().clipToBounds(),
+        transitionSpec = transitionSpec,
+        label = "lock lyric",
+    ) { line ->
+        Text(
+            line,
+            color = color,
+            fontSize = size,
+            fontWeight = weight,
+            maxLines = if (size.value > 14f) 2 else 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().then(
+                if (reduced || line == current) Modifier else Modifier.blur(2.4.dp),
+            ),
+        )
     }
 }
 
@@ -233,18 +320,44 @@ private fun LockDisc(
         Canvas(Modifier.fillMaxSize()) {
             val radius = size.minDimension / 2
             val center = Offset(size.width / 2, size.height / 2)
-            // Black vinyl, faintly tinted by the artwork, with a glassy rim.
-            val face = androidx.compose.ui.graphics.lerp(palette.bottom, Color.Black, .82f)
-            drawCircle(face, radius = radius, center = center)
-            drawCircle(androidx.compose.ui.graphics.lerp(face, Color.White, .06f), radius = radius * .94f, center = center)
-            drawCircle(face, radius = radius * .90f, center = center)
-            drawCircle(androidx.compose.ui.graphics.lerp(face, Color.Black, .45f), radius = radius * .27f, center = center)
-            drawCircle(palette.border, radius = radius, center = center, style = Stroke(1.5.dp.toPx()))
-            drawCircle(Color.White.copy(alpha = .14f), radius = radius * .93f, center = center, style = Stroke(1.5f))
+            // Soft cast shadow so the record sits above the backdrop.
+            drawCircle(
+                brush = Brush.radialGradient(
+                    listOf(Color.Black.copy(alpha = .50f), Color.Transparent),
+                    center = center + Offset(0f, radius * .09f),
+                    radius = radius * 1.10f,
+                ),
+                radius = radius * 1.10f,
+                center = center + Offset(0f, radius * .09f),
+            )
+            // The reference uses a near-black record with a thin accent rim;
+            // album metadata lives on the small center label, not a large
+            // artwork disc that makes the record look like a donut.
+            val vinyl = if (palette.light) Color(0xFF34343A) else Color(0xFF12090B)
+            val groove = if (palette.light) Color.White else Color(0xFF7A3531)
+            drawCircle(palette.middle, radius = radius, center = center)
+            drawCircle(palette.accent.copy(alpha = .38f), radius = radius * .965f, center = center)
+            drawCircle(palette.accent, radius = radius * .925f, center = center)
+            drawCircle(vinyl, radius = radius * .916f, center = center)
+            // Alternating concentric grooves make the surface read as vinyl.
+            for (g in 1..20) {
+                drawCircle(
+                    groove.copy(alpha = if (g % 2 == 0) .16f else .07f),
+                    radius = radius * (.19f + g * .035f), center = center,
+                    style = Stroke(width = if (g % 4 == 0) 2.dp.toPx() else 1.dp.toPx()),
+                )
+            }
+            drawCircle(Color.White.copy(alpha = .05f), radius = radius * .91f, center = center, style = Stroke(1.dp.toPx()))
+            drawArc(Color.White.copy(alpha = .18f), 195f, 48f, false,
+                topLeft = Offset(center.x - radius * .90f, center.y - radius * .90f),
+                size = Size(radius * 1.8f, radius * 1.8f),
+                style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
+            // Center spindle hole; the label itself carries changing metadata.
+            drawCircle(vinyl, radius = radius * .022f, center = center)
             // Thin progress arc hugging the outer edge.
             val fraction = progress().coerceIn(0f, 1f)
             if (fraction > 0f) drawArc(
-                color = Color.White.copy(alpha = .92f),
+                color = (if (palette.light) palette.accent else Color.White).copy(alpha = .92f),
                 startAngle = -90f,
                 sweepAngle = 360f * fraction,
                 useCenter = false,
@@ -253,37 +366,27 @@ private fun LockDisc(
                 style = Stroke(2.dp.toPx(), cap = StrokeCap.Round),
             )
         }
-        // Spinning artwork label.
-        Box(
-            Modifier.fillMaxSize(.54f).align(Alignment.Center)
-                .graphicsLayer { rotationZ = angle }
-                .clip(CircleShape),
-        ) { CoverBitmap(cover, Modifier.fillMaxSize(), 0.dp) }
-        // Fixed legibility shade so the labels keep their contrast.
-        Box(Modifier.fillMaxSize(.54f).align(Alignment.Center).clip(CircleShape)) {
-            Box(
-                Modifier.fillMaxSize().background(
-                    Brush.verticalGradient(
-                        listOf(Color.Black.copy(alpha = .20f), Color.Transparent, Color.Black.copy(alpha = .34f)),
-                    ),
-                ),
-            )
-        }
-        // Track labels over the artwork, like the reference.
-        Box(Modifier.fillMaxSize(.54f).align(Alignment.Center).padding(16.dp)) {
-            Text(
-                artist.uppercase(),
-                Modifier.align(Alignment.TopStart),
-                fontSize = 10.sp, letterSpacing = 1.sp, fontWeight = FontWeight.SemiBold,
-                color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            if (album.isNotBlank()) Text(
-                album.uppercase(),
-                Modifier.align(Alignment.BottomEnd),
-                fontSize = 10.sp, letterSpacing = 1.sp, fontWeight = FontWeight.SemiBold,
-                color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                textAlign = androidx.compose.ui.text.style.TextAlign.End,
-            )
+        // Small center label uses the album artwork and follows the rotating
+        // record; crossfade replaces it as soon as the track changes.
+        Crossfade(
+            targetState = cover,
+            animationSpec = tween(if (reduced) 0 else 360),
+            modifier = Modifier.fillMaxSize(),
+            label = "lockscreen record artwork",
+        ) { artwork ->
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier.fillMaxSize(.65f)
+                        .graphicsLayer { rotationZ = angle }
+                        .clip(CircleShape)
+                        .background(palette.accent)
+                        .border(1.dp, palette.onAccent.copy(alpha = .72f), CircleShape),
+                ) {
+                    if (artwork != null) CoverBitmap(artwork, Modifier.fillMaxSize(), 0.dp)
+                    Box(Modifier.size(8.dp).align(Alignment.Center).clip(CircleShape)
+                        .background(if (palette.light) Color(0xFF29282C) else palette.middle))
+                }
+            }
         }
     }
 }
@@ -301,12 +404,8 @@ private fun ControlRail(
     onFavorite: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(30.dp)
     Column(
-        modifier.width(54.dp)
-            .liquidGlass(shape, palette.bottom.copy(alpha = .55f))
-            .border(1.dp, palette.border.copy(alpha = .75f), shape)
-            .padding(vertical = 26.dp),
+        modifier.width(54.dp).padding(vertical = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(30.dp),
     ) {
@@ -315,21 +414,51 @@ private fun ControlRail(
             2 -> "Repeat one on"
             else -> "Repeat off"
         }, palette.accent, onRepeat)
-        RailButton(Symbol.Previous, "Previous track", palette.accent, onPrevious)
-        RailButton(if (playing) Symbol.Pause else Symbol.Play, if (playing) "Pause" else "Play", palette.accent, onToggle)
         RailButton(Symbol.Next, "Next track", palette.accent, onNext)
-        RailButton(Symbol.Heart, if (liked) "Remove favorite" else "Favorite", if (liked) Color(0xFFE6455A) else palette.accent, onFavorite)
+        RailButton(if (playing) Symbol.Pause else Symbol.Play, if (playing) "Pause" else "Play", palette.accent, onToggle)
+        RailButton(Symbol.Previous, "Previous track", palette.accent, onPrevious)
+        RailHeart(liked, if (liked) Color(0xFFE6455A) else palette.accent, onFavorite)
     }
 }
 
 @Composable
 private fun RailButton(symbol: Symbol, label: String, tint: Color, onClick: () -> Unit) {
     Box(
-        Modifier.size(54.dp).clip(CircleShape).clickable(onClickLabel = label, onClick = onClick)
+        Modifier.size(54.dp)
+            .liquidGlass(CircleShape, Color.White.copy(alpha = .13f))
+            .clickable(onClickLabel = label, onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
-        CompositionLocalProvider(LocalContentColor provides tint) { Glyph(symbol, Modifier.size(25.dp)) }
+        CompositionLocalProvider(LocalContentColor provides tint) { Glyph(symbol, Modifier.size(27.dp)) }
+    }
+}
+
+/** Solid heart once liked, outline before: the reference's filled red heart. */
+@Composable
+private fun RailHeart(liked: Boolean, tint: Color, onClick: () -> Unit) {
+    val label = if (liked) "Remove favorite" else "Favorite"
+    Box(
+        Modifier.size(54.dp)
+            .liquidGlass(CircleShape, Color.White.copy(alpha = .13f))
+            .clickable(onClickLabel = label, onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(27.dp)) {
+            val w = size.width
+            val h = size.height
+            val heart = androidx.compose.ui.graphics.Path().apply {
+                moveTo(w * .5f, h * .88f)
+                cubicTo(w * .10f, h * .60f, w * .06f, h * .34f, w * .22f, h * .20f)
+                cubicTo(w * .35f, h * .08f, w * .47f, h * .15f, w * .5f, h * .27f)
+                cubicTo(w * .53f, h * .15f, w * .65f, h * .08f, w * .78f, h * .20f)
+                cubicTo(w * .94f, h * .34f, w * .90f, h * .60f, w * .5f, h * .88f)
+                close()
+            }
+            if (liked) drawPath(heart, tint)
+            else drawPath(heart, tint, style = Stroke(width = 2.dp.toPx()))
+        }
     }
 }
 
@@ -384,9 +513,9 @@ private fun LockLyricsSheet(
     val active by remember(lines) {
         derivedStateOf { if (synced) com.sonora.data.LrcParser.activeIndex(lines, position()) else -1 }
     }
-    val listState = rememberLazyListState()
+    val listState = key(lyrics) { rememberLazyListState() }
     // Same staggered follow animation as the player's lyrics page.
-    val stagger = remember { com.sonora.ui.nowplaying.LyricsStagger() }
+    val stagger = remember(lyrics) { com.sonora.ui.nowplaying.LyricsStagger() }
     val reduced = LocalReducedEffects.current
     val density = LocalDensity.current
     val blur = remember(density, reduced) {

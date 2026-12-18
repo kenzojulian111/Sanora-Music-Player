@@ -40,3 +40,4 @@ SOFTWARE.
 - [libFLAC](core-audio/src/main/cpp/vendor/flac-1.5.0/COPYING.Xiph)
 - [Oboe](core-audio/src/main/cpp/vendor/oboe-1.11.2/LICENSE)
 - [Plus Jakarta Sans](app/src/main/assets/licenses/plus-jakarta-sans-ofl.txt)
+- [Roboto](app/src/main/assets/licenses/roboto-ofl.txt)

@@ -7,6 +7,9 @@ import kotlin.math.pow
 
 enum class ReplayGainMode { Off, Track, Album }
 data class DeviceSettings(val key:String, val locked:Boolean, val mode:ReplayGainMode=ReplayGainMode.Off, val backend:OutputBackend=OutputBackend.Auto, val dither:Boolean=false, val mixerFree:Boolean=false) {
+    /** Backward-compatible name for the existing per-route strict output lock. */
+    val bitPerfectMode: Boolean get() = locked
+
     fun gain(tags:Map<String,List<String>>):Double {
         if(locked || mode==ReplayGainMode.Off) return 1.0
         fun number(field:String)=tags["REPLAYGAIN_"+mode.name.uppercase()+"_"+field]?.firstOrNull()?.trim()?.substringBefore(' ')?.toDoubleOrNull()?.takeIf {it.isFinite()}

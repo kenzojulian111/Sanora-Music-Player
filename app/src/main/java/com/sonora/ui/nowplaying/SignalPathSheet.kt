@@ -77,6 +77,7 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
                 }
             }
             FidelityCard(remember(signal) { signal.fidelityScore() })
+            BitPerfectEvidenceCard(signal)
             DeviceCapabilitiesCard(signal.platformRoute?.profile)
             UsbAudioCard()
             val report = remember(signal,bitrate) { signal.report(bitrate) }
@@ -122,16 +123,16 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
                 val store = remember(context) { DeviceAudioProfileStore(context) }
                 fun save(value:DeviceSettings) {
                     store.save(value.copy(backend=backend))
-                    com.sonora.playback.PlaybackRuntime.coordinator?.routeChanged()
+                    com.sonora.playback.PlaybackRuntime.coordinator?.bitPerfectModeChanged()
                 }
-                Row { Text("Pure FLAC",Modifier.weight(1f)); Switch(s.locked,{save(s.copy(locked=it))}) }
+                Row { Text("Bit-Perfect Mode",Modifier.weight(1f)); Switch(s.bitPerfectMode,{save(s.copy(locked=it))}) }
                 Row { Text("No Android mixer",Modifier.weight(1f)); Switch(s.mixerFree,{save(s.copy(mixerFree=it))}) }
                 Text(if (s.mixerFree) "Fail instead of using the mixer: only Exclusive AAudio or a confirmed bit-perfect USB mixer mode may open. If your device offers neither at the source rate, playback will not start."
                     else "Allow the Android mixer (Shared) when Exclusive or bit-perfect output is unavailable.", style = captionStyle)
-                Text(if (s.locked) "Original rate and precision only. EQ, ReplayGain and dither are off. Use device volume. Android may still resample."
+                Text(if (s.bitPerfectMode) "Original rate and precision only. EQ, ReplayGain and dither are off. Use device volume. Android may still resample."
                     else "Always opens at the exact FLAC source rate — no upsampling, no downsampling. Reduced precision is allowed only if needed.", style = captionStyle)
                 if (s.locked && signal.negotiation?.phase == RoutePhase.FAILED) {
-                    Text("Could not open Pure FLAC output. Try another device or turn off Pure FLAC for compatibility.")
+                    Text("Could not open Bit-Perfect Mode output. Try another device or turn off Bit-Perfect Mode for compatibility.")
                 }
                 Row {
                     Text("TPDF dither on bit-depth reduction", Modifier.weight(1f))
@@ -146,10 +147,31 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
     }
 }
 
+@Composable
+private fun BitPerfectEvidenceCard(signal: AudioSignalPathDiagnostics) {
+    val (title, detail) = when (signal.bitPerfectEvidence()) {
+        BitPerfectEvidence.SOFTWARE_VERIFIED -> "Software path verified" to
+            "Source rate, strict mode, and an exclusive or confirmed bit-perfect output path match. Physical DAC output is not measured."
+        BitPerfectEvidence.SYSTEM_REPORTED -> "System-reported match" to
+            "The reported stream rate matches the source. Android does not confirm the physical DAC bit stream."
+        BitPerfectEvidence.UNVERIFIED -> "Unverified" to
+            "The available route or processing data cannot verify a bit-perfect software path."
+    }
+    GlassSurface {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = paramStrong)
+            Text(detail, style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
 /** USB DACs attached to the device, with the capabilities parsed from their own descriptors. */
 @Composable
 private fun UsbAudioCard() {
     val devices by com.sonora.playback.PlaybackRuntime.usbAudio.collectAsState()
+    val hardwareVolume by com.sonora.core.audio.usb.UsbAudioRuntime.hardwareVolumePercent.collectAsState()
+    val volumeDrag = remember { mutableStateOf(100f) }
+    androidx.compose.runtime.LaunchedEffect(hardwareVolume) { hardwareVolume?.let { volumeDrag.value = it } }
     if (devices.isEmpty()) return
     GlassSurface {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -157,6 +179,17 @@ private fun UsbAudioCard() {
             devices.forEach { device ->
                 Text(device.displayName, style = paramStrong)
                 Text(device.capabilitySummary(), style = paramStyle)
+                if (device.hasPermission && device.descriptors.hasVolumeControl && hardwareVolume != null) {
+                    Text("DAC hardware volume · ${volumeDrag.value.toInt()}%", style = captionStyle)
+                    Slider(
+                        value = volumeDrag.value,
+                        onValueChange = { volumeDrag.value = it },
+                        onValueChangeFinished = {
+                            com.sonora.core.audio.usb.UsbAudioRuntime.setHardwareVolumePercent(volumeDrag.value)
+                        },
+                        valueRange = 0f..100f,
+                    )
+                }
                 if (device.hasPermission) {
                     Text("USB access granted · descriptors read from the device", style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {

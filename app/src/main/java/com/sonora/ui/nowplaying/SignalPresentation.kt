@@ -5,6 +5,24 @@ import com.sonora.core.audio.RouteDevice
 import com.sonora.core.audio.OutputAttempt
 import com.sonora.core.audio.OutputBackend
 
+enum class BitPerfectEvidence { SOFTWARE_VERIFIED, SYSTEM_REPORTED, UNVERIFIED }
+
+/** Evidence is limited to what SONORA and Android can observe; no DAC capture is implied. */
+fun AudioSignalPathDiagnostics.bitPerfectEvidence(): BitPerfectEvidence {
+    val sourceRate = source?.sampleRate?.takeIf { it > 0 } ?: return BitPerfectEvidence.UNVERIFIED
+    val client = clientStream
+    if (client.streamState == "Closed" || client.actualRate != sourceRate) return BitPerfectEvidence.UNVERIFIED
+    val settings = platformRoute.settings ?: return BitPerfectEvidence.UNVERIFIED
+    if (!settings.bitPerfectMode || platformRoute.gain != 1.0) return BitPerfectEvidence.UNVERIFIED
+    val pipeline = pipeline
+    if (pipeline != null && (pipeline.filters != 0 || pipeline.preamp != 1.0 || pipeline.dither)) {
+        return BitPerfectEvidence.UNVERIFIED
+    }
+    val noDsp = pipeline?.let { it.filters == 0 && it.preamp == 1.0 && !it.dither } ?: platformRoute.bitPerfect
+    return if (noDsp && platformRoute.bitPerfect) BitPerfectEvidence.SOFTWARE_VERIFIED
+    else BitPerfectEvidence.SYSTEM_REPORTED
+}
+
 internal fun OutputAttempt.description() = buildString {
     append(if (backend == OutputBackend.AAudio) "AAudio" else "AudioTrack")
     append(" · $rate Hz · ${pcmLabel(encoding)}")

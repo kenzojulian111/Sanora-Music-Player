@@ -87,6 +87,36 @@ class UsbAudioDescriptorParserTest {
         assertNull(d.supportsRate(48000))
     }
 
+    /** UAC3 stereo PCM32 DAC with a cluster reference and a 44.1–768 kHz range. */
+    private val uac3Dac = bytes(
+        intArrayOf(0x09, 0x04, 0x00, 0x00, 0x00, 0x01, 0x01, 0x30, 0x00),
+        intArrayOf(0x09, 0x24, 0x01, 0x00, 0x03, 0x01, 0x0A, 0x00, 0x00),
+        intArrayOf(0x08, 0x26, 0x01, 0x00, 0x09, 0x00, 0x02, 0x00), // stereo cluster 9
+        intArrayOf(0x0B, 0x24, 0x0B, 0x03, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00), // clock source 3
+        intArrayOf(0x0B, 0x24, 0x07, 0x04, 0x01, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00), // master volume
+        intArrayOf(0x09, 0x04, 0x01, 0x01, 0x01, 0x01, 0x02, 0x30, 0x00),
+        intArrayOf(0x17, 0x24, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x09, 0x00,
+            0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x20, 0x00, 0x00, 0x00),
+        intArrayOf(0x0B, 0x24, 0x02, 0x44, 0xAC, 0x00, 0x00, 0x00, 0xB8, 0x0B, 0x00), // 44100..768000
+        intArrayOf(0x09, 0x05, 0x01, 0x01, 0x00, 0x20, 0x01, 0x00, 0x00),
+    )
+
+    @Test fun parsesUac3PcmClusterFrequencyRangeAndVolume() {
+        val d = UsbAudioDescriptorParser.parse(uac3Dac)
+        assertTrue(d.isUac3)
+        assertEquals(0x0300, d.control?.version)
+        assertEquals(listOf(3), d.control?.clockSources)
+        assertTrue(d.hasVolumeControl)
+        val format = d.playbackStreams.single().formats.single()
+        assertEquals(2, format.channels)
+        assertEquals(4, format.subslotSize)
+        assertEquals(32, format.bitResolution)
+        assertEquals(listOf(44100..768000), format.sampleRateRanges)
+        assertTrue(format.accepts(768000))
+        assertFalse(format.accepts(800000))
+        assertFalse(d.sampleRatesRequireQuery)
+    }
+
     /** UAC1 continuous-range format: tSamFreq[0]=8000 at [8..10], [1]=192000 at [11..13]. */
     private val uac1Continuous = bytes(
         intArrayOf(0x09, 0x04, 0x01, 0x01, 0x01, 0x01, 0x02, 0x00, 0x00),
@@ -146,6 +176,7 @@ class UsbAudioDescriptorParserTest {
         assertEquals("UAC", info(UsbAudioDescriptorSet()).uacLabel)
         assertEquals("UAC1", info(UsbAudioDescriptorParser.parse(uac1Dac)).uacLabel)
         assertEquals("UAC2", info(UsbAudioDescriptorParser.parse(uac2Dac)).uacLabel)
+        assertEquals("UAC3", info(UsbAudioDescriptorParser.parse(uac3Dac)).uacLabel)
     }
 
     @Test fun truncatedOrNonAudioDescriptorsAreHarmless() {

@@ -12,7 +12,7 @@ import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 
 /** One audio file inside a shared Google Drive folder. */
-data class DriveFile(val id: String, val name: String)
+data class DriveFile(val id: String, val name: String, val artworkUri: String? = null)
 
 /**
  * Best-effort listing of a public ("anyone with the link") Drive folder,

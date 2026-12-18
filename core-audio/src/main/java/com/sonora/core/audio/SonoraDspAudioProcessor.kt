@@ -5,9 +5,11 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
 import androidx.media3.common.audio.AudioProcessor.UnhandledAudioFormatException
 import androidx.media3.common.audio.BaseAudioProcessor
+import android.media.AudioFormat as AndroidAudioFormat
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /**
  * Media3-side DSP tap. With no EQ registered and unity gain this is a
@@ -49,7 +51,12 @@ internal class SonoraDspAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onConfigure(input: AudioFormat): AudioFormat {
-        if (input.encoding != C.ENCODING_PCM_16BIT && input.encoding != C.ENCODING_PCM_FLOAT ||
+        if (input.encoding !in setOf(
+                C.ENCODING_PCM_16BIT,
+                AndroidAudioFormat.ENCODING_PCM_24BIT_PACKED,
+                AndroidAudioFormat.ENCODING_PCM_32BIT,
+                C.ENCODING_PCM_FLOAT,
+            ) ||
             input.sampleRate <= 0 || input.channelCount !in 1..32) throw UnhandledAudioFormatException(input)
         appliedVersion = -1 // rebuild coefficients for this rate/channel layout
         return input
@@ -126,18 +133,24 @@ internal class SonoraDspAudioProcessor : BaseAudioProcessor() {
             output.put(input).flip()
         } else {
             val channels = inputAudioFormat.channelCount
-            val floatPcm = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
+            val encoding = inputAudioFormat.encoding
             input.order(ByteOrder.LITTLE_ENDIAN)
             output.order(ByteOrder.LITTLE_ENDIAN)
             while (input.hasRemaining()) {
                 for (ch in 0 until channels) {
-                    val processed = if (floatPcm) {
-                        processSample(input.float.toDouble(), ch) * multiplier
-                    } else {
-                        processSample(input.short / 32768.0, ch) * multiplier
+                    val sample = when (encoding) {
+                        C.ENCODING_PCM_FLOAT -> input.float.toDouble()
+                        C.ENCODING_PCM_16BIT -> input.short / 32768.0
+                        AndroidAudioFormat.ENCODING_PCM_24BIT_PACKED -> readPcm24(input) / 8_388_608.0
+                        else -> input.int / 2_147_483_648.0
                     }
-                    if (floatPcm) output.putFloat(processed.coerceIn(-1.0, 1.0).toFloat())
-                    else output.putShort((processed.coerceIn(-1.0, 1.0) * 32768.0).roundToInt().coerceIn(-32768, 32767).toShort())
+                    val processed = processSample(sample, ch) * multiplier
+                    when (encoding) {
+                        C.ENCODING_PCM_FLOAT -> output.putFloat(processed.coerceIn(-1.0, 1.0).toFloat())
+                        C.ENCODING_PCM_16BIT -> output.putShort((processed.coerceIn(-1.0, 1.0) * 32768.0).roundToInt().coerceIn(-32768, 32767).toShort())
+                        AndroidAudioFormat.ENCODING_PCM_24BIT_PACKED -> writePcm24(output, (processed.coerceIn(-1.0, 1.0) * 8_388_608.0).roundToInt().coerceIn(-8_388_608, 8_388_607))
+                        else -> output.putInt((processed.coerceIn(-1.0, 1.0) * 2_147_483_648.0).roundToLong().coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt())
+                    }
                 }
             }
             output.flip()
@@ -150,8 +163,26 @@ internal class SonoraDspAudioProcessor : BaseAudioProcessor() {
         val format = activeFormat
         val bytes = total
         if (bytes == 0L || format.bytesPerFrame <= 0) return "No PCM observed"
-        val encoding = if (format.encoding == C.ENCODING_PCM_FLOAT) "float" else "16-bit"
+        val encoding = when (format.encoding) {
+            C.ENCODING_PCM_FLOAT -> "float32"
+            C.ENCODING_PCM_16BIT -> "16-bit"
+            AndroidAudioFormat.ENCODING_PCM_24BIT_PACKED -> "24-bit"
+            else -> "32-bit"
+        }
         val dsp = if (appliedFilters > 0 || appliedGain != 1.0) " · EQ ${appliedFilters} filters · gain ${"%.3f".format(appliedGain)}" else ""
         return "PCM $encoding ${format.sampleRate} Hz ${format.channelCount} ch, ${bytes / format.bytesPerFrame} frames since flush$dsp"
+    }
+
+    private fun readPcm24(input: ByteBuffer): Int {
+        val value = (input.get().toInt() and 0xff) or
+            ((input.get().toInt() and 0xff) shl 8) or
+            ((input.get().toInt() and 0xff) shl 16)
+        return if (value and 0x800000 != 0) value or -0x1000000 else value
+    }
+
+    private fun writePcm24(output: ByteBuffer, value: Int) {
+        output.put(value.toByte())
+        output.put((value shr 8).toByte())
+        output.put((value shr 16).toByte())
     }
 }

@@ -103,7 +103,13 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
    try {
     val files=com.sonora.playback.DriveFolder.list(folder)
     indexDriveFiles(files)
-    emit(DriveSearchUiState(folderId=folder,folderFiles=files))
+    // A Drive file's cover is only extracted when it plays; reuse the cached
+    // library artwork so already-played files show it in the listing.
+    val cached=if(files.isEmpty()) emptyMap() else dao.tracksByIds(files.map {"drive://${it.id}"}).associateBy {it.id}
+    emit(DriveSearchUiState(folderId=folder,folderFiles=files.map { f ->
+     val artwork=cached["drive://${f.id}"]?.artworkUri
+     if(artwork!=null) f.copy(artworkUri=artwork) else f
+    }))
    } catch(e: CancellationException) {throw e}
    catch(_: Exception) {emit(DriveSearchUiState(folderId=folder,folderError="Couldn't list this folder. Check the link sharing."))}
   } else flowOf(DriveSearchUiState(driveId=com.sonora.playback.DriveLink.parseId(text)))

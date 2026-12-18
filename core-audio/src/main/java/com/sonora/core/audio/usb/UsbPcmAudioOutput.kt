@@ -140,7 +140,7 @@ internal class UsbPcmAudioOutput(
         }
         // UAC2: program the clock source before selecting the streaming alt
         // setting, and only proceed if the device reads the exact rate back.
-        if (target.device.descriptors.isUac2 && !setUac2ClockRate(opened, device, plan.rate)) {
+        if ((target.device.descriptors.isUac2 || target.device.descriptors.isUac3) && !setUac2ClockRate(opened, device, plan.rate)) {
             opened.releaseInterface(audioInterface)
             opened.close()
             throw OutputRejected(OpenFailure.FORMAT_UNSUPPORTED,
@@ -154,7 +154,7 @@ internal class UsbPcmAudioOutput(
         // UAC1: per-endpoint sample frequency, best effort. Devices whose
         // rate is fixed by their (already rate-matched) alt setting may not
         // implement SET_CUR; the packet pacing still determines the rate.
-        if (!target.device.descriptors.isUac2) {
+        if (!target.device.descriptors.isUac2 && !target.device.descriptors.isUac3) {
             setUac1EndpointRate(opened, device, stream, plan.rate)
         }
         connection = opened
@@ -183,6 +183,7 @@ internal class UsbPcmAudioOutput(
             throw OutputRejected(OpenFailure.PLATFORM_REJECTED_REQUEST, "USB isochronous start failed: ${NativeEngine.report()}")
         }
         running = true
+        UsbAudioRuntime.activate(this, readHardwareVolumePercent())
         record(MixerRequest(true))
         diagnostics = "USB isochronous ${target.format.bitResolution}-bit at $rate Hz · endpoint ${stream.endpointAddress} · exclusive"
     }
@@ -199,7 +200,80 @@ internal class UsbPcmAudioOutput(
 
     override fun stop() = release()
 
+    /** Sets DAC Feature Unit master volume. False means this device cannot accept the request. */
+    internal fun setHardwareVolumePercent(percent: Float): Boolean {
+        val conn = connection ?: return false
+        val device = manager.device(target.device.deviceId) ?: return false
+        val controlInterface = findAudioControlInterface(device) ?: return false
+        val feature = target.device.descriptors.control?.featureUnits?.firstOrNull { it.hasVolume } ?: return false
+        val channels = volumeChannels(feature)
+        if (channels.isEmpty()) return false
+        for (channel in channels) {
+            val range = volumeRange(conn, controlInterface.id, feature.id, channel, target.device.descriptors.isUac2 || target.device.descriptors.isUac3) ?: return false
+            val targetDb = (range.first + (range.second - range.first) * percent.coerceIn(0f, 100f) / 100f).toInt()
+            val request = byteArrayOf(targetDb.toByte(), (targetDb shr 8).toByte())
+            val index = (feature.id shl 8) or controlInterface.id
+            val value = (0x02 shl 8) or channel // VOLUME_CONTROL, selected channel
+            val written = runCatching { conn.controlTransfer(0x21, 0x01, value, index, request, 2, 1000) }.getOrDefault(-1)
+            if (written != 2) return false
+        }
+        return readHardwareVolumePercent()?.let { UsbAudioRuntime.updateVolume(it); true } ?: false
+    }
+
+    private fun readHardwareVolumePercent(): Float? {
+        val conn = connection ?: return null
+        val device = manager.device(target.device.deviceId) ?: return null
+        val controlInterface = findAudioControlInterface(device) ?: return null
+        val feature = target.device.descriptors.control?.featureUnits?.firstOrNull { it.hasVolume } ?: return null
+        val uac2 = target.device.descriptors.isUac2 || target.device.descriptors.isUac3
+        val channels = volumeChannels(feature)
+        if (channels.isEmpty()) return null
+        val values = channels.mapNotNull { channel ->
+            val (minimum, maximum) = volumeRange(conn, controlInterface.id, feature.id, channel, uac2) ?: return@mapNotNull null
+            val data = ByteArray(2)
+            val index = (feature.id shl 8) or controlInterface.id
+            val value = (0x02 shl 8) or channel
+            val read = runCatching { conn.controlTransfer(0xa1, 0x81, value, index, data, 2, 1000) }.getOrDefault(-1)
+            if (read != 2 || maximum <= minimum) null else {
+                val current = ((data[0].toInt() and 0xff) or (data[1].toInt() shl 8)).toShort().toInt()
+                ((current - minimum) * 100f / (maximum - minimum)).coerceIn(0f, 100f)
+            }
+        }
+        return values.takeIf { it.size == channels.size }?.average()?.toFloat()
+    }
+
+    private fun volumeChannels(feature: UsbAudioFeatureUnit): List<Int> {
+        val channelControls = feature.controls.withIndex().filter { it.value and UsbAudioFeatureUnit.VOLUME != 0 }.map { it.index }
+        return if (0 in channelControls) listOf(0) else channelControls
+    }
+
+    private fun volumeRange(connection: UsbDeviceConnection, controlInterface: Int, featureId: Int, channel: Int, uac2: Boolean): Pair<Int, Int>? {
+        val index = (featureId shl 8) or controlInterface
+        val value = (0x02 shl 8) or channel
+        if (uac2) {
+            // UAC2 GET_RANGE: count followed by (minimum, maximum, resolution) signed 1/256 dB tuples.
+            val header = ByteArray(2)
+            val headerRead = runCatching { connection.controlTransfer(0xa1, 0x82, value, index, header, 2, 1000) }.getOrDefault(-1)
+            if (headerRead != 2) return null
+            val ranges = (header[0].toInt() and 0xff) or ((header[1].toInt() and 0xff) shl 8)
+            if (ranges !in 1..64) return null
+            val data = ByteArray(2 + ranges * 6)
+            val read = runCatching { connection.controlTransfer(0xa1, 0x82, value, index, data, data.size, 1000) }.getOrDefault(-1)
+            if (read < 8) return null
+            fun signed16(at: Int) = ((data[at].toInt() and 0xff) or (data[at + 1].toInt() shl 8)).toShort().toInt()
+            if (read < 8) return null
+            return signed16(2) to signed16(4)
+        }
+        fun query(selector: Int): Int? {
+            val data = ByteArray(2)
+            val read = runCatching { connection.controlTransfer(0xa1, selector, value, index, data, 2, 1000) }.getOrDefault(-1)
+            return if (read == 2) ((data[0].toInt() and 0xff) or (data[1].toInt() shl 8)).toShort().toInt() else null
+        }
+        return query(0x82)?.let { min -> query(0x83)?.let { max -> min to max } }
+    }
+
     private fun release() {
+        UsbAudioRuntime.deactivate(this)
         if (running) {
             running = false
             runCatching { NativeEngine.usbStop() }
@@ -301,4 +375,11 @@ internal class UsbPcmAudioOutput(
 /** Process-wide USB audio state shared by the app UI and the native engine. */
 object UsbAudioRuntime {
     @Volatile var manager: UsbAudioRouteManager? = null
+    @Volatile private var activeOutput: UsbPcmAudioOutput? = null
+    private val _hardwareVolumePercent = kotlinx.coroutines.flow.MutableStateFlow<Float?>(null)
+    val hardwareVolumePercent: kotlinx.coroutines.flow.StateFlow<Float?> = _hardwareVolumePercent
+    internal fun activate(output: UsbPcmAudioOutput, volume: Float?) { activeOutput = output; _hardwareVolumePercent.value = volume }
+    internal fun deactivate(output: UsbPcmAudioOutput) { if (activeOutput === output) { activeOutput = null; _hardwareVolumePercent.value = null } }
+    internal fun updateVolume(value: Float) { _hardwareVolumePercent.value = value }
+    fun setHardwareVolumePercent(value: Float): Boolean = activeOutput?.setHardwareVolumePercent(value) == true
 }

@@ -33,6 +33,7 @@ data class ReadingOverride(val trackId:String,val token:String,val kana:String)
  @Delete suspend fun deleteReading(value:ReadingOverride)
  @Query("SELECT * FROM cached_lyrics WHERE trackId=:trackId AND providerId=:providerId") suspend fun cachedLyrics(trackId:String,providerId:String):CachedLyricsEntity?
  @Query("SELECT * FROM tracks WHERE id=:id") suspend fun trackById(id:String):TrackEntity?
+ @Query("SELECT * FROM tracks WHERE id IN (:ids)") suspend fun tracksByIds(ids:List<String>):List<TrackEntity>
  @Query("SELECT providerId FROM cached_lyrics WHERE trackId=:id") suspend fun cachedProviderIds(id:String):List<String>
  @Query("SELECT EXISTS(SELECT 1 FROM favorites WHERE trackId=:id)") suspend fun isFavorite(id:String):Boolean
  @Transaction suspend fun toggleFavorite(id:String) {

@@ -647,6 +647,10 @@ class EngineCoordinator(
             }
         }
     }
+
+    /** Re-applies the saved strict/bit-perfect policy to the current engine. */
+    fun bitPerfectModeChanged() = routeChanged()
+
     fun switchBackend(value: OutputBackend) { launchGuarded { mutex.withLock {
         if (value != preferredNativeBackend.value) {
             if(flacProbe==null) withContext(Dispatchers.IO) {

@@ -177,7 +177,7 @@ fun SquigEqualizerSheet(signal:AudioSignalPathDiagnostics, close:()->Unit) {
                                 TextButton({review=null}) { Text("Discard") }
                             }
                         } else {
-                            if(locked && ready) Text("Turn off Pure FLAC in Signal Path to use EQ.")
+                            if(locked && ready) Text("Turn off Bit-Perfect Mode in Signal Path to use EQ.")
                             Row(verticalAlignment=Alignment.CenterVertically) {
                                 Text("Profile",Modifier.weight(1f))
                                 for(i in 1..3) FilterChip(choice.slot==i,{

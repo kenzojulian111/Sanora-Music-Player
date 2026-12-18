@@ -6,6 +6,11 @@
     native <methods>;
 }
 
+# Kuromoji resolves dictionary files relative to its package at runtime.
+# R8 otherwise relocates/obfuscates the classes while leaving those resources
+# under com/atilika/kuromoji, causing Tokenizer() to fail on release builds.
+-keep class com.atilika.kuromoji.** { *; }
+
 # PlayerTheme is persisted by enum name in SharedPreferences.
 -keepnames enum com.sonora.player.PlayerTheme { *; }
 

@@ -78,7 +78,15 @@ internal fun LazyListScope.streamingSearchItems(
                         .padding(horizontal = 24.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Spacer(Modifier.size(48.dp))
+                    // Drive listings carry no artwork of their own; a played
+                    // file's cached cover is shown, otherwise the standard
+                    // placeholder. Fetching covers for every row would mean
+                    // downloading each file's metadata.
+                    val track = remember(file.id, file.artworkUri) {
+                        com.sonora.data.Track("drive://${file.id}", "drive://${file.id}",
+                            file.name.substringBeforeLast('.'), "Google Drive", "Google Drive", 0, null, file.artworkUri)
+                    }
+                    CompactCover(track, false)
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                         Text(
@@ -109,7 +117,10 @@ internal fun LazyListScope.streamingSearchItems(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // No local artwork for a shared file; the pill identifies the source.
-                Spacer(Modifier.size(48.dp))
+                val driveTrack = remember(driveId) {
+                    com.sonora.data.Track("drive://$driveId", "drive://$driveId", "Google Drive audio", "Google Drive", "Google Drive", 0, null, null)
+                }
+                CompactCover(driveTrack, false)
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text("Google Drive audio", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                     Text(

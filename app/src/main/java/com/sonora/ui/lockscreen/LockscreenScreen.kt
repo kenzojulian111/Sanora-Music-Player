@@ -103,8 +103,8 @@ internal fun LockscreenScreen(
                 )
             },
     ) {
-        Crossfade(palette, animationSpec = tween(if (LocalReducedEffects.current) 0 else 620), label = "lockscreen tint") { tint ->
-            LockscreenBackdrop(tint, cover, poster = theme == LockscreenTheme.POSTER, flat = theme == LockscreenTheme.DISC)
+        Crossfade(palette to cover, animationSpec = tween(if (LocalReducedEffects.current) 0 else 620), label = "lockscreen artwork") { (tint, artwork) ->
+            LockscreenBackdrop(tint, artwork, poster = theme == LockscreenTheme.POSTER, flat = theme == LockscreenTheme.DISC)
         }
         BoxWithConstraints(
             Modifier.fillMaxSize()

@@ -109,7 +109,10 @@ class LockscreenActivity : ComponentActivity() {
                 } ?: return@produceState
                 if (loaded.lines.any { it.text.isNotBlank() }) value = loaded.toLrc()
             }
-            val cover by produceState<android.graphics.Bitmap?>(embedded, playback.currentId) {
+            // Restart when artwork finishes loading as well as when the track
+            // changes. Otherwise the session's previous notification artwork
+            // can win the race and remain on the lockscreen for the whole song.
+            val cover by produceState<android.graphics.Bitmap?>(embedded, playback.currentId, embedded) {
                 value = embedded
                 if (embedded != null || playback.currentId == null) return@produceState
                 // The service publishes the notification artwork on the

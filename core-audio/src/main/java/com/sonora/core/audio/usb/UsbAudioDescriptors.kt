@@ -47,13 +47,15 @@ data class UsbAudioFormat(
     val sampleRates: List<Int> = emptyList(),
     val minRate: Int = 0,
     val maxRate: Int = 0,
+    /** UAC3 can advertise multiple disjoint valid-frequency ranges. */
+    val sampleRateRanges: List<IntRange> = emptyList(),
     /** UAC2 clock source this format's terminal is clocked by, else 0. */
     val clockSourceId: Int = 0,
 ) {
     val continuous: Boolean get() = minRate > 0 && maxRate >= minRate
     /** Every rate this format can carry, as far as the descriptor states. */
     fun accepts(rate: Int): Boolean =
-        rate in sampleRates || (continuous && rate in minRate..maxRate)
+        rate in sampleRates || (continuous && rate in minRate..maxRate) || sampleRateRanges.any { rate in it }
 }
 
 /** One alternate setting of an AudioStreaming interface and its isochronous endpoint. */
@@ -88,6 +90,7 @@ data class UsbAudioDescriptorSet(
 ) {
     val isAudioDevice: Boolean get() = control != null || streams.isNotEmpty()
     val isUac2: Boolean get() = control?.version == 0x0200
+    val isUac3: Boolean get() = control?.version == 0x0300
     // Endpoint direction is from the host's side: OUT (no 0x80) carries audio
     // to the DAC, IN (0x80) carries microphone capture back.
     val playbackStreams: List<UsbAudioStream> get() = streams.filter { it.endpointAddress and 0x80 == 0 }
@@ -101,7 +104,8 @@ data class UsbAudioDescriptorSet(
      * [sampleRates] list on a UAC2 DAC means "ask the device", not "no rates".
      */
     val sampleRatesRequireQuery: Boolean
-        get() = isUac2 && control?.clockSources?.isNotEmpty() == true && sampleRates.isEmpty()
+        get() = (isUac2 || isUac3) && control?.clockSources?.isNotEmpty() == true &&
+            playbackStreams.flatMap { it.formats }.none { it.sampleRates.isNotEmpty() || it.continuous || it.sampleRateRanges.isNotEmpty() }
 
     /**
      * Exact-rate support. null means the descriptors cannot answer (UAC2 clock
@@ -128,8 +132,6 @@ object UsbAudioDescriptorParser {
     private const val CLASS_AUDIO = 0x01
     private const val SUBCLASS_AUDIOCONTROL = 0x01
     private const val SUBCLASS_AUDIOSTREAMING = 0x02
-    private const val SUBCLASS_AUDIOCONTROL2 = 0x20
-    private const val SUBCLASS_AUDIOSTREAMING2 = 0x30
 
     // AudioControl interface subtypes (UAC1 and UAC2 share most IDs).
     private const val AC_HEADER = 0x01
@@ -137,13 +139,17 @@ object UsbAudioDescriptorParser {
     private const val AC_OUTPUT_TERMINAL = 0x03
     private const val AC_FEATURE_UNIT = 0x06
     private const val AC_CLOCK_SOURCE = 0x0A
+    private const val AC3_FEATURE_UNIT = 0x07
+    private const val AC3_CLOCK_SOURCE = 0x0B
 
     // AudioStreaming interface subtypes.
     private const val AS_GENERAL = 0x01
     private const val AS_FORMAT_TYPE = 0x02
+    private const val AS3_VALID_FREQ_RANGE = 0x02
 
     private fun le16(b: ByteArray, i: Int) = (b[i].toInt() and 0xff) or ((b[i + 1].toInt() and 0xff) shl 8)
     private fun le24(b: ByteArray, i: Int) = le16(b, i) or ((b[i + 2].toInt() and 0xff) shl 16)
+    private fun le32(b: ByteArray, i: Int) = le16(b, i).toLong() or (le16(b, i + 2).toLong() shl 16)
 
     /**
      * Reads raw descriptors; tolerates truncated or vendor-specific garbage.
@@ -158,6 +164,19 @@ object UsbAudioDescriptorParser {
         val featureUnits = mutableListOf<UsbAudioFeatureUnit>()
         val clockSources = mutableListOf<Int>()
         val streams = mutableListOf<UsbAudioStream>()
+        // UAC3 references channel clusters by ID from both terminals and AS headers.
+        val clusterChannels = mutableMapOf<Int, Int>()
+        var scan = 0
+        while (scan + 8 <= raw.size) {
+            val length = raw[scan].toInt() and 0xff
+            if (length == 0 || scan + length > raw.size) break
+            if ((raw[scan + 1].toInt() and 0xff) == 0x26 && length >= 8) {
+                val id = le16(raw, scan + 4)
+                val channels = raw[scan + 6].toInt() and 0xff
+                if (id != 0 && channels > 0) clusterChannels[id] = channels
+            }
+            scan += length
+        }
 
         var inControl = false
         var inStreaming = false
@@ -195,7 +214,7 @@ object UsbAudioDescriptorParser {
             endpoints.clear()
             if (endpoint.size < 7) return
             val attributes = endpoint[3].toInt() and 0xff
-            val clockSourceId = if (version == 0x0200) {
+            val clockSourceId = if (version >= 0x0200) {
                 terminals.firstOrNull { it.id == streamTerminalLink }?.clockSourceId ?: 0
             } else 0
             streams += UsbAudioStream(
@@ -229,11 +248,13 @@ object UsbAudioDescriptorParser {
                     streamTerminalLink = 0
                     val interfaceClass = d[5].toInt() and 0xff
                     val subClass = d[6].toInt() and 0xff
+                    val protocol = d[7].toInt() and 0xff
+                    if (interfaceClass == CLASS_AUDIO && protocol == 0x30) version = 0x0300
                     streamInterface = d[2].toInt() and 0xff
                     altSetting = d[3].toInt() and 0xff
                     val audio = interfaceClass == CLASS_AUDIO
-                    inControl = audio && (subClass == SUBCLASS_AUDIOCONTROL || subClass == SUBCLASS_AUDIOCONTROL2)
-                    inStreaming = audio && (subClass == SUBCLASS_AUDIOSTREAMING || subClass == SUBCLASS_AUDIOSTREAMING2)
+                    inControl = audio && subClass == SUBCLASS_AUDIOCONTROL
+                    inStreaming = audio && subClass == SUBCLASS_AUDIOSTREAMING
                     if (inStreaming) formatTag = 0
                 }
                 DESC_ENDPOINT -> if (inStreaming && d.size >= 7 && (d[3].toInt() and 0x03) == 0x01) {
@@ -244,7 +265,19 @@ object UsbAudioDescriptorParser {
                 DESC_CS_INTERFACE -> if (d.size >= 3 && inStreaming) when (d[2].toInt() and 0xff) {
                     AS_GENERAL -> {
                         if (d.size >= 4) streamTerminalLink = d[3].toInt() and 0xff
-                        if (version == 0x0200) {
+                        if (version == 0x0300) {
+                            // UAC3 AS General advertises PCM in bmFormats bit 0,
+                            // with channel count referenced by wClusterDescrID.
+                            if (d.size >= 23 && (rawU64(d, 10) and 1L) != 0L) {
+                                val clusterId = le16(d, 8)
+                                streamChannels = clusterChannels[clusterId] ?: 0
+                                val subslot = d[18].toInt() and 0xff
+                                val bits = d[19].toInt() and 0xff
+                                if (streamChannels > 0 && subslot in 1..4 && bits in 1..(subslot * 8)) {
+                                    formats += UsbAudioFormat(streamChannels, subslot, bits)
+                                }
+                            }
+                        } else if (version == 0x0200) {
                             // bTerminalLink[3] bmControls[4] bFormatType[5] bmFormats[6..9]
                             // bNrChannels[10] bmChannelConfig[11..14] iChannelNames[15]
                             if (d.size >= 11) streamChannels = d[10].toInt() and 0xff
@@ -252,7 +285,16 @@ object UsbAudioDescriptorParser {
                             formatTag = le16(d, 5) // bTerminalLink[3] bDelay[4] wFormatTag[5..6]
                         }
                     }
-                    AS_FORMAT_TYPE -> if (d.size >= 6 && d[3].toInt() == 1) { // FORMAT_TYPE_I
+                    AS3_VALID_FREQ_RANGE -> if (version == 0x0300) {
+                        if (d.size >= 11 && formats.isNotEmpty()) {
+                            val range = le32(d, 3).toInt()..le32(d, 7).toInt()
+                            if (range.first > 0 && range.last >= range.first) {
+                                for (idx in formats.indices) formats[idx] = formats[idx].copy(
+                                    sampleRateRanges = formats[idx].sampleRateRanges + listOf(range),
+                                )
+                            }
+                        }
+                    } else if (d.size >= 6 && d[3].toInt() == 1) { // UAC1/UAC2 FORMAT_TYPE_I
                         if (version == 0x0200) {
                             // bFormatType[3] bSubslotSize[4] bBitResolution[5]
                             formats += UsbAudioFormat(streamChannels, d[4].toInt() and 0xff, d[5].toInt() and 0xff)
@@ -286,13 +328,17 @@ object UsbAudioDescriptorParser {
                     AC_INPUT_TERMINAL -> {
                         // UAC1: id[3] type[4..5] assoc[6] channels[7]
                         // UAC2: id[3] type[4..5] assoc[6] cSourceId[7] channels[8]
-                        val needed = if (version == 0x0200) 9 else 8
+                        val needed = when (version) { 0x0300 -> 20; 0x0200 -> 9; else -> 8 }
                         if (d.size >= needed) terminals += UsbAudioTerminal(
                             id = d[3].toInt() and 0xff,
                             type = le16(d, 4),
-                            channels = if (version == 0x0200) d[8].toInt() and 0xff else d[7].toInt() and 0xff,
+                            channels = when (version) {
+                                0x0300 -> clusterChannels[le16(d, 12)] ?: 0
+                                0x0200 -> d[8].toInt() and 0xff
+                                else -> d[7].toInt() and 0xff
+                            },
                             direction = UsbAudioTerminal.Direction.INPUT,
-                            clockSourceId = if (version == 0x0200) d[7].toInt() and 0xff else 0,
+                            clockSourceId = if (version >= 0x0200) d[7].toInt() and 0xff else 0,
                         )
                     }
                     AC_OUTPUT_TERMINAL -> if (d.size >= 6) terminals += UsbAudioTerminal(
@@ -301,23 +347,35 @@ object UsbAudioDescriptorParser {
                         channels = 0,
                         direction = UsbAudioTerminal.Direction.OUTPUT,
                     )
-                    AC_FEATURE_UNIT -> if (d.size >= 5) {
+                    AC_FEATURE_UNIT, AC3_FEATURE_UNIT -> if (
+                        (version == 0x0300 && (d[2].toInt() and 0xff) == AC3_FEATURE_UNIT ||
+                            version != 0x0300 && (d[2].toInt() and 0xff) == AC_FEATURE_UNIT) && d.size >= 5
+                    ) {
                         val id = d[3].toInt() and 0xff
                         val sourceId = d[4].toInt() and 0xff
                         // UAC1: bControlSize[5], controls from [6].
                         // UAC2: no bControlSize, controls are 4 bytes from [5].
-                        val controlSize = if (version == 0x0200) 4 else d[5].toInt() and 0xff
+                        val controlSize = if (version >= 0x0200) 4 else d[5].toInt() and 0xff
                         val controls = mutableListOf<Int>()
-                        var at = if (version == 0x0200) 5 else 6
-                        while (controlSize in 1..4 && at + controlSize <= d.size) {
+                        var at = if (version >= 0x0200) 5 else 6
+                        val end = if (version == 0x0300) d.size - 2 else d.size
+                        while (controlSize in 1..4 && at + controlSize <= end) {
                             var value = 0
                             for (n in 0 until controlSize) value = value or ((d[at + n].toInt() and 0xff) shl (8 * n))
-                            controls += value
+                            // Normalize UAC2/3 two-bit control fields to the UAC1 flags
+                            // consumed by UsbAudioFeatureUnit.hasVolume/hasMute.
+                            controls += if (version >= 0x0200) {
+                                (if (value and 0x3 != 0) UsbAudioFeatureUnit.MUTE else 0) or
+                                    (if (value and 0xC != 0) UsbAudioFeatureUnit.VOLUME else 0)
+                            } else value
                             at += controlSize
                         }
                         featureUnits += UsbAudioFeatureUnit(id, sourceId, controls)
                     }
-                    AC_CLOCK_SOURCE -> if (d.size >= 4) clockSources += d[3].toInt() and 0xff
+                    AC_CLOCK_SOURCE, AC3_CLOCK_SOURCE -> if (
+                        (version == 0x0300 && (d[2].toInt() and 0xff) == AC3_CLOCK_SOURCE ||
+                            version != 0x0300 && (d[2].toInt() and 0xff) == AC_CLOCK_SOURCE) && d.size >= 4
+                    ) clockSources += d[3].toInt() and 0xff
                 }
             }
             i += length
@@ -328,5 +386,11 @@ object UsbAudioDescriptorParser {
             UsbAudioControl(version, category, terminals, featureUnits, clockSources)
         } else null
         return UsbAudioDescriptorSet(control, streams)
+    }
+
+    private fun rawU64(bytes: ByteArray, at: Int): Long {
+        var value = 0L
+        for (n in 0 until 8) value = value or ((bytes[at + n].toLong() and 0xff) shl (n * 8))
+        return value
     }
 }
