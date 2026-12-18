@@ -109,7 +109,7 @@ internal fun negotiateOutput(
     emit(RoutePhase.FAILED)
     val reason = attempts.lastOrNull()?.detail ?: "No compatible PCM output"
     error(when {
-        mixerFree -> "No mixer-free output available at the source rate. $reason"
+        mixerFree -> "No mixer-free output available at the source rate: neither Exclusive AAudio nor a bit-perfect mixer opened. Turn off \"No Android mixer\" to play through the Android mixer. $reason"
         expectedRate > 0 ->
             "No output available at the source rate ($expectedRate Hz); refusing to upsample or downsample. $reason"
         else -> reason

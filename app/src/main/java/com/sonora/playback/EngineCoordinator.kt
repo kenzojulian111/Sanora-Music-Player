@@ -379,9 +379,11 @@ class EngineCoordinator(
                 } },
                 scope.launch { selected.playbackState.collect { if (engine === selected) {
                     if (it == EngineState.Error) {
+                        val wantedPlayback = playbackRequested.value
                         playbackRequested.value = false
                         current?.let(::forgetYtmStream)
                         mutableError.value = selected.diagnostics.value.detail.ifBlank { "Playback failed" }
+                        Log.i("SonoraCoordinator", "engine error: ${mutableError.value}")
                         // Native output negotiation can fail at play time on
                         // devices/formats it cannot serve (no AAudio, no
                         // float/24-bit path, multichannel...). Retry this
@@ -393,10 +395,10 @@ class EngineCoordinator(
                                 launchGuarded {
                                     mutex.withLock {
                                         if (engine === selected && current == retryUri) {
-                                            playbackRequested.value = true
+                                            playbackRequested.value = wantedPlayback
                                             mutableError.value = null
                                             Log.i("SonoraCoordinator", "native playback failed; retrying through Media3")
-                                            openLocked(retryUri, forceMedia3 = true, trackMime = currentMime)
+                                            retryOpenLocked(retryUri)
                                         }
                                     }
                                 }
@@ -412,10 +414,10 @@ class EngineCoordinator(
                                 launchGuarded {
                                     mutex.withLock {
                                         if (engine === selected && current == retryUri) {
-                                            playbackRequested.value = true
+                                            playbackRequested.value = wantedPlayback
                                             mutableError.value = null
                                             Log.i("SonoraCoordinator", "PCM bridge playback failed; retrying through Media3 with a fresh stream")
-                                            openLocked(retryUri, forceMedia3 = true, trackMime = currentMime)
+                                            retryOpenLocked(retryUri)
                                         }
                                     }
                                 }
@@ -430,10 +432,10 @@ class EngineCoordinator(
                                 launchGuarded {
                                     mutex.withLock {
                                         if (engine === selected && current == retryUri) {
-                                            playbackRequested.value = true
+                                            playbackRequested.value = wantedPlayback
                                             mutableError.value = null
                                             Log.i("SonoraCoordinator", "Media3 playback failed; retrying track once")
-                                            openLocked(retryUri, forceMedia3 = true, trackMime = currentMime)
+                                            retryOpenLocked(retryUri)
                                         }
                                     }
                                 }
@@ -666,6 +668,16 @@ class EngineCoordinator(
             if (engineType.value == ActiveEngineType.NATIVE_FLAC) reopenLocked()
         }
     } } }
+    /**
+     * Reopens a track after a play-time engine failure and restores the wanted
+     * transport state. Without the play() the replacement engine opened paused
+     * and the user had to press play again.
+     */
+    private suspend fun retryOpenLocked(retryUri: Uri) {
+        val reopened = openLocked(retryUri, forceMedia3 = true, trackMime = currentMime)
+        if (reopened.isSuccess && playbackRequested.value) engine?.play()
+    }
+
     private suspend fun reopenLocked(version: Long = invalidateRoute()) {
         if (current == null) return
         if (checkpoint == null) {

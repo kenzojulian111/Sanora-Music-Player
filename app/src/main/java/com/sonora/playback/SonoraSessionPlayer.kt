@@ -69,7 +69,13 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
    }
   }}}
   scope.launch { coordinator.activeEngineType.collectLatest { invalidateState() } }
-  scope.launch { coordinator.playbackState.collectLatest { invalidateState() } }
+  scope.launch { coordinator.playbackState.collectLatest { state ->
+   // Recovery paths (native -> Media3 fallback) can resume the engine outside
+   // a session request; mirror the real transport so the UI does not stay on
+   // pause while audio is already playing.
+   if (state == EngineState.Playing && !ready && coordinator.error.value == null) ready = true
+   invalidateState()
+  } }
   scope.launch { coordinator.focusSuppressed.collectLatest { invalidateState() } }
 
   scope.launch { coordinator.error.collectLatest { error ->
