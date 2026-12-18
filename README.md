@@ -82,12 +82,12 @@ later with a normal in-place update and keep your library and sign-ins.
 
 ## What changed since v1.0?
 
-| | v1.0 APK | v1.2.3 |
+| | v1.0 APK | v1.2.4 |
 |---|---|---|
 | Now Playing | Original player with lyrics and queue | Choose Default, Vinyl or Poster, with a two-pane landscape view and blurred music-video backgrounds |
 | Playlists | Build playlists from local tracks | Import public Spotify playlists without a Spotify login and match tracks by title, artist and duration across local, Qobuz, addon and YouTube Music sources |
 | Sources | Local music folders | Local FLAC first, then Qobuz (FLAC), user-configured addons (FLAC/AAC), YouTube Music streaming, and shared Google Drive links pasted or imported in Search |
-| Audio controls | Auto routing, Direct PCM and AAudio | Adds the Squig equalizer and DSP controls |
+| Audio engine | Native libFLAC to Direct PCM or AAudio; other supported formats use Media3 | Keeps native FLAC playback, adds a PCM bridge for local/addon MP3, Opus and AAC, plus exclusive USB isochronous output and DAC hardware volume on supported UAC1/UAC2 devices |
 
 Spotify supplies the track list. Playback depends on a match in your library or a connected service.
 
@@ -101,20 +101,33 @@ Spotify supplies the track list. Playback depends on a match in your library or 
 
 The **Hi-Res** badge identifies FLAC files with a bit depth of at least 24 bits and a sample rate of at least 96 kHz. **MIX** means only some tracks on the album qualify. Check Signal Path to see whether the output retains the source rate.
 
-## Version benchmarks
+## Audio engine comparison
 
-### Audio engines
+### Architecture: v1.0 vs v1.2.4
 
-![Background playback with libFLAC and Media3 on Redmi. Median app CPU and memory use for each engine, compared across SONORA v1.0 and v1.2.1.](docs/screenshots/redmi-audio-versions.png)
+| Layer | v1.0 | v1.2.4 |
+|---|---|---|
+| FLAC decode | Native libFLAC engine | Native libFLAC engine retained |
+| Other local/addon audio | Media3 fallback | Local MP3/Opus/AAC and lossy addon streams can decode through MediaCodec into the native PCM ring and output path |
+| Output routes | Direct PCM through AudioTrack or AAudio through Oboe | Same Android routes, plus raw USB isochronous output for compatible UAC1/UAC2 DACs |
+| Rate negotiation | Android output formats and supported-rate fallbacks | USB route requires an exact source rate; UAC2 clock is set and read back before USB playback, with no rate conversion |
+| DAC controls | Android route volume | USB Feature Unit hardware volume where the DAC advertises it |
+| Signal Path | Source and Android client stream details | Adds discovered USB DAC descriptors and capabilities |
+
+### Historical playback benchmark: v1.0 vs v1.2.1
+
+![Historical background playback benchmark on Redmi Note 13 Pro 5G. Median app CPU and memory for libFLAC and Media3, comparing SONORA v1.0 with v1.2.1.](docs/screenshots/redmi-audio-versions.png)
 
 <details>
 <summary>How we measured playback</summary>
 
-We repeated the v1.0 playback test with the local v1.2.1 debug build. SONORA played a 30-second FLAC file in the background with the screen on. We reopened the file for each run in the order A–B–B–A–A–B, where A used native FLAC and B forced Media3.
+These measurements are from the local v1.2.1 debug build, not v1.2.4. SONORA played a 30-second FLAC file in the background with the screen on. We reopened the file for each run in the order A–B–B–A–A–B, where A used native FLAC and B forced Media3.
 
 After about four seconds of warm-up, we measured app CPU time over roughly eight seconds and sampled proportional set size (PSS). We checked that playback advanced and the wired headset stayed active. These measurements cover the app process. They cannot establish battery life, sound quality or the physical DAC rate.
 
 </details>
+
+## Historical version benchmarks
 
 ### Startup and UI
 
