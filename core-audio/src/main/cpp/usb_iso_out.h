@@ -31,40 +31,47 @@
 // 16.16 in 4 bytes, and HS 12.13-style encodings that are off by a power of
 // two), then steers the packet cadence within a sanity clamp around nominal.
 class IsoPacketSizer {
-    uint32_t rate = 0, serviceRate = 0, referenceRate = 0, intervalShift = 0;
-    uint32_t phase = 0;          // Q16 remainder of the phase accumulator
-    uint32_t perPacketQ16 = 0;   // frames per data packet, Q16.16
-    uint32_t nominalQ16 = 0;     // nominal frames per data packet, Q16.16
+    uint32_t rate = 0, serviceRate = 0, referenceRate = 0;
+    // Accumulate in exact rate-Hz Q16: nominal cadence sums to precisely the
+    // source rate over any whole second. (Accumulating a truncated Q16
+    // frames-per-packet instead loses up to a frame per second at 44.1kHz.)
+    uint64_t acc = 0;
+    uint64_t targetRateQ16 = 0;  // frames/second in Q16.16, feedback-steered
     int feedbackShift = 0;
     bool feedbackShiftLocked = false;
+    uint64_t denom() const { return static_cast<uint64_t>(serviceRate) << 16; }
 public:
     // packetsPerSecond: data packets per second (1000 FS, 8000>>shift HS).
     // referencePerSecond: feedback reference cadence (1000 FS, 8000 HS).
-    // shift: log2(referencePerSecond / packetsPerSecond).
+    // shift is retained for call-site symmetry; the rate-domain accumulator
+    // makes the packet cadence independent of it.
     void configure(uint32_t sourceRate, uint32_t packetsPerSecond,
-                   uint32_t referencePerSecond, uint32_t shift) {
+                   uint32_t referencePerSecond, uint32_t /*shift*/) {
         rate = sourceRate;
         serviceRate = packetsPerSecond;
         referenceRate = referencePerSecond;
-        intervalShift = shift;
-        phase = 0;
+        acc = 0;
         feedbackShift = 0;
         feedbackShiftLocked = false;
-        nominalQ16 = serviceRate ? static_cast<uint32_t>((static_cast<uint64_t>(rate) << 16) / serviceRate) : 0;
-        perPacketQ16 = nominalQ16;
+        targetRateQ16 = static_cast<uint64_t>(rate) << 16;
     }
     void configure(uint32_t sourceRate, uint32_t packetsPerSecond) {
         configure(sourceRate, packetsPerSecond, packetsPerSecond, 0);
     }
     uint32_t next() {
-        if (!perPacketQ16) return 0;
-        phase += perPacketQ16;
-        const uint32_t frames = phase >> 16;
-        phase &= 0xffff;
+        if (!targetRateQ16 || !serviceRate) return 0;
+        acc += targetRateQ16;
+        const uint32_t frames = static_cast<uint32_t>(acc / denom());
+        acc %= denom();
         return frames;
     }
-    uint32_t peak() const { return perPacketQ16 ? (perPacketQ16 + 0xffff) >> 16 : 0; }
-    uint32_t average() const { return perPacketQ16 >> 16; }
+    uint32_t peak() const {
+        return targetRateQ16 && serviceRate
+            ? static_cast<uint32_t>((targetRateQ16 + denom() - 1) / denom()) : 0;
+    }
+    uint32_t average() const {
+        return targetRateQ16 && serviceRate ? static_cast<uint32_t>(targetRateQ16 / denom()) : 0;
+    }
     bool configured() const { return rate && serviceRate; }
     // One explicit-feedback report. wireBytes is the payload length actually
     // received (3 on FS, 4 on HS). Values that cannot be aligned to within
@@ -89,11 +96,15 @@ public:
         // few percent is a misaligned/garbled report, not a clock.
         const uint64_t lo = nominalRefQ16 * 95 / 100, hi = nominalRefQ16 * 105 / 100;
         if (f < lo || f > hi) return;
-        const uint64_t perPacket = f << intervalShift;
-        if (perPacket && perPacket <= 0xffffffffULL) perPacketQ16 = static_cast<uint32_t>(perPacket);
+        // f is frames per reference interval in Q16.16; scale to frames/sec.
+        targetRateQ16 = f * referenceRate;
     }
-    uint32_t nominalPerPacketQ16() const { return nominalQ16; }
-    uint32_t measuredPerPacketQ16() const { return perPacketQ16; }
+    uint32_t nominalPerPacketQ16() const {
+        return serviceRate ? static_cast<uint32_t>(((static_cast<uint64_t>(rate) << 16) / serviceRate)) : 0;
+    }
+    uint32_t measuredPerPacketQ16() const {
+        return serviceRate ? static_cast<uint32_t>(targetRateQ16 / serviceRate) : 0;
+    }
 };
 
 // Isochronous USB audio output through usbdevfs URBs.
