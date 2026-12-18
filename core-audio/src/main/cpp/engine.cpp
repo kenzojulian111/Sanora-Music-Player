@@ -1,9 +1,11 @@
 #include <jni.h>
 #include "dsp_engine_64.h"
 #include "decoder_core.h"
+#include "usb_iso_out.h"
 #include <oboe/Oboe.h>
 #include <mutex>
 #include <chrono>
+#include <memory>
 #include <sstream>
 #include <cstring>
 
@@ -24,6 +26,8 @@ public:
  uint8_t* destination=nullptr;size_t destinationCapacity=0;
  std::array<int32_t,8192> directScratch{};
  std::string lastError="none";
+ std::unique_ptr<UsbIsoSink> usb;
+ uint64_t usbBase=0;
  void waitStable() {
   if(!stream) return;
   for(int i=0;i<100;i++) {
@@ -34,6 +38,7 @@ public:
  }
  void close() {
   core.gate();
+  stopUsb();
   if(stream) {stream->requestStop();stream->close();stream.reset();}
   core.close(); // Bound buffer remains owned until managed feeder joins before replacement.
  }
@@ -68,8 +73,34 @@ public:
   dsp.reset();const int result=core.pcmSeek(static_cast<uint64_t>(target<0?0:target));
   if(result) {fail("PCM seek failed");return result;}
   hardwareBase=stream?stream->getFramesRead():0;directHead.reset();
+  usbBase=usb?usb->framesReaped.load():0;
   if(wasPlaying) return resume();
   return 0;
+ }
+ int startUsb(int fd,int endpoint,int bytesPerSample,int maxPacketSize,int interval,int feedbackEndpoint,int feedbackMaxPacketSize) {
+  if(!core.rate || !core.channels) {lastError="No source open";return -1;}
+  if(usb) {usb->stop();usb.reset();}
+  auto sink=std::make_unique<UsbIsoSink>();
+  if(!sink->open(fd,endpoint,core.rate,core.channels,bytesPerSample,maxPacketSize,interval,feedbackEndpoint,feedbackMaxPacketSize)) {
+   lastError=sink->reason;return -1;
+  }
+  usb=std::move(sink);
+  usbBase=usb->framesReaped.load();
+  if(!usb->start([this](uint8_t* dst,uint32_t frames){return render(dst,static_cast<int>(frames));})) {
+   lastError=usb->reason;usb.reset();return -1;
+  }
+  return 0;
+ }
+ int flushUsb() {
+  if(!usb) {lastError="USB output is not running";return -1;}
+  if(!usb->flush()) {lastError=usb->reason;return -1;}
+  usbBase=usb->framesReaped.load();
+  return 0;
+ }
+ void stopUsb() {
+  if(!usb) return;
+  usb->stop();
+  usb.reset();
  }
  oboe::Result configure(int encoding,int rate,bool oboeOutput,bool forceShared,bool requestLowLatency,double level,bool dither) {
   if(!std::isfinite(level) || level<0) return oboe::Result::ErrorIllegalArgument;
@@ -132,6 +163,9 @@ public:
   if(stream) {
    const auto outputFrames=static_cast<uint64_t>(std::max<int64_t>(0,stream->getFramesRead()-hardwareBase));
    core.updatePosition((outputFrames*core.rate+outputRate-1)/outputRate);
+  } else if(usb) {
+   const auto reaped=usb->framesReaped.load(std::memory_order_relaxed);
+   core.updatePosition(reaped>usbBase?reaped-usbBase:0);
   }
  }
  int pause() {
@@ -158,12 +192,14 @@ public:
   dsp.reset();result=core.seek(target);
   if(result) {fail("FLAC seek failed");return result;}
   hardwareBase=stream?stream->getFramesRead():0;directHead.reset();
+  usbBase=usb?usb->framesReaped.load():0;
   if(wasPlaying) return resume();
   return 0;
  }
  void poll() {
   position();core.poll();
   if(errors && errors->disconnected.load()) {fail("Output disconnected");return;}
+  if(usb && usb->failed.load(std::memory_order_acquire)) {fail("USB isochronous output failed");return;}
   if(core.state==DecoderCore::Error && lastError=="none") {fail("FLAC decode error / truncated source");return;}
   if(core.state==DecoderCore::Stopped && stream) {stream->requestStop();stream->close();stream.reset();core.close();}
  }
@@ -196,8 +232,10 @@ public:
    <<" xruns="<<xruns
    <<"\nHARDWARE (platform-reported, not physical): rate="<<stream->getHardwareSampleRate()<<" format="<<oboe::convertToText(stream->getHardwareFormat());
   s<<"\nError="<<lastError<<"\nRing starvation="<<core.starvation.load()<<" eof="<<core.eof.load()<<" decodeError="<<core.failed.load()<<" disconnected="<<(errors && errors->disconnected.load())
-   <<" providerTimeouts="<<core.providerTimeouts.load()
-   <<"\nStream/position counters do not verify physical DAC timing or bit-perfect output.";return s.str();
+   <<" providerTimeouts="<<core.providerTimeouts.load();
+  if(usb) s<<"\nUSB ISO: "<<(usb->highSpeed?"HighSpeed":"FullSpeed")<<" reapedFrames="<<usb->framesReaped.load()
+   <<" errors="<<usb->errors.load()<<" shortPackets="<<usb->shortPackets.load()<<" base="<<usbBase;
+  s<<"\nStream/position counters do not verify physical DAC timing or bit-perfect output.";return s.str();
  }
 };
 static Engine engine;
@@ -214,6 +252,11 @@ extern "C" JNIEXPORT jboolean JNICALL JNI_FN(setEq)(JNIEnv* env,jobject,jint rat
 }
 extern "C" JNIEXPORT void JNICALL JNI_FN(compareEq)(JNIEnv*,jobject,jboolean held) {
  engine.dsp.compareDry(held);
+}
+// Reads the active DSP bank only (equalize writes the inactive one), so no
+// control lock is needed; used for honest bit-perfect reporting.
+extern "C" JNIEXPORT jboolean JNICALL JNI_FN(dspProcessing)(JNIEnv*,jobject) {
+ return engine.dsp.processing();
 }
 extern "C" JNIEXPORT jint JNICALL JNI_FN(configureOutput)(JNIEnv*,jobject,jint enc,jint rate,jboolean useOboe,jboolean shared,jboolean low,jdouble gain,jboolean dither) {
  std::lock_guard<std::mutex> l(control);
@@ -282,6 +325,15 @@ extern "C" JNIEXPORT jboolean JNICALL JNI_FN(bindDirectBuffer)(JNIEnv* env,jobje
 }
 // The transition into JNI is allowed for the blocking feeder. Body uses no JNI API/locks.
 extern "C" JNIEXPORT jint JNICALL JNI_FN(readDirectPcm)(JNIEnv*,jobject,jint frames,jint bytes) {return engine.readDirect(frames,bytes);}
+// Isochronous USB output: the Kotlin side owns the UsbDeviceConnection and
+// claims/selects the audio interface; the native feeder thread drives usbdevfs
+// URBs at the exact source rate (no resampling).
+extern "C" JNIEXPORT jint JNICALL JNI_FN(usbStart)(JNIEnv*,jobject,jint fd,jint endpoint,jint bytesPerSample,jint maxPacketSize,jint interval,jint feedbackEndpoint,jint feedbackMaxPacketSize) {
+ std::lock_guard<std::mutex> l(control);
+ return engine.startUsb(fd,endpoint,bytesPerSample,maxPacketSize,interval,feedbackEndpoint,feedbackMaxPacketSize);
+}
+extern "C" JNIEXPORT jint JNICALL JNI_FN(usbFlush)(JNIEnv*,jobject) {std::lock_guard<std::mutex> l(control);return engine.flushUsb();}
+extern "C" JNIEXPORT void JNICALL JNI_FN(usbStop)(JNIEnv*,jobject) {std::lock_guard<std::mutex> l(control);engine.stopUsb();}
 
 extern "C" JNIEXPORT jint JNICALL JNI_FN(nativeSetNextTrack)(JNIEnv*,jobject,jint fd) {std::lock_guard<std::mutex> l(control);return engine.core.queueNext(fd);}
 extern "C" JNIEXPORT jboolean JNICALL JNI_FN(nativeCancelNext)(JNIEnv*,jobject) {std::lock_guard<std::mutex> l(control);return engine.core.cancelNext();}

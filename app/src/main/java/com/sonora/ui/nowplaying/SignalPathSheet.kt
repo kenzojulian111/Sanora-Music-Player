@@ -12,6 +12,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import com.sonora.ui.components.liquidGlass
@@ -23,6 +25,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import com.sonora.core.audio.*
+import com.sonora.core.audio.usb.capabilitySummary
 import com.sonora.ui.*
 
 // Uniform parameter scale for this page: every value/title/fact uses the
@@ -75,6 +78,7 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
             }
             FidelityCard(remember(signal) { signal.fidelityScore() })
             DeviceCapabilitiesCard(signal.platformRoute?.profile)
+            UsbAudioCard()
             val report = remember(signal,bitrate) { signal.report(bitrate) }
             report.stages.forEachIndexed { i, stage ->
                 SignalStage("0"+(i+1), stage.label, stage.title, stage.facts)
@@ -138,6 +142,30 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
 
         }
             TextButton(onDismiss, Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Done", color = Color.White) }
+        }
+    }
+}
+
+/** USB DACs attached to the device, with the capabilities parsed from their own descriptors. */
+@Composable
+private fun UsbAudioCard() {
+    val devices by com.sonora.playback.PlaybackRuntime.usbAudio.collectAsState()
+    if (devices.isEmpty()) return
+    GlassSurface {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("USB AUDIO", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            devices.forEach { device ->
+                Text(device.displayName, style = paramStrong)
+                Text(device.capabilitySummary(), style = paramStyle)
+                if (device.hasPermission) {
+                    Text("USB access granted · descriptors read from the device", style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    Text("USB access not granted yet", style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton({ com.sonora.playback.PlaybackRuntime.usbRouteManager?.requestPermission(device.deviceId) }) {
+                        Text("Grant USB access")
+                    }
+                }
+            }
         }
     }
 }

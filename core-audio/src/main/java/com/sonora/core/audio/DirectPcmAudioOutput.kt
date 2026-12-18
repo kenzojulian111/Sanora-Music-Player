@@ -7,25 +7,26 @@ import java.nio.ByteBuffer
 import java.util.concurrent.locks.LockSupport
 
 /** One consumer; stop/join must complete before native decoder reset or buffer rebinding. */
-internal class DirectPcmAudioOutput(private val audio: AudioManager, private val finished: (String) -> Unit) {
+internal class DirectPcmAudioOutput(private val audio: AudioManager, private val finished: (String) -> Unit) : PcmOutput {
  companion object { @Volatile var diagnostics = "Direct PCM idle" }
  @Volatile private var stopping=false
  @Volatile private var paused=false
  @Volatile private var parked=false
  @Volatile private var epoch=0L
- fun pauseFeeder() {
+ override val diagnosticsText get()=diagnostics
+ override fun pauseFeeder() {
   paused=true;track?.pause()
   val deadline=System.nanoTime()+3_000_000_000L
   while(writer?.isAlive==true && !parked && System.nanoTime()<deadline) Thread.sleep(1)
   check(writer?.isAlive!=true || parked) { "Feeder pause acknowledgement timeout" }
   track?.let { NativeEngine.nativeUpdateDirectHead(it.playbackHeadPosition.toLong() and 0xffffffffL,false) }
  }
- fun flushForSeek() {
+ override fun flushForSeek() {
   check(paused && (parked || writer?.isAlive!=true))
   track?.flush();epoch++;submittedFrames=0
   NativeEngine.nativeUpdateDirectHead(0,true)
  }
- fun resumeFeeder() {
+ override fun resumeFeeder() {
   track?.play()
   paused=false
   LockSupport.unpark(writer)
@@ -37,8 +38,8 @@ internal class DirectPcmAudioOutput(private val audio: AudioManager, private val
  private lateinit var request: StreamPlan
  private var clearMixer:(()->Unit)?=null
  private var confirmedDevice:Int?=null
- val perfect get()=confirmedDevice!=null && deviceId==confirmedDevice
- fun clientInfo()=ClientStreamInfo(
+ override val perfect get()=confirmedDevice!=null && deviceId==confirmedDevice
+ override fun clientInfo()=ClientStreamInfo(
   backend="AudioTrack",requestedRate=request.rate,actualRate=actualRate,
   requestedEncoding=encodingName(request.encoding),actualEncoding=encodingName(actualEncoding),
   streamState=when(track?.playState) {
@@ -51,19 +52,19 @@ internal class DirectPcmAudioOutput(private val audio: AudioManager, private val
   requestedChannels=NativeEngine.sourceChannels(),actualChannels=track?.channelCount,
   requestedPerformanceMode="None",actualPerformanceMode=track?.performanceMode?.let {when(it){0->"None";1->"Low latency";2->"Power saving";else->it.toString()}},
  )
- val actualEncoding: Int? get()=track?.audioFormat
+ override val actualEncoding: Int? get()=track?.audioFormat
  val session: Int? get()=track?.audioSessionId
  val deviceId: Int? get()=track?.routedDevice?.id
- val underruns: Int? get()=track?.underrunCount
+ override val underruns: Int? get()=track?.underrunCount
  private var buffer: ByteBuffer?=null
  @Volatile private var submittedFrames=0L
  private var supportReport=""
- fun refreshDiagnostics() {
+ override fun refreshDiagnostics() {
   val output=track ?: return
   NativeEngine.nativeUpdateDirectHead(output.playbackHeadPosition.toLong() and 0xffffffffL,false)
   diagnostics="$supportReport\nCLIENT AudioTrack rate=${output.sampleRate} channels=${output.channelCount} encoding=${output.audioFormat} bufferFrames=${output.bufferSizeInFrames} underruns=${output.underrunCount} session=${output.audioSessionId} routedDevice=${output.routedDevice?.id} submitted=$submittedFrames\nPLATFORM/HAL: inspect correlated session in dumpsys; client rate is not hardware rate"
  }
- fun start(plan:StreamPlan, deviceId:Int, burst:Int, record:(MixerRequest)->Unit) {
+ override fun start(plan:StreamPlan, deviceId:Int, burst:Int, record:(MixerRequest)->Unit) {
   val rate=plan.rate
   val channels=NativeEngine.sourceChannels()
   val encoding=plan.encoding
@@ -162,7 +163,7 @@ internal class DirectPcmAudioOutput(private val audio: AudioManager, private val
   },"SonoraDirectWriter").also { it.start() }
  }
 
- fun stop() {
+ override fun stop() {
   stopping=true;paused=false
   LockSupport.unpark(writer)
   // pause/flush unblocks WRITE_BLOCKING before join; release only after consumer exits.

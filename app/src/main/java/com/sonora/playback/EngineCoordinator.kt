@@ -26,6 +26,9 @@ object PlaybackRuntime {
     internal val nativeLowLatency = MutableStateFlow(false)
     val gaplessPreopen = MutableStateFlow(true)
     val pauseOnNoisy = MutableStateFlow(true)
+    /** Attached USB audio-class devices with parsed UAC descriptors (permission-dependent). */
+    val usbAudio = MutableStateFlow<List<com.sonora.core.audio.usb.UsbAudioDeviceInfo>>(emptyList())
+    var usbRouteManager: com.sonora.core.audio.usb.UsbAudioRouteManager? = null
     private var serviceEngine=java.lang.ref.WeakReference<EngineCoordinator>(null)
     var coordinator:EngineCoordinator?
         get()=serviceEngine.get()
@@ -103,27 +106,53 @@ class EngineCoordinator(
         Log.i("SonoraCoordinator", "previous engine fully closed")
     }
 
-    private suspend fun isFlac(uri: Uri, trackMime: String? = null) = boundedProviderRead {
-        val resolver = context.contentResolver
-        if (EngineRouting.prefersNative(trackMime, uri.lastPathSegment) { false }) return@boundedProviderRead true
-        val displayName = runCatching { resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) cursor.getString(0) else null
-        } }.getOrNull()
-        if (EngineRouting.prefersNative(null, displayName) { false }) return@boundedProviderRead true
-        EngineRouting.prefersNative(runCatching { resolver.getType(uri) }.getOrNull(), null) {
-            runCatching {
-                resolver.openInputStream(uri)?.use { input ->
-                    val header = ByteArray(4)
-                    var count = 0
-                    while (count < header.size) {
-                        val read = input.read(header, count, header.size - count)
-                        if (read <= 0) break
-                        count += read
-                    }
-                    count == 4 && header.contentEquals(byteArrayOf(102, 76, 97, 67))
-                } == true
-            }.getOrDefault(false)
+    private suspend fun isFlac(uri: Uri, trackMime: String? = null): Boolean {
+        // Local mime/name checks are instant: keep them outside the bounded
+        // provider read so a slow/hanging provider cannot time them out.
+        if (EngineRouting.prefersNative(trackMime, uri.lastPathSegment) { false }) return true
+        return boundedProviderRead {
+            val resolver = context.contentResolver
+            val displayName = runCatching { resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            } }.getOrNull()
+            if (EngineRouting.prefersNative(null, displayName) { false }) return@boundedProviderRead true
+            EngineRouting.prefersNative(runCatching { resolver.getType(uri) }.getOrNull(), null) {
+                runCatching {
+                    resolver.openInputStream(uri)?.use { input ->
+                        val header = ByteArray(4)
+                        var count = 0
+                        while (count < header.size) {
+                            val read = input.read(header, count, header.size - count)
+                            if (read <= 0) break
+                            count += read
+                        }
+                        count == 4 && header.contentEquals(byteArrayOf(102, 76, 97, 67))
+                    } == true
+                }.getOrDefault(false)
+            }
         }
+    }
+
+    /**
+     * Local lossy probe (MP3/Opus/AAC/...): mime and display name only, no
+     * header read. A false negative just falls back to Media3; a false
+     * positive is corrected by the bridge itself, which fails open and the
+     * coordinator retries through Media3.
+     */
+    private suspend fun isLossyLocal(uri: Uri, trackMime: String? = null): Boolean {
+        // Local mime/name checks are instant: keep them outside the bounded
+        // provider read so a slow/hanging provider cannot time them out.
+        if (EngineRouting.isLossy(trackMime, uri.lastPathSegment)) return true
+        return runCatching {
+            boundedProviderRead {
+                val resolver = context.contentResolver
+                val displayName = runCatching { resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                } }.getOrNull()
+                if (EngineRouting.isLossy(null, displayName)) return@boundedProviderRead true
+                EngineRouting.isLossy(runCatching { resolver.getType(uri) }.getOrNull(), displayName)
+            }
+        }.getOrDefault(false)
     }
 
     /** A failed YTM stream must not be handed to a retry from the mint cache. */
@@ -246,12 +275,26 @@ class EngineCoordinator(
             // (RangeHttpMediaDataSource), because MediaExtractor's built-in
             // HTTP source stalls on bounded-range streams.
             val bridgeMime = streamMime.orEmpty()
-            // YTM goes through Media3: ExoPlayer seeks WebM/Opus with the
-            // container's cues, while the PCM bridge has to decode from the
-            // start on every seek (a 3-minute jump took ~50 s on device).
-            // The bridge stays for non-FLAC addons.
-            val useBridge = !forceMedia3 && !isDrive && isAddon &&
-                "flac" !in bridgeMime && listOf("aac", "mp4", "opus", "webm", "mp3", "mpeg", "ogg").any { it in bridgeMime }
+            // Lossy sources (local MP3/Opus/AAC and non-FLAC addons) decode
+            // through the PCM bridge into the native ring and out via Oboe
+            // (see the forced AAudio backend below) instead of bypassing the
+            // native engine through Media3. Lossless stays on the native
+            // engine. YTM deliberately stays on Media3: ExoPlayer seeks
+            // WebM/Opus with the container's cues, while the PCM bridge has
+            // to decode from the start on every seek (a 3-minute jump took
+            // ~50 s on device). Drive links likewise stay on Media3. The
+            // extractor is fed by a Media3-style ranged DataSource
+            // (RangeHttpMediaDataSource) for remote sources.
+            val localLossy = !native && !isYtm && !isAddon && !isDrive &&
+                runCatching { isLossyLocal(uri, trackMime) }.getOrDefault(false)
+            val useBridge = EngineRouting.useBridge(
+                forceMedia3 = forceMedia3,
+                isYtm = isYtm,
+                isDrive = isDrive,
+                isAddon = isAddon,
+                bridgeMime = bridgeMime,
+                localLossy = localLossy,
+            )
             // Construction is synchronous on the service looper; ownership is recorded before open suspends.
             PlaybackRuntime.outputOwner.lock(this)
             PlaybackRuntime.diagnostics.value = AudioSignalPathDiagnostics()
@@ -277,7 +320,13 @@ class EngineCoordinator(
                 val audio=context.getSystemService(android.media.AudioManager::class.java)
                 PlaybackRuntime.backend.value=DeviceAudioProfileStore(context).load(com.sonora.audio.HardwareAudioProfiler.inspect(audio)).backend
             }
-            var result = selected.open(playbackUri, preferredNativeBackend.value)
+            // The bridge is the lossy path: always enter it through Oboe.
+            // Bit-perfect/Direct-PCM negotiation is a lossless concern, and
+            // the bridge engine itself runs Shared + mixer-free-bypassed
+            // (see MediaCodecPcmEngine.startOutput), so forcing AAudio here
+            // cannot strand playback on devices without a perfect plan.
+            val openBackend = if (useBridge) OutputBackend.AAudio else preferredNativeBackend.value
+            var result = selected.open(playbackUri, openBackend)
             currentCoroutineContext().ensureActive()
             mark("engine-open")
             if (result.isFailure && useBridge) {

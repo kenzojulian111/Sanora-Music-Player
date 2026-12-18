@@ -19,13 +19,16 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 
 /**
- * PCM bridge engine for streamed sources that libFLAC cannot decode
- * (YouTube Music / addon AAC, Opus, MP3): MediaCodec decodes to PCM16,
- * which is fed into the same native ring, DSP, and output negotiation
- * (AAudio Exclusive / Direct PCM, source-rate only, optional mixer-free
- * strictness) as native FLAC. Seek restarts the extractor at the target
- * and flushes the native ring; there is no queued-next-track support, so
- * the coordinator's sequential handoff opens the next track here.
+ * PCM bridge engine for lossy sources that libFLAC cannot decode (local
+ * MP3/Opus/AAC and non-FLAC addons): MediaCodec decodes to PCM16, which is
+ * fed into the same native ring and DSP as native FLAC. Output is Oboe
+ * Shared (see startOutput): bit-perfect negotiation is a lossless-only
+ * concern, so this engine deliberately bypasses the global mixer-free
+ * strictness instead of failing lossy playback on ordinary devices. Seek
+ * restarts the extractor at the target and flushes the native ring; there
+ * is no queued-next-track support, so the coordinator's sequential handoff
+ * opens the next track here. YouTube Music does not use this engine (see
+ * EngineCoordinator): its ranges have no usable seek cues for the bridge.
  */
 class MediaCodecPcmEngine(context: Context) : SonoraPlaybackEngine, FrameSeekable {
     private companion object {
@@ -406,7 +409,11 @@ class MediaCodecPcmEngine(context: Context) : SonoraPlaybackEngine, FrameSeekabl
         val info = sourceInfo
         val fast = false
         val candidates = StreamNegotiator.plans(info, profile, backend, android.os.Build.VERSION.SDK_INT, settings.locked)
-        plan = negotiateOutput(candidates, generation, false, settings.mixerFree, { t ->
+        // Lossy policy: Shared Oboe and no mixer-free strictness. Forcing
+        // Exclusive (or refusing Shared) gains nothing on a PCM16 lossy
+        // decode and would only block other apps' audio or fail playback
+        // on devices whose only route is the shared mixer.
+        plan = negotiateOutput(candidates, generation, true, false, { t ->
             trace = t
             signal.value = signal.value.copy(negotiation = t, fallbackReason = t.fallbackReason)
         }, info.sampleRate) { candidate, shared, record ->

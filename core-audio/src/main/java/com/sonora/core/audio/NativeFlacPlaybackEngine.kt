@@ -9,6 +9,9 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import com.sonora.core.audio.usb.UsbAudioRuntime
+import com.sonora.core.audio.usb.UsbPcmAudioOutput
+import com.sonora.core.audio.usb.selectUsbPlaybackTarget
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -52,7 +55,7 @@ class NativeFlacPlaybackEngine(
     override val transitions = events.asSharedFlow()
     private var nextUri: Uri? = null
     private var nextInfo: SourceStreamInfo? = null
-    private var direct: DirectPcmAudioOutput? = null
+    private var direct: PcmOutput? = null
     private var backend = OutputBackend.Auto
     private var plan:StreamPlan?=null
     private lateinit var settings:DeviceSettings
@@ -216,8 +219,20 @@ class NativeFlacPlaybackEngine(
         if (candidates.firstOrNull() != negotiated.firstOrNull()) {
             Log.i("SonoraNative", "trying cached output plan first: ${candidates.firstOrNull()}")
         }
+        // Raw USB isochronous output lives behind the DirectPcm branch
+        // (startDirect). On Auto, a permitted DAC advertising this exact
+        // rate must get its DirectPcm candidates tried first even when the
+        // platform profile did not classify the route as USB (which is
+        // what normally puts DirectPcm ahead of AAudio). An explicit
+        // user-selected backend is not overridden.
+        val usbTarget = if (backend == OutputBackend.Auto) {
+            UsbAudioRuntime.manager?.devices?.value?.let { selectUsbPlaybackTarget(it, info.sampleRate, info.channels) }
+        } else null
+        val orderedCandidates = if (usbTarget != null) {
+            candidates.sortedBy { if (it.backend == OutputBackend.DirectPcm) 0 else 1 }
+        } else candidates
         val fast = lowLatency && profile.deviceClass == HardwareDeviceClass.STANDARD_INTERNAL
-        plan = negotiateOutput(candidates, generation, forceShared, settings.mixerFree, { trace ->
+        plan = negotiateOutput(orderedCandidates, generation, forceShared, settings.mixerFree, { trace ->
             signal.value = signal.value.copy(negotiation = trace, fallbackReason = trace.fallbackReason)
         }, info.sampleRate) { candidate, shared, record ->
             if (revision != transportRevision.get()) throw CancellationException("Output superseded")
@@ -247,7 +262,7 @@ class NativeFlacPlaybackEngine(
     }
     private fun startDirect(candidate:StreamPlan, record:(MixerRequest)->Unit) {
             val active = token
-            direct = DirectPcmAudioOutput(audio) { reason ->
+            val finished:(String)->Unit = { reason ->
                 scope.launch {
                     lock.withLock {
                         if (token == active && opened) {
@@ -260,6 +275,14 @@ class NativeFlacPlaybackEngine(
                     }
                 }
             }
+            // A permitted USB DAC advertising this exact rate gets raw
+            // isochronous output; everything else keeps the platform path.
+            val usb = UsbAudioRuntime.manager?.devices?.value?.let { devices ->
+                selectUsbPlaybackTarget(devices, candidate.rate, NativeEngine.sourceChannels())
+            }
+            direct = if (usb != null)
+                UsbPcmAudioOutput(requireNotNull(UsbAudioRuntime.manager), usb, gain, settings.dither && !settings.locked)
+            else DirectPcmAudioOutput(audio, finished)
             direct!!.start(candidate,profile.deviceId,profile.framesPerBurst,record)
     }
     override fun play() {
@@ -406,7 +429,7 @@ class NativeFlacPlaybackEngine(
             source, observableClient, route,
             direct?.underruns ?: snapshot.xrunCount, snapshot.starvationCount, snapshot.decodeErrorCount,
             signal.value.fallbackReason,
-            snapshot.detail + if (direct != null) "\n" + DirectPcmAudioOutput.diagnostics else "",
+            snapshot.detail + (direct?.let { "\n" + it.diagnosticsText } ?: ""),
             signal.value.negotiation, snapshot.progress, snapshot.pipeline, sourceScheme,
         )
         state.value = snapshot.state

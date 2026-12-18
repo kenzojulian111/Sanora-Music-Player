@@ -25,6 +25,7 @@ static ssize_t preadForTest(int fd,void* data,size_t length,off_t offset) {
 #define pread preadForTest
 #define FLAC__stream_decoder_init_stream initStreamForTest
 #include "decoder_core.h"
+#include "usb_iso_out.h"
 #undef FLAC__stream_decoder_init_stream
 #undef pread
 #include <vector>
@@ -146,8 +147,48 @@ void runKnownVectors(DecoderCore& core) {
  core.poll();require(core.failed && !core.eof && core.state==DecoderCore::Error && !core.readRingPcm(output,256),"mid-track truncation gates output");
  core.close();
 }
+void runUsbSizerVectors() {
+ IsoPacketSizer s;
+ require(s.next()==0 && s.peak()==0,"unconfigured sizer produces nothing");
+ // Nominal cadence is exact over a full second at HS and FS alike.
+ s.configure(44100,8000,8000,0);
+ uint64_t total=0; for(int i=0;i<8000;i++) total+=s.next();
+ require(total==44100,"HS 44.1k cadence averages exactly the source rate");
+ require(s.peak()==6,"HS 44.1k peak packet is 6 frames");
+ s.configure(44100,1000,1000,0);
+ total=0; for(int i=0;i<1000;i++) total+=s.next();
+ require(total==44100,"FS 44.1k cadence averages exactly the source rate");
+ // One packet every two microframes still averages the source rate.
+ s.configure(44100,4000,8000,1);
+ total=0; for(int i=0;i<4000;i++) total+=s.next();
+ require(total==44100,"HS 44.1k at 250us packets averages exactly");
+ s.configure(192000,8000,8000,0);
+ require(s.peak()==24,"HS 192k peak packet is 24 frames");
+ // Explicit feedback, HS Q16.16 per microframe: DAC runs 48048 Hz.
+ s.configure(48000,8000,8000,0);
+ s.updateFromFeedback(static_cast<uint32_t>((48048ULL<<16)/8000),4);
+ total=0; for(int i=0;i<8000;i++) total+=s.next();
+ require(total>=48046 && total<=48048,"HS feedback steers cadence to DAC clock");
+ // Explicit feedback, FS 10.14 per millisecond: same DAC clock.
+ s.configure(48000,1000,1000,0);
+ s.updateFromFeedback(static_cast<uint32_t>((48048ULL*16384)/1000),3);
+ total=0; for(int i=0;i<1000;i++) total+=s.next();
+ require(total>=48046 && total<=48048,"FS feedback steers cadence to DAC clock");
+ // Misaligned HS report (12.13-style wire value): auto-alignment finds it.
+ s.configure(48000,8000,8000,0);
+ s.updateFromFeedback(49201,4);
+ total=0; for(int i=0;i<8000;i++) total+=s.next();
+ require(total>=48046 && total<=48048,"misaligned feedback format is aligned once");
+ // Garbage after a lock is ignored, cadence stays nominal.
+ const uint32_t before=s.measuredPerPacketQ16();
+ s.updateFromFeedback(0x0fffffff,4);
+ require(s.measuredPerPacketQ16()==before,"out-of-range feedback is ignored");
+ s.updateFromFeedback(0,4);
+ require(s.measuredPerPacketQ16()==before,"zero feedback is ignored");
+}
 int main(int argc,char** argv) {
  require(argc==4,"three FLAC fixtures required");
+ runUsbSizerVectors();
  const auto fds=fdCount(),tasks=taskCount();
  DecoderCore core;
  runKnownVectors(core);

@@ -42,9 +42,11 @@ class EngineCoordinatorTest {
         var closes = 0
         var plays = 0
         var openedUri: Uri? = null
+        var openedBackend: OutputBackend? = null
         val seeks = mutableListOf<Long>()
         override suspend fun open(uri: Uri, backend: OutputBackend): Result<SourceStreamInfo> {
             openedUri = uri
+            openedBackend = backend
             gate?.await()
             playbackState.value = if (fail) EngineState.Error else EngineState.Prepared
             return if (fail) Result.failure(SecurityException("SAF permission revoked")) else Result.success(SourceStreamInfo(96000, 24, 2))
@@ -436,6 +438,27 @@ class EngineCoordinatorTest {
             advanceTimeBy(151)
             assertEquals(listOf(210L * 96), replacement.frameSeeks)
             assertEquals(1, replacement.plays)
+        }
+    }
+
+    @Test fun localLossyOpensBridgeWithForcedAAudioBackend() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        mockStatic(Log::class.java).use {
+            try {
+                val bridge = FakeEngine({})
+                val coordinator = EngineCoordinator(
+                    mock(Context::class.java), backgroundScope,
+                    { FakeEngine({}) }, { false },
+                    createBridgeEngine = { bridge },
+                )
+                val uri = mock(Uri::class.java)
+                `when`(uri.scheme).thenReturn("content")
+                `when`(uri.lastPathSegment).thenReturn("track.mp3")
+                coordinator.openTrack(uri, forceMedia3 = false).getOrThrow()
+                assertEquals(ActiveEngineType.PCM_BRIDGE, coordinator.activeEngineType.value)
+                assertEquals(OutputBackend.AAudio, bridge.openedBackend)
+                coordinator.release()
+            } finally { Dispatchers.resetMain() }
         }
     }
 

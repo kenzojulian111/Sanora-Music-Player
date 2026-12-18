@@ -11,6 +11,7 @@ internal object NativeEngine {
  }
  external fun setEq(rate:Int,packet:DoubleArray):Boolean
  external fun compareEq(held:Boolean)
+ external fun dspProcessing():Boolean
  external fun nativeSnapshot(): NativeSnapshot
  external fun nativeSetNextTrack(fd: Int): Int
  external fun nativeCancelNext(): Boolean
@@ -29,6 +30,9 @@ internal object NativeEngine {
  external fun nativeGetRingSubmittedFrames(): Long
  external fun bindDirectBuffer(buffer: java.nio.ByteBuffer?): Boolean
  external fun readDirectPcm(maxFrames: Int, bytesPerSample: Int): Int
+ external fun usbStart(fd: Int, endpoint: Int, bytesPerSample: Int, maxPacketSize: Int, interval: Int, feedbackEndpoint: Int, feedbackMaxPacketSize: Int): Int
+ external fun usbFlush(): Int
+ external fun usbStop()
  external fun nativePause(): Int
  external fun nativeResume(): Int
  external fun nativeSeekToFrame(targetFrame: Long): Int
