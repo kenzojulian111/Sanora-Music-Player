@@ -82,12 +82,12 @@ later with a normal in-place update and keep your library and sign-ins.
 
 ## What changed since v1.0?
 
-| | v1.0 APK | v1.2.4 |
+| | v1.0 APK | v1.2.5 |
 |---|---|---|
 | Now Playing | Original player with lyrics and queue | Choose Default, Vinyl or Poster, with a two-pane landscape view and blurred music-video backgrounds |
 | Playlists | Build playlists from local tracks | Import public Spotify playlists without a Spotify login and match tracks by title, artist and duration across local, Qobuz, addon and YouTube Music sources |
 | Sources | Local music folders | Local FLAC first, then Qobuz (FLAC), user-configured addons (FLAC/AAC), YouTube Music streaming, and shared Google Drive links pasted or imported in Search |
-| Audio engine | Native libFLAC to Direct PCM or AAudio; other supported formats use Media3 | Keeps native FLAC playback, adds a PCM bridge for local/addon MP3, Opus and AAC, plus exclusive USB isochronous output and DAC hardware volume on supported UAC1/UAC2 devices |
+| Audio engine | Native libFLAC to Direct PCM or AAudio; other supported formats use Media3 | Keeps native FLAC, adds a local/addon lossy PCM bridge, 64-bit-float DSP with PCM24/32 and Bit-Perfect bypass, plus exact-rate USB isochronous output and DAC volume for supported UAC1/UAC2/UAC3 devices |
 
 Spotify supplies the track list. Playback depends on a match in your library or a connected service.
 
@@ -103,16 +103,18 @@ The **Hi-Res** badge identifies FLAC files with a bit depth of at least 24 bits 
 
 ## Audio engine comparison
 
-### Architecture: v1.0 vs v1.2.4
+### Architecture: v1.0 vs v1.2.5
 
-| Layer | v1.0 | v1.2.4 |
+| Layer | v1.0 | v1.2.5 |
 |---|---|---|
 | FLAC decode | Native libFLAC engine | Native libFLAC engine retained |
+| DSP precision | Original EQ and output processing | Double-precision internal DSP; packed PCM24 and integer PCM32; Bit-Perfect mode bypasses EQ/DSP/replay gain |
 | Other local/addon audio | Media3 fallback | Local MP3/Opus/AAC and lossy addon streams can decode through MediaCodec into the native PCM ring and output path |
-| Output routes | Direct PCM through AudioTrack or AAudio through Oboe | Same Android routes, plus raw USB isochronous output for compatible UAC1/UAC2 DACs |
-| Rate negotiation | Android output formats and supported-rate fallbacks | USB route requires an exact source rate; UAC2 clock is set and read back before USB playback, with no rate conversion |
+| Output routes | Direct PCM through AudioTrack or AAudio through Oboe | Same Android routes, plus raw USB isochronous output for compatible UAC1/UAC2/UAC3 DACs |
+| Rate negotiation | Android output formats and supported-rate fallbacks | Native/direct routes require the source rate; USB clock rate is set and read back where supported, with no rate conversion |
 | DAC controls | Android route volume | USB Feature Unit hardware volume where the DAC advertises it |
-| Signal Path | Source and Android client stream details | Adds discovered USB DAC descriptors and capabilities |
+| DSD | No DSF/DFF or DoP support | DSF/DFF demux and DoP packing foundations; DSD playback is not yet connected to the playback pipeline |
+| Signal Path | Source and Android client stream details | Adds discovered USB DAC descriptors, capabilities and Bit-Perfect evidence |
 
 ### Historical playback benchmark: v1.0 vs v1.2.1
 
@@ -121,7 +123,7 @@ The **Hi-Res** badge identifies FLAC files with a bit depth of at least 24 bits 
 <details>
 <summary>How we measured playback</summary>
 
-These measurements are from the local v1.2.1 debug build, not v1.2.4. SONORA played a 30-second FLAC file in the background with the screen on. We reopened the file for each run in the order A–B–B–A–A–B, where A used native FLAC and B forced Media3.
+These measurements are from the local v1.2.1 debug build, not v1.2.5. SONORA played a 30-second FLAC file in the background with the screen on. We reopened the file for each run in the order A–B–B–A–A–B, where A used native FLAC and B forced Media3.
 
 After about four seconds of warm-up, we measured app CPU time over roughly eight seconds and sampled proportional set size (PSS). We checked that playback advanced and the wired headset stayed active. These measurements cover the app process. They cannot establish battery life, sound quality or the physical DAC rate.
 
@@ -160,7 +162,7 @@ Only SONORA was benchmarked on this phone; the other players are compared from t
 
 </details>
 
-**Known limitations** · Direct USB isochronous output and DAC Feature Unit volume are available only when the attached device exposes a supported UAC control path; UAC3 and a maintained DAC quirk database are not implemented. DSD/DoP playback, native high-resolution decoding for WAV, AIFF, ALAC, and APE, and UPnP/DLNA, SMB, or WebDAV library sources are not yet available. Bit-perfect status describes software/system evidence; SONORA cannot measure the physical DAC bit stream. Google Drive links must be shared as anyone-with-the-link, and very large files may hit Drive's download-warning page.
+**Known limitations** · Direct USB isochronous output and DAC Feature Unit volume are available only when the attached device exposes a supported UAC control path; UAC3 parsing is supported, but the DAC quirk table is not yet populated. DSD/DoP playback, native high-resolution decoding for WAV, AIFF, ALAC, and APE, and UPnP/DLNA, SMB, or WebDAV library sources are not yet available. Bit-perfect status describes software/system evidence; SONORA cannot measure the physical DAC bit stream. Google Drive links must be shared as anyone-with-the-link, and very large files may hit Drive's download-warning page.
 
 ## Build from source
 
