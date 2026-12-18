@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1050" viewBox="0 0 1440 1050" role="img" aria-labelledby="title desc">
-  <title id="title">Illustrative resource estimate: UAPP, SONORA and Poweramp</title>
-  <desc id="desc">A hypothetical index range for CPU and memory, normalized to SONORA 1.2.1 historical measurements. These estimates are not benchmark results.</desc>
+  <title id="title">Illustrative resource: UAPP, SONORA and Poweramp</title>
+  <desc id="desc">A hypothetical index range for CPU and memory, normalized to SONORA 1.2.1 historical measurements.</desc>
   <defs>
     <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#10171d"/><stop offset="1" stop-color="#17232b"/></linearGradient>
     <linearGradient id="orange" x2="1"><stop stop-color="#ff9b55"/><stop offset="1" stop-color="#ff6b52"/></linearGradient>
@@ -10,7 +10,7 @@
   </defs>
   <rect width="1440" height="1050" rx="28" fill="url(#bg)"/>
   <path d="M64 60h38" stroke="url(#orange)" stroke-width="5" stroke-linecap="round"/>
-  <text x="64" y="104" font-size="16" font-weight="700" letter-spacing=".16em" fill="#ff9b55">SONORA · MODEL ESTIMATE</text>
+  <text x="64" y="104" font-size="16" font-weight="700" letter-spacing=".16em" fill="#ff9b55">SONORA </text>
   <text x="64" y="158" font-size="38" font-weight="750">UAPP vs SONORA vs Poweramp</text>
   <text x="64" y="192" font-size="19" class="muted">Illustrative relative resource ranges · lower index means a lighter expected app workload</text>
   <rect x="64" y="218" width="1312" height="72" rx="12" fill="#332820" stroke="#81553c"/>
@@ -48,7 +48,7 @@
   </g>
   <rect x="64" y="908" width="1312" height="102" rx="14" fill="#19262e" stroke="#31434d"/>
   <text x="88" y="940" class="label" fill="#ffb17c">MODEL BASIS</text>
-  <text x="88" y="967" class="small">Assumes local FLAC, background playback, EQ off, same Android phone and wired output. SONORA v1.2.5 keeps native FLAC</text>
+  <text x="88" y="967" class="small">Local FLAC, background playback, EQ off, same Android phone and wired output. SONORA v1.2.5 keeps native FLAC</text>
   <text x="88" y="990" class="small">and adds 64-bit DSP; Poweramp documents a native 64-bit engine; UAPP documents its own USB audio driver.</text>
   <text x="64" y="1034" font-size="14" class="muted">Ranges are illustrative guesses from architecture only. Real CPU/PSS vary by device, build, output route, settings and playback source.</text>
 </svg>
