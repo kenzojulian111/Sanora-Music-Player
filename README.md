@@ -118,6 +118,12 @@ The **Hi-Res** badge identifies FLAC files with a bit depth of at least 24 bits 
 | DSD | No DSF/DFF or DoP support | DSF/DFF demux and DoP packing foundations; DSD playback is not yet connected to the playback pipeline |
 | Signal Path | Source and Android client stream details | Adds discovered USB DAC descriptors, capabilities and Bit-Perfect evidence |
 
+### Illustrative resource estimate: UAPP, SONORA and Poweramp
+
+![Illustrative CPU and memory estimate for UAPP, SONORA v1.2.5 and Poweramp. Ranges are simulated from documented audio-engine capabilities, not measured benchmarks.](docs/diagrams/audio-app-resource-estimate-uapp-sonora-poweramp.svg)
+
+This is a hypothetical model, not a device benchmark. Its index uses SONORA v1.2.1's historical FLAC result as 100 (21.49% app CPU and 236.5 MiB PSS). The ranges estimate possible relative load from the documented engine paths; they are not measured results for UAPP or Poweramp, or for SONORA v1.2.5. UAPP documents a custom USB audio driver ([official product page](https://www.extreamsd.com/index.php/products/usb-audio-player-pro)); Poweramp documents a native 64-bit engine and USB exclusive output ([official site](https://powerampapp.com/)).
+
 ### Historical playback benchmark: v1.0 vs v1.2.1
 
 ![Historical background playback benchmark on Redmi Note 13 Pro 5G. Median app CPU and memory for libFLAC and Media3, comparing SONORA v1.0 with v1.2.1.](docs/screenshots/redmi-audio-versions.png)
