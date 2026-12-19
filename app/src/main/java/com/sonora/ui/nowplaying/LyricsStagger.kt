@@ -22,21 +22,22 @@ internal class LyricsStagger {
         return distance * (glide.transform(t) - glide.transform(delayed))
     }
 
-    suspend fun follow(state: LazyListState, index: Int, durationMs: Int) {
+    suspend fun follow(state: LazyListState, index: Int, durationMs: Int, targetOffsetPx: Int = 0) {
         val target = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
         val contiguous = index == anchor + 1 && anchor >= 0
         anchor = index
         if (target == null) {
-            state.scrollToItem(index)
+            state.scrollToItem(index, scrollOffset = -targetOffsetPx)
             return
         }
-        if (target.offset == 0) return
-        distance = if (contiguous) target.offset.toFloat() else 0f
+        val travel = target.offset - targetOffsetPx
+        if (travel == 0) return
+        distance = if (contiguous) travel.toFloat() else 0f
         state.scroll {
             var moved = 0f
             try {
                 animate(0f, 1f, animationSpec = tween(durationMs, easing = LinearEasing)) { t, _ ->
-                    moved += scrollBy(target.offset * glide.transform(t) - moved)
+                    moved += scrollBy(travel * glide.transform(t) - moved)
                     progress.floatValue = t
                 }
             } finally {

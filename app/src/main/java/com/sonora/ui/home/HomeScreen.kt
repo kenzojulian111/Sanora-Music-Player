@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -31,10 +32,31 @@ import com.sonora.ytm.YtmShelfItem
 import com.sonora.ytm.YtmSong
 import com.sonora.ui.*
 import com.sonora.ui.library.*
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Velocity
+import com.sonora.ui.theme.LocalReducedEffects
+import com.sonora.ui.theme.SonoraMotion
+import com.sonora.ui.theme.SonoraTokens
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.lazy.rememberLazyListState
 import java.time.Year
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(
@@ -56,11 +78,64 @@ fun HomeScreen(
     val release = remember(library.tracks) { recentRelease(library.tracks) }
     val hires = remember(library.tracks) { spotlight(library.tracks, release) }
     var moodMessage by remember { mutableStateOf<String?>(null) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = LocalDockClearance.current), verticalArrangement = Arrangement.spacedBy(28.dp)) {
-        item {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    var homeFilter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("All") }
+    // Pull-to-reveal filter bar (spec §5.6 refinement): hidden by default,
+    // revealed only by overscroll pull-down at the top of the list. The slot
+    // height/alpha are driven in layout/graphicsLayer phases from reveal
+    // only, so scrubbing the pull never recomposes the home content.
+    val reveal = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val reducedNow by rememberUpdatedState(LocalReducedEffects.current)
+    val revealFullPx = with(androidx.compose.ui.platform.LocalDensity.current) { 72.dp.toPx() }
+    val filterHidden by remember { derivedStateOf { reveal.value <= 0.001f } }
+    val filterScroll = remember {
+        object : NestedScrollConnection {
+            var ticked = false
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                    val target = (reveal.value + (available.y * 0.55f) / revealFullPx).coerceIn(0f, 1f)
+                    scope.launch { reveal.snapTo(target) }
+                    val crossed = target >= 0.55f
+                    if (crossed && !ticked) { ticked = true; haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                    if (!crossed) ticked = false
+                }
+                return Offset.Zero
+            }
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source != NestedScrollSource.UserInput || reveal.value <= 0f || available.y >= 0f) return Offset.Zero
+                val consumed = maxOf(available.y, -reveal.value * revealFullPx)
+                scope.launch { reveal.snapTo((reveal.value + consumed / revealFullPx).coerceIn(0f, 1f)) }
+                return Offset(0f, consumed)
+            }
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                val target = if (reveal.value >= 0.55f) 1f else 0f
+                scope.launch {
+                    if (reducedNow) reveal.snapTo(target)
+                    else reveal.animateTo(target, spring(0.80f, 380f))
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Image(androidx.compose.ui.res.painterResource(com.sonora.R.drawable.sonora_logo), null, Modifier.size(34.dp))
                 Text("SONORA", Modifier.padding(start = 7.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                if (homeFilter != "All" && filterHidden) {
+                    // Active-filter safety indicator: the hidden bar must never
+                    // hide a non-default filter. Label reopens, × resets.
+                    Row(Modifier.padding(start = 8.dp).border(1.dp, SonoraTokens.AccentBorder, CircleShape)
+                        .padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(homeFilter, Modifier.clickable { scope.launch { reveal.animateTo(1f, spring(0.80f, 380f)) } }
+                            .semantics { contentDescription = "Filter $homeFilter active. Tap to open filters" },
+                            style = MaterialTheme.typography.labelSmall, color = SonoraTokens.Accent)
+                        Text("×", Modifier.clickable { homeFilter = "All" }.padding(horizontal = 4.dp)
+                            .semantics { contentDescription = "Reset filter to All" },
+                            style = MaterialTheme.typography.labelMedium, color = SonoraTokens.Accent)
+                    }
+                }
                 Spacer(Modifier.weight(1f))
                 Surface(
                     onClick = onWrapped,
@@ -68,20 +143,30 @@ fun HomeScreen(
                     color = Color.Transparent,
                     contentColor = Color.White,
                     modifier = Modifier.background(
-                        Brush.horizontalGradient(listOf(Color(0xFFE5488F), Color(0xFFB03A8F))),
+                        com.sonora.ui.theme.SonoraTokens.SurfaceGlassLight.copy(alpha = .52f),
                         CircleShape,
-                    ),
+                    ).border(1.dp, com.sonora.ui.theme.SonoraTokens.AccentBorder, CircleShape),
                 ) {
                     Row(Modifier.padding(horizontal = 12.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("REPLAY'${Year.now().value.toString().takeLast(2)}", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = Color.White)
+                        Text("REPLAY'${Year.now().value.toString().takeLast(2)}", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontFamily = androidx.compose.ui.text.font.FontFamily.Serif), color = Color.White)
                         Glyph(Symbol.Play, Modifier.padding(start = 4.dp).size(12.dp))
                     }
                 }
                 Spacer(Modifier.width(8.dp))
                 IconButton(onProfile, Modifier.size(42.dp)) { ProfileAvatar(profileAvatar, Modifier.size(38.dp)) }
             }
+        // Pull-to-reveal slot: height is measured from reveal in the layout
+        // phase only, so dragging the pull never recomposes home content.
+        Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp).layout { measurable, constraints ->
+            val h = (40.dp.toPx() * reveal.value).roundToInt().coerceAtLeast(0)
+            val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = h))
+            layout(placeable.width, h) { placeable.place(0, 0) }
+        }) {
+            HomeFilterBar(homeFilter, { homeFilter = it }, Modifier.fillMaxWidth().height(40.dp)
+                .graphicsLayer { alpha = reveal.value; translationY = (1f - reveal.value) * -8.dp.toPx() })
         }
-        item {
+    LazyColumn(Modifier.weight(1f).nestedScroll(filterScroll), contentPadding = PaddingValues(bottom = LocalDockClearance.current), verticalArrangement = Arrangement.spacedBy(28.dp)) {
+        if (homeFilter != "Streaming") item {
             SectionTitle("Top picks for you")
             val picks = rememberLazyListState()
             LazyRow(state = picks, flingBehavior = rememberSnapFlingBehavior(picks, SnapPosition.Start),
@@ -101,7 +186,10 @@ fun HomeScreen(
         // 16:9 cards for videos, a vertical list for songs, square covers
         // for albums/playlists. Playable items play in SONORA's engine;
         // browsable cards open through the shared YTM browse page.
-        ytmSections.forEachIndexed { sectionIndex, section ->
+        if (homeFilter == "All") item(key = "local-streaming-divider") {
+            HorizontalDivider(Modifier.padding(horizontal = 24.dp), color = Color.White.copy(alpha = .08f))
+        }
+        if (homeFilter != "Local") ytmSections.forEachIndexed { sectionIndex, section ->
             item(key = "ytm-section:" + section.title) {
                 Column(Modifier.padding(horizontal = 24.dp)) {
                     Text(section.title, style = MaterialTheme.typography.titleLarge)
@@ -163,7 +251,7 @@ fun HomeScreen(
                 }
             }
         }
-        if (ytmLibrary.liked.isNotEmpty() || ytmLibrary.playlists.isNotEmpty()) {
+        if (homeFilter != "Local" && (ytmLibrary.liked.isNotEmpty() || ytmLibrary.playlists.isNotEmpty())) {
             item(key = "ytm-library") {
                 SectionTitle("Your YouTube Music")
                 LazyRow(
@@ -228,7 +316,7 @@ fun HomeScreen(
                 if (columns.size > 1) Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.Center) { repeat(columns.size) { i -> Box(Modifier.padding(horizontal = 3.dp).size(4.dp).clip(CircleShape).background(if (pager.currentPage == i) Color.White else Color(0xFF45454C))) } }
             }
         }
-        item {
+        if (homeFilter != "Streaming") item {
             var moodExpanded by remember { mutableStateOf(false) }
             Row(Modifier.padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Find your mood", Modifier.weight(1f).padding(start = 24.dp), style = MaterialTheme.typography.titleLarge)
@@ -258,7 +346,7 @@ fun HomeScreen(
                 }
             }
         }
-        item {
+        if (homeFilter != "Streaming") item {
             Row(Modifier.padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Albums & singles", Modifier.weight(1f).padding(start = 24.dp), style = MaterialTheme.typography.titleLarge)
                 TextButton(onAlbums) { Text("Show all") }
@@ -272,10 +360,60 @@ fun HomeScreen(
             }
         }
     }
+    }
     moodMessage?.let { message -> AlertDialog(onDismissRequest = { moodMessage = null }, title = { Text("Your local collection") }, text = { Text(message) }, confirmButton = { TextButton({ moodMessage = null }) { Text("Done") } }) }
 }
 
 @Composable private fun SectionTitle(title: String) { Text(title, Modifier.padding(start = 24.dp, end = 24.dp, bottom = 14.dp), style = MaterialTheme.typography.titleLarge) }
+
+/** Glass capsule filter bar with a sliding champagne-gold active pill (no checkmarks). */
+@Composable
+private fun HomeFilterBar(selected: String, onSelect: (String) -> Unit, modifier: Modifier = Modifier) {
+    val labels = listOf("All", "Local", "Streaming")
+    val selIndex = labels.indexOf(selected).coerceAtLeast(0)
+    val reduced = LocalReducedEffects.current
+    val pillPos by animateFloatAsState(
+        targetValue = selIndex.toFloat(),
+        animationSpec = if (reduced) tween(120) else SonoraMotion.springSpatial(),
+        label = "home filter pill",
+    )
+    BoxWithConstraints(
+        modifier.clip(CircleShape)
+            .background(SonoraTokens.SurfaceGlassLight.copy(alpha = .52f), CircleShape)
+            .border(1.dp, Color.White.copy(alpha = .10f), CircleShape),
+    ) {
+        val segW = maxWidth / 3
+        Box(
+            Modifier.fillMaxHeight().width(segW)
+                .offset { androidx.compose.ui.unit.IntOffset((pillPos * segW.roundToPx()).roundToInt(), 0) }
+                .padding(vertical = 3.dp),
+        ) {
+            Box(
+                Modifier.fillMaxSize()
+                    .background(SonoraTokens.AccentContainer, CircleShape)
+                    .border(SonoraTokens.AccentBorderWidth, SonoraTokens.AccentBorder, CircleShape),
+            )
+        }
+        Row(Modifier.fillMaxSize()) {
+            labels.forEachIndexed { index, label ->
+                val active = selected == label
+                Box(
+                    Modifier.weight(1f).fillMaxHeight()
+                        .clickable { onSelect(label) }
+                        .semantics { role = Role.Tab; this.selected = active; contentDescription = label },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal),
+                        color = if (active) SonoraTokens.Accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
 
 @Composable private fun FeatureCard(eyebrow: String, title: String, subtitle: String, tracks: List<Track>, tint: Color, onClick: () -> Unit) {
     val cover = remember(tracks) { if (tracks.isEmpty()) null else tracks.albumCover() }
@@ -386,6 +524,7 @@ private fun YtmShelfItem.coverTrack(): Track =
 /** One vertical song/video row: widescreen thumb for videos, square cover for songs. */
 @Composable private fun YtmListRow(item: YtmShelfItem, onTap: () -> Unit, onEnqueue: (Boolean) -> Unit) {
     var menu by remember(item.videoId, item.browseId, item.title) { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onTap).padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -410,6 +549,11 @@ private fun YtmShelfItem.coverTrack(): Track =
                 DropdownMenu(menu, { menu = false }) {
                     DropdownMenuItem(text = { Text("Play next") }, onClick = { onEnqueue(true); menu = false })
                     DropdownMenuItem(text = { Text("Add to queue") }, onClick = { onEnqueue(false); menu = false })
+                    DropdownMenuItem(text = { Text("Download for offline") }, onClick = {
+                        com.sonora.data.YtmDownloadWorker.enqueue(context, item.toYtmSong().toTrack())
+                        android.widget.Toast.makeText(context, "Download queued", android.widget.Toast.LENGTH_SHORT).show()
+                        menu = false
+                    })
                 }
             }
         }

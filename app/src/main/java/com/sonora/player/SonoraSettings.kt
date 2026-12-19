@@ -1,6 +1,7 @@
 package com.sonora.player
 
-enum class PlayerTheme { Default, Vinyl, Poster }
+enum class PlayerTheme { Default, Vinyl, Poster, Video }
+enum class OfflineShuffleMode { RANDOM, BY_GENRE }
 
 data class SonoraSettings(
     val forceMedia3Fallback: Boolean = false,
@@ -8,9 +9,13 @@ data class SonoraSettings(
     val pauseOnHeadsetDisconnect: Boolean = true,
     val showReplayGainInfo: Boolean = false,
     val dynamicArtworkTint: Boolean = true,
+    val pureAmoled: Boolean = false,
     val reducedEffects: Boolean = false,
     val playerTheme: PlayerTheme = PlayerTheme.Vinyl,
     val showTechnicalSpecs: Boolean = true,
     /** Global animation speed multiplier (0.5x–2x); see SonoraAppMotion. */
     val animationSpeed: Float = 1f,
+    /** Adaptive rendering profile: "Ultra" | "Balanced" (default) | "Performance". */
+    val renderProfile: String = "Balanced",
+    val offlineShuffleMode: OfflineShuffleMode = OfflineShuffleMode.RANDOM,
 )

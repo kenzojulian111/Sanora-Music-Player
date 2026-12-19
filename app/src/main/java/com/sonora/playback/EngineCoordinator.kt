@@ -26,6 +26,7 @@ object PlaybackRuntime {
     internal val nativeLowLatency = MutableStateFlow(false)
     val gaplessPreopen = MutableStateFlow(true)
     val pauseOnNoisy = MutableStateFlow(true)
+    val offlineShuffleMode = MutableStateFlow(com.sonora.player.OfflineShuffleMode.RANDOM)
     /** Attached USB audio-class devices with parsed UAC descriptors (permission-dependent). */
     val usbAudio = MutableStateFlow<List<com.sonora.core.audio.usb.UsbAudioDeviceInfo>>(emptyList())
     var usbRouteManager: com.sonora.core.audio.usb.UsbAudioRouteManager? = null

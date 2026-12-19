@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.scale
+import com.sonora.ui.theme.SonoraTokens
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
@@ -34,7 +35,7 @@ internal data class LockscreenPalette(
             top = Color(0xFF17171C),
             middle = Color(0xFF101014),
             bottom = Color(0xFF070709),
-            accent = Color(0xFFD8B76A),
+            accent = SonoraTokens.Accent,
             onAccent = Color(0xFF1B170D),
             text = Color(0xFFF5F5F7),
             secondary = Color(0xA6F5F5F7),
@@ -84,7 +85,7 @@ internal data class LockscreenPalette(
             val light = luminance / counted > 0.52
             return if (light) {
                 val text = hslColor(hue, sat * 0.28f, 0.12f)
-                val accent = hslColor(hue, sat, 0.38f)
+                val accent = SonoraTokens.Accent
                 LockscreenPalette(
                     top = hslColor(hue, sat * 0.50f, 0.94f),
                     middle = hslColor(hue, sat * 0.55f, 0.87f),
@@ -99,7 +100,7 @@ internal data class LockscreenPalette(
                 )
             } else {
                 val text = Color(0xFFF7F6FA)
-                val accent = hslColor(hue, sat, 0.66f)
+                val accent = SonoraTokens.Accent
                 LockscreenPalette(
                     top = hslColor(hue, sat * 0.50f, 0.22f),
                     middle = hslColor(hue, sat * 0.55f, 0.13f),

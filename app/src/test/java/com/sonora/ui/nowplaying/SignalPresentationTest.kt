@@ -84,11 +84,11 @@ class SignalPresentationTest {
             platformRoute = PlatformRouteInfo(eqSlot = 1),
         )
         val estimate = ytm.fidelityScore()
-        // Media3 transport 10 + lossy decode 6 + EQ 10 + hardware rate unknown 5 = 31
-        assertEquals(69, estimate.score)
-        assertEquals("Reduced fidelity", estimate.label)
-        assertEquals("Modified", estimate.badge)
-        assertEquals(31, estimate.deductions.sumOf { it.second })
+        // Missing precision, sharing and hardware-rate data leaves the score unverified.
+        assertEquals(null, estimate.score)
+        assertEquals("Incomplete telemetry", estimate.label)
+        assertEquals("Unverified", estimate.badge)
+        assertEquals(26, estimate.deductions.sumOf { it.second })
     }
 
     @Test fun fidelityScoreHasNoScoreWithoutAnOpenStream() {

@@ -2,7 +2,12 @@ package com.sonora.ui.nowplaying
 
 import android.graphics.Bitmap
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -44,6 +49,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.sonora.player.PlayerTheme
 import com.sonora.ui.CoverBitmap
+import com.sonora.ui.components.liquidGlass
+import com.sonora.ui.components.dockGlass
+import com.sonora.ui.components.backdrop.backdrops.rememberLayerBackdrop
+import com.sonora.ui.components.backdrop.backdrops.layerBackdrop
 import com.sonora.ui.theme.LocalReducedEffects
 
 private val discCache = android.util.LruCache<DiscTexture, ImageBitmap>(2)
@@ -66,8 +75,18 @@ private data class DiscTexture(val edge: Int, val density: Float, val tint: Colo
 
 @Composable
 internal fun PlayerCover(cover: Bitmap?, modifier: Modifier) {
-    Crossfade(cover, modifier, animationSpec = tween(if (LocalReducedEffects.current) 90 else 260), label = "album image") {
-        CoverBitmap(it, Modifier.fillMaxSize(), 0.dp)
+    val reduced = LocalReducedEffects.current
+    AnimatedContent(
+        targetState = cover,
+        modifier = modifier,
+        transitionSpec = {
+            if (reduced) fadeIn(tween(120)) togetherWith fadeOut(tween(90))
+            else (fadeIn(tween(420)) + scaleIn(tween(460), initialScale = .92f)) togetherWith
+                (fadeOut(tween(250)) + scaleOut(tween(300), targetScale = 1.04f))
+        },
+        label = "artwork track transition",
+    ) { artwork ->
+        CoverBitmap(artwork, Modifier.fillMaxSize(), 0.dp)
     }
 }
 
@@ -158,18 +177,23 @@ internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, tra
 }
 
 @Composable
-internal fun PlayerThemeSheet(applied: PlayerTheme, cover: Bitmap?, title: String, artist: String, dismiss: () -> Unit, apply: (PlayerTheme) -> Unit) {
+internal fun PlayerThemeSheet(applied: PlayerTheme, cover: Bitmap?, title: String, artist: String, videoAvailable: Boolean?, dismiss: () -> Unit, apply: (PlayerTheme) -> Unit) {
     val choices = PlayerTheme.entries
     val pager = rememberPagerState(initialPage = applied.ordinal) { choices.size }
     val scope = rememberCoroutineScope()
     val reduced = LocalReducedEffects.current
+    val deckBackdrop = rememberLayerBackdrop()
     fun select(index: Int) {
         scope.launch { if (reduced) pager.scrollToPage(index) else pager.animateScrollToPage(index) }
     }
     Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
         CompositionLocalProvider(LocalContentColor provides Color.White) {
+        Box(Modifier.fillMaxSize().layerBackdrop(deckBackdrop), contentAlignment = Alignment.Center) {
+        val sheetShape = RoundedCornerShape(26.dp)
         Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(.94f).fillMaxHeight(.92f).wrapContentHeight()
-            .background(Color.Black, RoundedCornerShape(26.dp)).padding(vertical = 12.dp),
+            .dockGlass(sheetShape, deckBackdrop, allowRefraction = false).clip(sheetShape)
+            .background(Color.White.copy(alpha=.12f),sheetShape)
+            .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(.32f),Color.White.copy(.08f))), sheetShape).padding(vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Now Playing layout", style = MaterialTheme.typography.titleMedium, color = Color.White)
             BoxWithConstraints(Modifier.weight(1f, fill = false).fillMaxWidth()) {
@@ -178,24 +202,38 @@ internal fun PlayerThemeSheet(applied: PlayerTheme, cover: Bitmap?, title: Strin
                 HorizontalPager(pager, Modifier.height(height), pageSize = PageSize.Fixed(width), pageSpacing = 8.dp,
                     contentPadding = PaddingValues(horizontal = (maxWidth - width) / 2)) { index ->
                     val theme = choices[index]
+                    val videoDisabled = theme == PlayerTheme.Video && videoAvailable != true
                     val shape = RoundedCornerShape(18.dp)
                     Box(Modifier.fillMaxSize().graphicsLayer {
                         val distance = abs(pager.currentPage - index + pager.currentPageOffsetFraction).coerceAtMost(1f)
                         scaleX = if (reduced) 1f else 1f - distance * .05f
                         scaleY = scaleX
-                        alpha = 1f - distance * .25f
-                    }.clip(shape).background(Color(0xFF252529)).clickable { select(index) }
+                        alpha = (1f - distance * .25f) * if (videoDisabled) .58f else 1f
+                    }.clip(shape).dockGlass(shape, deckBackdrop).clickable(enabled = !videoDisabled) { select(index) }
                         .border(2.dp, if (index == pager.currentPage) Color.White else Color.Transparent, shape)) {
                         CoverBitmap(cover, Modifier.fillMaxWidth().fillMaxHeight(if (theme == PlayerTheme.Default) .65f else 1f), 0.dp)
-                        Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Black.copy(if (theme == PlayerTheme.Vinyl) .55f else .06f), Color.Black.copy(.88f)))))
+                        Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(
+                            Color.Black.copy(if (theme == PlayerTheme.Vinyl) .32f else .04f),
+                            Color.Transparent, Color.Black.copy(.62f),
+                        ))))
                         if (theme == PlayerTheme.Vinyl) VinylDeck(cover, true, Modifier.fillMaxWidth().height(height * .58f), suspended = true)
-                        if (height >= 200.dp) Column(Modifier.align(Alignment.BottomStart).padding(horizontal = width * .09f).padding(bottom = height * .23f)) {
-                            Text(title, maxLines = 1, style = MaterialTheme.typography.labelMedium, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                            Text(artist, maxLines = 1, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(.72f), overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        if (theme == PlayerTheme.Video) Column(Modifier.align(Alignment.Center), horizontalAlignment=Alignment.CenterHorizontally) {
+                            Text("VIDEO", color=Color.White, style=MaterialTheme.typography.titleLarge)
+                            Text(if (videoAvailable == false) "No music video available" else "Music video", color=Color.White.copy(.72f), style=MaterialTheme.typography.labelSmall)
                         }
-                        if (theme != PlayerTheme.Default) Column(Modifier.align(Alignment.CenterEnd).padding(end=width*.04f, top=height*.24f), verticalArrangement=Arrangement.spacedBy(width*.025f)) {
-                            for (icon in listOf(Symbol.More, Symbol.Heart, Symbol.Previous, Symbol.Play, Symbol.Next)) {
-                                Box(Modifier.size(width*.115f).background(Color.White.copy(.16f), CircleShape), contentAlignment=Alignment.Center) {
+                        if (height >= 200.dp) Column(Modifier.align(Alignment.BottomStart).padding(horizontal = width * .09f).padding(bottom = height * .23f)) {
+                            Column(Modifier.liquidGlass(RoundedCornerShape(12.dp), Color(0xB818181C))
+                                .padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                Text(title, maxLines = 1, style = MaterialTheme.typography.labelMedium, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                Text(artist, maxLines = 1, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(.72f), overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            }
+                        }
+                        if (theme != PlayerTheme.Default && theme != PlayerTheme.Video) Column(Modifier.align(Alignment.CenterEnd)
+                            .dockGlass(RoundedCornerShape(999.dp),deckBackdrop,allowRefraction=false).clip(RoundedCornerShape(999.dp))
+                            .background(Color.White.copy(.12f),RoundedCornerShape(999.dp)).padding(vertical=width*.025f),
+                            verticalArrangement=Arrangement.spacedBy(width*.025f)) {
+                            for (icon in listOf(Symbol.More, Symbol.Star, Symbol.Previous, Symbol.Play, Symbol.Next)) {
+                                Box(Modifier.size(width*.115f).liquidGlass(RoundedCornerShape(width*.06f), Color.White.copy(alpha=.10f)), contentAlignment=Alignment.Center) {
                                     Glyph(icon, Modifier.size(width*.072f))
                                 }
                             }
@@ -205,24 +243,27 @@ internal fun PlayerThemeSheet(applied: PlayerTheme, cover: Bitmap?, title: Strin
                     }
                 }
             }
-            Box(Modifier.padding(horizontal = 16.dp).background(Color(0xFF1C1C1E), CircleShape).padding(3.dp)) {
+            Box(Modifier.padding(horizontal = 16.dp).background(Color.White.copy(.12f), CircleShape)
+                .border(.75.dp, Color.White.copy(.18f), CircleShape).padding(3.dp)) {
                 Box(Modifier.fillMaxWidth(1f / choices.size).height(40.dp).graphicsLayer {
                     translationX = size.width * (pager.currentPage + pager.currentPageOffsetFraction)
-                }.background(Color(0xFF636366), CircleShape))
+                }.background(Color(0xFFE3C57E).copy(alpha=.20f), CircleShape))
                 Row {
                     choices.forEachIndexed { index, theme ->
                         Box(Modifier.weight(1f).height(40.dp).clip(CircleShape)
                             .selectable(index == pager.currentPage, role = Role.RadioButton) { select(index) }, contentAlignment = Alignment.Center) {
-                            Text(theme.name, color = Color.White, style = MaterialTheme.typography.labelLarge)
+                            Text(theme.name, color = if (index == pager.currentPage) Color(0xFFE3C57E) else Color.White, style = MaterialTheme.typography.labelMedium, maxLines=1)
                         }
                     }
                 }
             }
+            if (videoAvailable == false) Text("No music video available for this track.", Modifier.padding(horizontal=16.dp), color=Color.White.copy(.72f), style=MaterialTheme.typography.bodySmall)
             Row(Modifier.align(Alignment.End).padding(end = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(dismiss) { Text("Cancel", color = Color.White) }
-                Button({ apply(choices[pager.currentPage]) }, enabled = !pager.isScrollInProgress,
+                Button({ apply(choices[pager.currentPage]) }, enabled = !pager.isScrollInProgress && (choices[pager.currentPage] != PlayerTheme.Video || videoAvailable == true),
                     colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)) { Text("Apply") }
             }
+        }
         }
         }
     }

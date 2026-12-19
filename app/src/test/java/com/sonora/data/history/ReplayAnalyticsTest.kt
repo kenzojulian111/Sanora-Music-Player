@@ -18,16 +18,21 @@ class ReplayAnalyticsTest {
  @Test fun rangesUseLocalCalendarYearBoundaries() {
   val now=ZonedDateTime.of(2026,12,12,12,0,0,0,ZoneId.of("Asia/Singapore"))
   val wrapped=ReplayRange(2026)
-  assertEquals("Wrapped '26",wrapped.subtitle)
+  assertEquals("REPLAY'26",wrapped.subtitle)
   assertEquals("2026-01-01T00:00+08:00[Asia/Singapore]",java.time.Instant.ofEpochMilli(wrapped.since(now)).atZone(now.zone).toString())
   assertEquals("2027-01-01T00:00+08:00[Asia/Singapore]",java.time.Instant.ofEpochMilli(wrapped.until(now)).atZone(now.zone).toString())
   assertEquals(0L,ReplayRange.Lifetime.since(now));assertEquals(Long.MAX_VALUE,ReplayRange.Lifetime.until(now))
  }
  @Test fun onlyMeaningfulListeningProducesEvents() {
-  val a=MeaningfulPlayAccumulator();a.begin("a",1000)
-  assertNull(a.add("a",10000,11000));val result=a.add("a",5000,16000)!!
-  assertEquals(15000,result.first.listenedDurationMs);assertEquals(15000L,result.second)
-  assertEquals(10000L,a.add("a",10000,26000)!!.second)
+  // Spec §7: >=30s or >=50% of duration, whichever is shorter.
+  val a=MeaningfulPlayAccumulator();a.begin("a",1000,240000)
+  assertNull(a.add("a",20000,11000));val result=a.add("a",10000,160000)!!
+  assertEquals(30000,result.first.listenedDurationMs);assertEquals(30000L,result.second)
+  assertEquals(10000L,a.add("a",10000,260000)!!.second)
+  // Short track: 50% (20s of 40s) is the threshold, not the full 30s.
+  val b=MeaningfulPlayAccumulator();b.begin("b",1000,40000)
+  assertNull(b.add("b",19999,2000,40000));val short=b.add("b",1,2001,40000)!!
+  assertEquals(20000,short.first.listenedDurationMs)
  }
  @Test fun durationLabels() {assertEquals("3h 2m",durationLabel(3*60*60*1000L+2*60*1000));assertEquals("15m",durationLabel(15*60*1000L))}
  @Test fun streamedTracksCountFromSnapshotWithoutLibraryTrack() {

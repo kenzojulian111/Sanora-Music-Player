@@ -45,8 +45,8 @@ android {
   manifestPlaceholders["redirectSchemeName"] = "https"
   minSdk = 26
   targetSdk = 36
-  versionCode = 9
-  versionName = "1.2.5"
+  versionCode = 10
+  versionName = "1.5.0"
   ndk {
    // Two release variants: ARM64-only (default) and Universal (all ABIs).
    // build-release.ps1 builds both; -PsonoraUniversal=true selects Universal.
@@ -67,6 +67,11 @@ android {
   }
  }
  buildTypes {
+  debug {
+   // Use SONORA's local release key for the on-device debug helper so it can
+   // update the installed app in place without clearing its library data.
+   if (hasReleaseKey) signingConfig = signingConfigs.getByName("release")
+  }
   release {
    isMinifyEnabled = true
    isShrinkResources = true
@@ -109,6 +114,8 @@ dependencies {
  implementation("androidx.room:room-runtime:2.8.4")
  implementation("androidx.room:room-ktx:2.8.4")
  implementation("androidx.work:work-runtime-ktx:2.12.0")
+ implementation("androidx.documentfile:documentfile:1.0.1")
+ implementation("androidx.datastore:datastore-preferences:1.3.0")
  ksp("androidx.room:room-compiler:2.8.4")
  implementation(platform("androidx.compose:compose-bom:2025.11.01"))
  implementation("androidx.activity:activity-compose:1.12.0")

@@ -11,6 +11,7 @@ internal data class OfflineLyrics(
     val romanized: Map<Int,String> = emptyMap(),
 ) {
     val synced get() = lines.firstOrNull()?.timeMs?.let { it >= 0 } == true
+    val hasTrueWordSync get() = lines.any { it.hasTrueWordSync }
 }
 
 /** Provider try-order for automatic detection: word-synced sources first, plain-text last. */
@@ -36,17 +37,21 @@ internal suspend fun LibraryDao.loadLyricsAuto(
     val local = loadLyrics(track, LyricsSource.Local, fetch = false, romaji = romaji, furigana = furigana)
     if (local.lines.any { it.text.isNotBlank() }) return local
     var lastError: Exception? = null
+    var lineOnlyFallback: OfflineLyrics? = null
     for (source in autoLyricsOrder) {
         try {
             val loaded = loadLyrics(track, source, fetch = true, romaji = romaji, refresh = refresh, furigana = furigana)
-            if (loaded.lines.any { it.text.isNotBlank() }) return loaded
+            if (loaded.lines.any { it.text.isNotBlank() }) {
+                if (loaded.hasTrueWordSync) return loaded
+                if (lineOnlyFallback == null) lineOnlyFallback = loaded
+            }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             lastError = failure
         }
     }
-    throw lastError ?: error("No lyrics found")
+    return lineOnlyFallback ?: throw (lastError ?: error("No lyrics found"))
 }
 
 internal fun lyricLines(raw: String) = LrcParser.parse(raw).ifEmpty {

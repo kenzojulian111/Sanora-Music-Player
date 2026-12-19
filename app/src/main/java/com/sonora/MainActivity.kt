@@ -29,16 +29,24 @@ import com.sonora.player.PlayerViewModel
 import com.sonora.ui.SonoraAppScaffold
 import com.sonora.ui.theme.SonoraAppMotion
 import com.sonora.ui.theme.SonoraTheme
+import com.sonora.ui.theme.SonoraRenderQualityMonitor
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    companion object { const val ACTION_OPEN_NOW_PLAYING = "com.sonora.action.OPEN_NOW_PLAYING" }
+    private var openNowPlayingRequest by mutableIntStateOf(0)
     private var systemScaleObserver: ContentObserver? = null
     private lateinit var usbAudio: com.sonora.core.audio.usb.UsbAudioRouteManager
     private var usbJob: Job? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent?.action == ACTION_OPEN_NOW_PLAYING) openNowPlayingRequest++
+        SonoraRenderQualityMonitor.attach(window)
         enableEdgeToEdge(statusBarStyle=SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),navigationBarStyle=SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
+        @Suppress("DEPRECATION")
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        if (android.os.Build.VERSION.SDK_INT >= 29) window.isStatusBarContrastEnforced = false
         volumeControlStream=android.media.AudioManager.STREAM_MUSIC
         // USB DAC discovery lives with the visible UI (permission dialogs need
         // a foreground activity); the service path keeps using Android's USB
@@ -68,6 +76,8 @@ class MainActivity : ComponentActivity() {
                 hasPermission = allowed
                 if (allowed) model.permissionGranted() else model.permissionLost()
             }
+            var notificationPermissionRequested by rememberSaveable { mutableStateOf(false) }
+            val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
             DisposableEffect(owner, permission) {
                 val observer = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_RESUME) {
@@ -80,6 +90,14 @@ class MainActivity : ComponentActivity() {
             }
             val library by model.library.collectAsStateWithLifecycle()
             val playback = model.playback.collectAsStateWithLifecycle()
+            LaunchedEffect(playback.value.currentId, playback.value.playing) {
+                if (Build.VERSION.SDK_INT >= 33 && playback.value.currentId != null && playback.value.playing &&
+                    !notificationPermissionRequested &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    notificationPermissionRequested = true
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
             val signal by model.diagnostics.collectAsStateWithLifecycle(com.sonora.core.audio.AudioSignalPathDiagnostics())
             val backend by model.backend.collectAsStateWithLifecycle()
             val appSettings by model.settings.collectAsStateWithLifecycle()
@@ -90,7 +108,13 @@ class MainActivity : ComponentActivity() {
             val folderPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {uri -> uri?.let(model::addFolder)}
             val backupExportPicker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {uri -> uri?.let(model::exportBackup)}
             val backupImportPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri -> uri?.let(model::importBackup)}
-            SonoraTheme(appSettings.reducedEffects) {
+            // Performance profile forces the reduced-effects path (spec §9.2);
+            // it never overrides an explicit reducedEffects choice either way.
+            SonoraTheme(
+                reducedEffects = appSettings.reducedEffects,
+                pureAmoled = appSettings.pureAmoled,
+                renderProfile = appSettings.renderProfile,
+            ) {
                 SonoraAppScaffold(library,playback,signal,backend,hasPermission,
                     onPermission={launcher.launch(permission)},
                     onSettings={startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,"package:$packageName".toUri()))},
@@ -103,12 +127,17 @@ class MainActivity : ComponentActivity() {
                     appSettings=appSettings,backupStatus=backupStatus,onAppSettings=model::updateSettings,onFullRescan=model::fullRescan,
                     onExportBackup={backupExportPicker.launch("sonora-local-backup.json")},onImportBackup={backupImportPicker.launch(arrayOf("application/json","text/json","*/*"))},
                     ytmSearch=model.ytmSearch,ytmHome=model.ytmHome,ytmBrowse=model.ytmBrowse,ytmLibrary=model.ytmLibrary,ytmExplore=model.ytmExplore,addonSearch=model.addonSearch,driveSearch=model.driveSearch,updateInfo=model.updateAvailable,onDismissUpdate=model::dismissUpdate,
-                    onRefreshYtmHome={model.refreshYtmHome()},onRefreshYtmLibrary={model.refreshYtmLibrary()},onRefreshYtmExplore={model.refreshYtmExplore()},onLoadYtmBrowse=model::loadYtmBrowse,onEnqueueTrack=model::enqueueTrack,onFillSimilarQueue=model::fillQueueWithSimilar)
+                    onRefreshYtmHome={model.refreshYtmHome()},onRefreshYtmLibrary={model.refreshYtmLibrary()},onRefreshYtmExplore={model.refreshYtmExplore()},onLoadYtmBrowse=model::loadYtmBrowse,onEnqueueTrack=model::enqueueTrack,onFillSimilarQueue=model::fillQueueWithSimilar,
+                    openNowPlayingRequest=openNowPlayingRequest)
             }
         }
     }
-    override fun onNewIntent(intent: Intent) {super.onNewIntent(intent);setIntent(intent);diagnosticIntent(intent)}
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent);setIntent(intent);diagnosticIntent(intent)
+        if (intent.action == ACTION_OPEN_NOW_PLAYING) openNowPlayingRequest++
+    }
     override fun onDestroy() {
+        SonoraRenderQualityMonitor.detach(window)
         usbJob?.cancel(); usbJob = null
         if (::usbAudio.isInitialized) {
             if (com.sonora.playback.PlaybackRuntime.usbRouteManager === usbAudio) com.sonora.playback.PlaybackRuntime.usbRouteManager = null

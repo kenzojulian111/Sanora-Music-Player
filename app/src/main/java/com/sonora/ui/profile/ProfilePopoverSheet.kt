@@ -109,8 +109,8 @@ fun ProfilePopoverSheet(
                     }
                 }
                 HorizontalDivider(color = Color.White.copy(alpha = .09f))
-                ProfileAction("Wrapped '" + Year.now().value.toString().takeLast(2), "Your year in local listening", Symbol.History, onWrapped)
-                ProfileAction("Rescan Local Folders", if (scanning) scanMessage.ifBlank { "Scanning local music…" } else "Check saved SAF folders for changes", Symbol.Refresh, onRescan, enabled = !scanning)
+                ProfileAction("REPLAY'" + Year.now().value.toString().takeLast(2), "Your year in local listening", Symbol.History, onWrapped)
+                ProfileAction("Rescan Local Folders", if (scanning) scanMessage.ifBlank { "Scanning local music…" } else "Check saved folders for changes", Symbol.Refresh, onRescan, enabled = !scanning)
                 if (scanning) LinearProgressIndicator(Modifier.fillMaxWidth())
                 // YouTube Music account switching, in the same popover: pick
                 // the active login/channel, add another, or manage them all

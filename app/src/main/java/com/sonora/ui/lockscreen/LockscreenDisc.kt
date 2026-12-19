@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -417,7 +418,7 @@ private fun ControlRail(
         RailButton(Symbol.Next, "Next track", palette.accent, onNext)
         RailButton(if (playing) Symbol.Pause else Symbol.Play, if (playing) "Pause" else "Play", palette.accent, onToggle)
         RailButton(Symbol.Previous, "Previous track", palette.accent, onPrevious)
-        RailHeart(liked, if (liked) Color(0xFFE6455A) else palette.accent, onFavorite)
+        RailFavorite(liked, palette.accent, onFavorite)
     }
 }
 
@@ -434,32 +435,17 @@ private fun RailButton(symbol: Symbol, label: String, tint: Color, onClick: () -
     }
 }
 
-/** Solid heart once liked, outline before: the reference's filled red heart. */
+/** Favorite state uses the same star and brand accent across every screen. */
 @Composable
-private fun RailHeart(liked: Boolean, tint: Color, onClick: () -> Unit) {
+private fun RailFavorite(liked: Boolean, tint: Color, onClick: () -> Unit) {
     val label = if (liked) "Remove favorite" else "Favorite"
     Box(
         Modifier.size(54.dp)
             .liquidGlass(CircleShape, Color.White.copy(alpha = .13f))
             .clickable(onClickLabel = label, onClick = onClick)
-            .semantics { contentDescription = label },
+            .semantics { contentDescription = label; stateDescription = if (liked) "Active" else "Inactive" },
         contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.size(27.dp)) {
-            val w = size.width
-            val h = size.height
-            val heart = androidx.compose.ui.graphics.Path().apply {
-                moveTo(w * .5f, h * .88f)
-                cubicTo(w * .10f, h * .60f, w * .06f, h * .34f, w * .22f, h * .20f)
-                cubicTo(w * .35f, h * .08f, w * .47f, h * .15f, w * .5f, h * .27f)
-                cubicTo(w * .53f, h * .15f, w * .65f, h * .08f, w * .78f, h * .20f)
-                cubicTo(w * .94f, h * .34f, w * .90f, h * .60f, w * .5f, h * .88f)
-                close()
-            }
-            if (liked) drawPath(heart, tint)
-            else drawPath(heart, tint, style = Stroke(width = 2.dp.toPx()))
-        }
-    }
+    ) { Glyph(Symbol.Star, Modifier.size(27.dp),) }
 }
 
 @Composable
@@ -518,11 +504,7 @@ private fun LockLyricsSheet(
     val stagger = remember(lyrics) { com.sonora.ui.nowplaying.LyricsStagger() }
     val reduced = LocalReducedEffects.current
     val density = LocalDensity.current
-    val blur = remember(density, reduced) {
-        val radius = with(density) { 2.4.dp.toPx() }
-        if (reduced || android.os.Build.VERSION.SDK_INT < 31) null
-        else androidx.compose.ui.graphics.BlurEffect(radius, radius, androidx.compose.ui.graphics.TileMode.Decal)
-    }
+    val blurRadii = listOf(1.2.dp, 2.6.dp, 4.2.dp)
     var following by remember { mutableStateOf(true) }
     // Grabbing the list takes it out of follow mode; the header offers a way back.
     LaunchedEffect(listState) {
@@ -545,7 +527,8 @@ private fun LockLyricsSheet(
                 if (lines.isEmpty() || !following || active !in lines.indices) return@LaunchedEffect
                 val gap = lines.getOrNull(active + 1)?.let { it.timeMs - lines[active].timeMs } ?: 1000L
                 if (reduced) listState.scrollToItem(active)
-                else stagger.follow(listState, active, (gap * .75).toInt().coerceIn(150, 580))
+                else stagger.follow(listState, active, (gap * .75).toInt().coerceIn(150, 580),
+                    listState.layoutInfo.viewportStartOffset + with(density) { anchor.roundToPx() })
             }
             LazyColumn(
                 state = listState,
@@ -560,9 +543,12 @@ private fun LockLyricsSheet(
                         synced = synced,
                         active = index == active,
                         highlighted = index == active,
-                        blur = blur,
                         position = position,
                         lag = { stagger.lagOf(index) },
+                        listState = listState,
+                        itemIndex = index,
+                        focused = index == active,
+                        manuallyScrolling = listState.isScrollInProgress && !following,
                     ) {
                         onSeek(line.timeMs.coerceIn(0, durationMs.coerceAtLeast(0)))
                         following = true

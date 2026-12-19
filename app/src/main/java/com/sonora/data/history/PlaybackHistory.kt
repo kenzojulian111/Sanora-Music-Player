@@ -23,7 +23,7 @@ data class PlaybackHistoryEntity(@PrimaryKey val eventId: String,val trackId: St
 /** Calendar years are local-midnight windows with an exclusive upper bound. */
 data class ReplayRange(val year: Int?) {
  val label: String get() = year?.toString() ?: "All-Time"
- val subtitle: String get() = year?.let { "Wrapped '${it.toString().takeLast(2)}" } ?: "All-Time"
+ val subtitle: String get() = year?.let { "REPLAY'${it.toString().takeLast(2)}" } ?: "All-Time"
  fun since(now: ZonedDateTime=ZonedDateTime.now()): Long = year?.let {
   LocalDate.of(it,1,1).atStartOfDay(now.zone).toInstant().toEpochMilli()
  } ?: 0
@@ -39,7 +39,9 @@ data class ReplayRank(val name: String,val subtitle: String,val listenedMs: Long
 data class ReplaySummary(val listenedMs: Long=0,val plays: Int=0,val songs: List<ReplayRank> = emptyList(),
  val artists: List<ReplayRank> = emptyList(),val albums: List<ReplayRank> = emptyList(),val genres: List<ReplayRank> = emptyList(),
  val distinctSongs: Int=0,val distinctArtists: Int=0,val distinctAlbums: Int=0,val peakHour: Int?=null,
- val peakDay: String?=null,val peakDayMs: Long=0)
+ val peakDay: String?=null,val peakDayMs: Long=0,
+ val classifiedPlays: Int=0,val streamedPlays: Int=0,val localFlacPlays: Int=0,val hiResPlays: Int=0,val topCodec: String?=null,
+ val longestStreakDays: Int=0,val hourlyListeningMs: List<Long> = emptyList())
 object ReplayAnalytics {
  fun calculate(events: List<PlaybackHistoryEntity>,tracks: List<Track>): ReplaySummary {
   val byId=tracks.associateBy {it.id}
@@ -52,10 +54,26 @@ object ReplayAnalytics {
   val hours=events.groupBy {it.hourOfDay}.mapValues {it.value.sumOf {e -> e.listenedDurationMs}}
   val days=events.groupBy {it.dateKey}.mapValues {it.value.sumOf {e -> e.listenedDurationMs}}
   val peakDay=days.maxByOrNull {it.value}
+  val dates=days.keys.mapNotNull {runCatching {LocalDate.parse(it)}.getOrNull()}.distinct().sorted()
+  var longestStreak=0
+  var currentStreak=0
+  var previousDate: LocalDate?=null
+  dates.forEach {date ->
+   currentStreak=if(previousDate?.plusDays(1)==date) currentStreak+1 else 1
+   longestStreak=maxOf(longestStreak,currentStreak)
+   previousDate=date
+  }
+  val streamedPlays=known.count {it.second.folder == "Streamed"}
+  val localFlacPlays=known.count {it.second.folder != "Streamed" && it.second.mimeType?.contains("flac",true)==true}
+  val hiResPlays=known.count {(it.second.bitDepth ?: 0) >= 24}
+  val topCodec=known.mapNotNull {it.second.mimeType?.substringAfter('/')?.uppercase()}
+   .groupingBy {it}.eachCount().maxByOrNull {it.value}?.key
   return ReplaySummary(events.sumOf {it.listenedDurationMs},events.size,songRanks,
    ranks({it.artist},{"Artist"}),ranks({it.album},{it.artist}),ranks({it.genre.ifBlank {"Unknown genre"}},{"Genre"}),
    known.map {it.second.id}.distinct().size,known.map {it.second.artist}.distinct().size,known.map {it.second.album}.distinct().size,
-   hours.maxByOrNull {it.value}?.key,peakDay?.key,peakDay?.value ?: 0)
+   hours.maxByOrNull {it.value}?.key,peakDay?.key,peakDay?.value ?: 0,
+   known.size,streamedPlays,localFlacPlays,hiResPlays,topCodec,
+   longestStreak,(0..23).map {hours[it] ?: 0L})
  }
 }
 /** Rebuilds the played track from the event snapshot when it is not in the local library. */
@@ -63,18 +81,28 @@ fun PlaybackHistoryEntity.streamedTrack(): Track? =
  if (title.isBlank()) null
  else Track(trackId, "", title, artist.ifBlank { "Unknown artist" }, album, 0, null, artworkUri, folder = "Streamed")
 
-/** One event per meaningful listening session. No event for skipped tracks under 15 seconds. */
-class MeaningfulPlayAccumulator(private val thresholdMs: Long=15000) {
+/**
+ * One event per meaningful listening session (spec §7): a play counts only
+ * after >= 30 s elapsed or >= 50% of the track duration, whichever is
+ * shorter. Unknown durations use the plain 30 s threshold.
+ */
+class MeaningfulPlayAccumulator(private val thresholdMs: Long=30000) {
  var trackId: String?=null;private set
  var eventId: String="";private set
  var startedAt: Long=0;private set
  var durationMs: Long=0;private set
  var persistedMs: Long=0;private set
- fun begin(id: String,time: Long) {trackId=id;startedAt=time;durationMs=0;persistedMs=0;eventId=java.util.UUID.randomUUID().toString()}
- fun add(id: String,ms: Long,time: Long): Pair<PlaybackHistoryEntity,Long>? {
-  if(trackId!=id) begin(id,time)
+ private var trackDurationMs: Long=0
+ private var effectiveThresholdMs: Long=thresholdMs
+ private fun resolveThreshold() {
+  effectiveThresholdMs = if (trackDurationMs > 0) minOf(thresholdMs, trackDurationMs / 2) else thresholdMs
+ }
+ fun begin(id: String,time: Long,totalDurationMs: Long=0) {trackId=id;startedAt=time;durationMs=0;persistedMs=0;trackDurationMs=totalDurationMs;resolveThreshold();eventId=java.util.UUID.randomUUID().toString()}
+ fun add(id: String,ms: Long,time: Long,totalDurationMs: Long=0): Pair<PlaybackHistoryEntity,Long>? {
+  if(trackId!=id) begin(id,time,totalDurationMs)
+  else if(trackDurationMs<=0 && totalDurationMs>0) {trackDurationMs=totalDurationMs;resolveThreshold()}
   durationMs+=ms.coerceAtLeast(0)
-  if(durationMs<thresholdMs) return null
+  if(durationMs<effectiveThresholdMs) return null
   val at=Instant.ofEpochMilli(startedAt).atZone(ZoneId.systemDefault())
   val delta=durationMs-persistedMs;persistedMs=durationMs
   return PlaybackHistoryEntity(eventId,id,startedAt,durationMs,at.hour,at.toLocalDate().toString()) to delta

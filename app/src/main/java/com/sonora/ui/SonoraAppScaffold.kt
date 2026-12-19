@@ -13,9 +13,14 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,14 +37,17 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.text.TextStyle
@@ -80,7 +88,6 @@ import com.sonora.ui.library.*
 import com.sonora.ui.library.CollectionDetailScreen
 import com.sonora.ui.nowplaying.*
 import com.sonora.ui.replay.ReplayScreen
-import dev.chrisbanes.haze.ExperimentalHazeApi
 
 import com.sonora.ui.components.backdrop.backdrops.*
 import androidx.compose.ui.layout.onSizeChanged
@@ -106,7 +113,7 @@ internal val LocalDockClearance = compositionLocalOf { 148.dp }
 private data class SonoraRoute(val root: Int, val destination: String?, val selection: String?, val wrapped: Boolean) : java.io.Serializable
 
 @Composable
-@OptIn(ExperimentalHazeApi::class, androidx.compose.animation.ExperimentalSharedTransitionApi::class)
+@OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
 fun SonoraAppScaffold(
     library: LibraryState, playbackState: State<PlaybackState>, signal: AudioSignalPathDiagnostics, backend: OutputBackend,
     hasPermission: Boolean, onPermission: () -> Unit, onSettings: () -> Unit,
@@ -135,6 +142,7 @@ fun SonoraAppScaffold(
     onLoadYtmBrowse: (String, String?) -> Unit = { _, _ -> },
     onEnqueueTrack: (Track, Boolean) -> Unit = { _, _ -> },
     onFillSimilarQueue: () -> Unit = {},
+    openNowPlayingRequest: Int = 0,
 ) {
     val context = LocalContext.current
     val backdrop = rememberLayerBackdrop()
@@ -253,7 +261,26 @@ fun SonoraAppScaffold(
             onPlaySelection(listOf(track), track.id)
         }
     }
+    var navCollapsed by remember { mutableStateOf(false) }
+    val navDensity = androidx.compose.ui.platform.LocalDensity.current
+    val navScroll = remember(navDensity) {
+        val collapsePx = with(navDensity) { 12.dp.toPx() }
+        val expandPx = with(navDensity) { 8.dp.toPx() }
+        object : NestedScrollConnection {
+            var accumulated = 0f
+            override fun onPreScroll(available: androidx.compose.ui.geometry.Offset, source: NestedScrollSource): androidx.compose.ui.geometry.Offset {
+                if (source != NestedScrollSource.UserInput) return androidx.compose.ui.geometry.Offset.Zero
+                if (available.y != 0f && accumulated != 0f && (available.y < 0) != (accumulated < 0)) accumulated = 0f
+                accumulated += available.y
+                if (accumulated < -collapsePx) { navCollapsed = true; accumulated = 0f }
+                else if (accumulated > expandPx) { navCollapsed = false; accumulated = 0f }
+                return androidx.compose.ui.geometry.Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(current.root, current.destination, current.wrapped) { navCollapsed = false }
     val motion = rememberPlayerMotion(now) { now = it }
+    LaunchedEffect(openNowPlayingRequest) { if (openNowPlayingRequest > 0) motion.open() }
     LaunchedEffect(playback.currentId != null) {
         if (playback.currentId == null) {
             motion.miniCover = androidx.compose.ui.geometry.Rect.Zero
@@ -268,9 +295,14 @@ fun SonoraAppScaffold(
         // Keep the catalog measured for drag-to-dismiss, but skip drawing it behind the opaque player.
         Box(Modifier.fillMaxSize()
             .then(if (now) Modifier.clearAndSetSemantics {} else Modifier)
-            .drawWithContent { if (!now || motion.progress < 1f) drawContent() }) {
+            .graphicsLayer {
+                val progress = motion.expandProgress.value
+                scaleX = 1f - .06f * progress
+                scaleY = 1f - .06f * progress
+            }) {
             CompositionLocalProvider(LocalDockClearance provides with(density) { dockHeight.toDp() }) {
-                Box(Modifier.fillMaxSize().then(if (effects) Modifier.layerBackdrop(backdrop) else Modifier).background(Color.Black).topChromeInsets()) {
+                Box(Modifier.fillMaxSize().then(if (effects) Modifier.layerBackdrop(backdrop) else Modifier)
+                    .nestedScroll(navScroll).background(MaterialTheme.colorScheme.background).topChromeInsets()) {
                     androidx.compose.animation.SharedTransitionLayout {
                     val shared = this
                     AnimatedContent(
@@ -282,8 +314,8 @@ fun SonoraAppScaffold(
                                 else -> 1
                             }
                             if (!effects) fadeIn(tween(120)) togetherWith fadeOut(tween(90))
-                            else (fadeIn(tween(200)) + slideInHorizontally(tween(220)) { direction * with(density) { 10.dp.roundToPx() } }) togetherWith
-                                (fadeOut(tween(140)) + slideOutHorizontally(tween(160)) { -direction * with(density) { 6.dp.roundToPx() } })
+                            else (fadeIn(tween(300)) + slideInHorizontally(tween(340)) { direction * it / 12 } + scaleIn(tween(340), initialScale = .975f)) togetherWith
+                                (fadeOut(tween(180)) + slideOutHorizontally(tween(220)) { -direction * it / 20 } + scaleOut(tween(220), targetScale = .99f))
                         },
                         label = "root-page-transition",
                     ) { route ->
@@ -295,7 +327,10 @@ fun SonoraAppScaffold(
                                     val stats by replay.collectAsStateWithLifecycle()
                                     val years by replayYears.collectAsStateWithLifecycle()
                                     ReplayScreen(stats.summary, stats.range, years, onReplayRange, { back() },
-                                        { onPlayGroup(it, false) }, { profile = true }, profileName, profileAvatar)
+                                        { onPlayGroup(it, false) }, { profile = true }, profileName, profileAvatar,
+                                        inventoryTracks = library.tracks.size,
+                                        inventoryAlbums = library.tracks.distinctBy { com.sonora.ui.library.albumKey(it) }.size,
+                                        inventoryHiRes = library.tracks.count { it.isHiRes })
                                 }
                                 route.destination == "settings" -> SettingsScreen(
                                     library, signal, backend, appSettings, backupStatus, { back() }, onAppSettings, onBackend,
@@ -345,11 +380,16 @@ fun SonoraAppScaffold(
                     }
                 }
             }
+            // Window z-order layer 2: scrims above content, below the dock.
+            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().height(28.dp)
+                .background(com.sonora.ui.theme.SonoraTokens.scrimTopBrush(com.sonora.ui.theme.LocalPureAmoled.current)))
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(112.dp)
+                .background(com.sonora.ui.theme.SonoraTokens.scrimBottomBrush(com.sonora.ui.theme.LocalPureAmoled.current)))
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .onSizeChanged { dockHeight = it.height }
                     .navigationBarsPadding().padding(top = 12.dp, bottom = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(GlassTokens.gap),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (library.loading) Column(Modifier.padding(horizontal = 24.dp, vertical = 4.dp)) {
                     Text(library.scanMessage.ifBlank { "Scanning local library…" }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -358,11 +398,17 @@ fun SonoraAppScaffold(
                 library.error?.let { Text(it, Modifier.padding(horizontal = 24.dp, vertical = 6.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 if (playback.currentId != null) MiniPlayerBar(
                     playback, thumbnail, motion::open, onToggle, onNext, backdrop, motion, onPrevious,
-                    coverModifier = Modifier.onGloballyPositioned { motion.miniCover = it.boundsInRoot() }
-                        .graphicsLayer { alpha = (1f - motion.progress / .12f).coerceIn(0f, 1f) },
-                ) { if (now && motion.progress >= 1f) 0L else playbackState.value.positionMs }
-                FloatingNavigation(root, backdrop) { root = it; pages = emptyList() }
+                    coverModifier = Modifier.onGloballyPositioned { motion.miniCover = it.boundsInRoot() },
+                    positionMs = { playbackState.value.positionMs },
+                    expandProgress = { motion.expandProgress.value },
+                )
+                // Bottom nav + detached search pill hide on sub-routes (spec §5.1).
+                if (current.destination == null && !current.wrapped) {
+                    FloatingNavigation(root, backdrop, collapsed = navCollapsed, onExpand = { navCollapsed = false }) { root = it; pages = emptyList() }
+                }
             }
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = motion.expandProgress.value * .32f }
+                .background(Color.Black))
         }
     }
     if (now) {
@@ -374,6 +420,7 @@ fun SonoraAppScaffold(
             showTechnicalSpecs = appSettings.showTechnicalSpecs,
             showReplayGainInfo = appSettings.showReplayGainInfo, thumbnail = thumbnail,
             positionMs = { playbackState.value.positionMs },
+            offlineShuffleMode = appSettings.offlineShuffleMode,
         )
     }
     if (create) {
@@ -439,37 +486,47 @@ fun MiniPlayerBar(
     onNext: () -> Unit, backdrop: LayerBackdrop, pull: MiniPlayerPull, onPrevious: () -> Unit,
     modifier: Modifier = Modifier, coverModifier: Modifier = Modifier,
     positionMs: () -> Long = { playback.positionMs },
+    expandProgress: () -> Float = { 0f },
 ) {
     val presses = remember { MutableInteractionSource() }
     val pressed by presses.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) .98f else 1f, tween(if (pressed) 80 else 160), label = "mini-player press")
-    Box(modifier.fillMaxWidth().padding(horizontal = GlassTokens.gutter).height(maxOf(54.dp, with(LocalDensity.current) { 31.sp.toDp() + 12.dp }))
-        .miniPlayerGestures(pull, onNext, onPrevious)
+    val scale by animateFloatAsState(if (pressed) .98f else 1f, com.sonora.ui.theme.SonoraMotion.springMicro(), label = "mini-player press")
+    Box(modifier.fillMaxWidth().padding(horizontal = 14.dp).height(60.dp)
+        .draggable(
+            state = rememberDraggableState { pull.drag(it) },
+            orientation = Orientation.Vertical,
+            onDragStopped = { pull.release(it) },
+        )
+        .miniPlayerGestures(onNext, onPrevious)
         .semantics { customActions = listOf(CustomAccessibilityAction("Previous track") { onPrevious(); true }) }
-        .graphicsLayer { scaleX = scale; scaleY = scale }
-        .dockGlass(GlassTokens.mini, backdrop)
+        .graphicsLayer {
+            scaleX = scale; scaleY = scale
+            alpha = (1f - expandProgress() / .25f).coerceIn(0f, 1f)
+        }
+        // Concentric corners: 10dp thumbnail + 8dp padding = 18dp outer radius.
+        .dockGlass(RoundedCornerShape(999.dp), backdrop, allowRefraction = false)
         .clickable(interactionSource = presses, indication = null, onClickLabel = "Open Now Playing", onClick = onOpen)) {
         Row(Modifier.fillMaxSize().padding(start = 8.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-            CoverBitmap(thumbnail, coverModifier.size(38.dp), cornerRadius = 10.dp)
+            CoverBitmap(thumbnail, coverModifier.padding(vertical = 8.dp).size(44.dp), cornerRadius = 10.dp)
             Column(Modifier.weight(1f).padding(horizontal = 9.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 MiniPlayerLine(playback.title, MaterialTheme.typography.titleSmall.copy(
                     fontSize = 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold), Color.White)
                 MiniPlayerLine(playback.artist, MaterialTheme.typography.bodySmall.copy(
                     fontSize = 12.sp, lineHeight = 14.sp), Color.White.copy(alpha = .9f))
             }
-            Glyph(Symbol.Down, Modifier.size(16.dp).graphicsLayer { rotationZ = 180f })
             IconButton(onToggle, Modifier.semantics {
                 contentDescription = if (playback.playing) "Pause playback" else "Start playback"
             }) {
-                if (playback.buffering) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                if (playback.buffering) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp,
+                    color = com.sonora.ui.theme.SonoraTokens.Accent, trackColor = Color.White.copy(alpha = .12f))
                 else Glyph(if (playback.playing) Symbol.Pause else Symbol.Play)
             }
             SymbolButton(Symbol.Next, "Next track", onNext, playback.queue.size > 1)
         }
         LinearProgressIndicator(
             progress = { if (playback.durationMs > 0) (positionMs().toFloat() / playback.durationMs).coerceIn(0f, 1f) else 0f },
-            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp),
-            color = Color.White.copy(alpha = .65f), trackColor = Color.White.copy(alpha = .06f),
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(1.5.dp),
+            color = com.sonora.ui.theme.SonoraTokens.Accent, trackColor = Color.White.copy(alpha = .06f),
             gapSize = 0.dp, drawStopIndicator = {},
         )
     }
@@ -492,7 +549,7 @@ private fun MiniPlayerLine(text: String, style: TextStyle, color: Color) {
 }
 
 @Composable
-internal fun FloatingNavigation(selected: Int, backdrop: LayerBackdrop, onSelect: (Int) -> Unit) {
+internal fun FloatingNavigation(selected: Int, backdrop: LayerBackdrop, collapsed: Boolean = false, onExpand: () -> Unit = {}, onSelect: (Int) -> Unit) {
     val scope = rememberCoroutineScope()
     val pill = remember { GlassPillMotion(scope, selected) }
     val bar = rememberLayerBackdrop()
@@ -500,36 +557,59 @@ internal fun FloatingNavigation(selected: Int, backdrop: LayerBackdrop, onSelect
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val haptic = LocalHapticFeedback.current
     val choose by rememberUpdatedState(onSelect)
-    val fill = Color(0x24FFFFFF)
-    val lifted = !LocalReducedEffects.current && android.os.Build.VERSION.SDK_INT >= 33 && !pill.isFlat
+    val fill = Color.White.copy(alpha = .16f)
+    val lifted = !LocalReducedEffects.current && com.sonora.ui.theme.LocalRenderingProfile.current == com.sonora.ui.theme.SonoraRenderProfile.Ultra && android.os.Build.VERSION.SDK_INT >= 33 && !pill.isFlat
     val reduceMotion = LocalReducedEffects.current || scope.coroutineContext[MotionDurationScale]?.scaleFactor == 0f
     LaunchedEffect(selected, reduceMotion) {
         pill.reduceMotion = reduceMotion
-        if (reduceMotion) pill.snapTo(selected) else pill.animateTo(selected)
+        // Search (4) lives in the detached circle; the capsule pill only
+        // spans tabs 0..3 and hides while Search is selected.
+        val target = selected.coerceAtMost(3)
+        if (reduceMotion) pill.snapTo(target) else pill.animateTo(target)
     }
 
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = GlassTokens.gutter).height(maxOf(58.dp, with(LocalDensity.current) { 12.sp.toDp() + 34.dp }))) {
-        val step = (maxWidth - 10.dp) / 5
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(60.dp)) {
+        // Detached layout (spec §5.1): capsule with Home/Explore/Library/
+        // Albums plus a standalone 52dp search circle. Collapsed shrinks the
+        // capsule to the active-tab circle.
+        val searchSize = 60.dp
+        val capsuleWidth by androidx.compose.animation.core.animateDpAsState(
+            if (collapsed) searchSize else maxWidth - searchSize - 8.dp,
+            com.sonora.ui.theme.SonoraMotion.springSpatial(), label = "nav capsule width")
+        val step = (capsuleWidth - 10.dp) / 4
         SideEffect { pill.stepDp = step.value }
         val rest = with(LocalDensity.current) { Size(step.toPx(), GlassTokens.touch.toPx()) }
         val raised = rest * (67f / 48f)
         val placement = Modifier.matchParentSize().padding(5.dp).pillPlacement(
             center = {
-                val index = if (rtl) 4f - pill.position else pill.position
+                val index = if (rtl) 3f - pill.position else pill.position
                 Offset((index + .5f) * rest.width, rest.height / 2)
             },
             size = { pill.liveSize(rest, raised) },
         )
-        Box(Modifier.fillMaxSize().dockGlass(CircleShape, backdrop, if (lifted) bar else null)) {
-            if (!lifted) Box(placement.background(fill, CircleShape))
-            Row(Modifier.fillMaxSize().padding(5.dp).selectableGroup()
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.width(capsuleWidth).fillMaxHeight().dockGlass(CircleShape, backdrop, if (lifted) bar else null)) {
+            if (!lifted) Box(placement.graphicsLayer { alpha = if (collapsed || selected == 4) 0f else 1f }
+                .background(fill, CircleShape)
+                .border(.75.dp, Brush.verticalGradient(listOf(Color.White.copy(.35f),Color.White.copy(.10f),Color.White.copy(.22f))), CircleShape))
+            if (collapsed) {
+                val activeTab = listOf("Home" to Symbol.Home, "Explore" to Symbol.Grid, "Library" to Symbol.Library, "Albums" to Symbol.Album)[selected.coerceAtMost(3)]
+                val collapsedSelected = selected != 4
+                Surface(onClick = onExpand, shape = CircleShape, color = Color.Transparent,
+                    contentColor = if (selected == 4) GlassTokens.inactive else GlassTokens.selected,
+                    modifier = Modifier.fillMaxSize().semantics { role = Role.Tab; this.selected = collapsedSelected; contentDescription = activeTab.first }) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Glyph(activeTab.second, Modifier.size(21.dp))
+                    }
+                }
+            } else Row(Modifier.fillMaxSize().padding(5.dp).selectableGroup()
                 .then(if (lifted) Modifier.layerBackdrop(tabs) else Modifier)
                 .pointerInput(rtl, haptic) {
                     var position = 0f
                     var target = 0
                     detectHorizontalDragGestures(
                         onDragStart = {
-                            position = pill.position.coerceIn(0f, 4f)
+                            position = pill.position.coerceIn(0f, 3f)
                             target = position.roundToInt()
                             pill.startDrag()
                         },
@@ -541,8 +621,8 @@ internal fun FloatingNavigation(selected: Int, backdrop: LayerBackdrop, onSelect
                         },
                     ) { change, dx ->
                         change.consume()
-                        position += dx * (if (rtl) -5f else 5f) / size.width
-                        val bounded = position.coerceIn(0f, 4f)
+                        position += dx * (if (rtl) -4f else 4f) / size.width
+                        val bounded = position.coerceIn(0f, 3f)
                         pill.dragTo(bounded)
                         if (target != bounded.roundToInt()) {
                             target = bounded.roundToInt()
@@ -550,28 +630,50 @@ internal fun FloatingNavigation(selected: Int, backdrop: LayerBackdrop, onSelect
                         }
                     }
                 }) {
-                listOf("Home" to Symbol.Home, "Explore" to Symbol.Grid, "Library" to Symbol.Library, "Albums" to Symbol.Album, "Search" to Symbol.Search)
+                listOf("Home" to Symbol.Home, "Explore" to Symbol.Grid, "Library" to Symbol.Library, "Albums" to Symbol.Album)
                     .forEachIndexed { index, (label, icon) ->
                         val active = selected == index
                         val presses = remember { MutableInteractionSource() }
                         val pressed by presses.collectIsPressedAsState()
                         val scale by animateFloatAsState(when {
-                            pressed -> .92f
-                            active -> 1.08f
+                            pressed -> 1.03f
+                            active -> 1.04f
                             else -> 1f
                         }, spring(.82f, 900f), label = "tab icon")
-                        Surface(onClick = { onSelect(index) }, selected = active, interactionSource = presses,
-                            modifier = Modifier.weight(1f).fillMaxHeight().semantics { role = Role.Tab }, shape = CircleShape,
+                        Surface(onClick = { if (collapsed) onExpand() else onSelect(index) }, selected = active, interactionSource = presses,
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                                .graphicsLayer { alpha = if (collapsed && !active) 0f else 1f }
+                                .semantics { role = Role.Tab; this.selected = active }, shape = CircleShape,
                             color = Color.Transparent, contentColor = if (active) GlassTokens.selected else GlassTokens.inactive) {
                             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)) {
                                 Glyph(icon, Modifier.size(19.dp).graphicsLayer { scaleX = scale; scaleY = scale })
-                                Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp), maxLines = 1)
+                                if (!collapsed) Text(label, Modifier.graphicsLayer { alpha = ((capsuleWidth - searchSize) / 24.dp).coerceIn(0f, 1f) }, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp), maxLines = 1)
                             }
                         }
                     }
             }
+            }
+        // Detached search pill (spec §5.1): standalone 52dp circle.
+        val searchActive = selected == 4
+        val searchPresses = remember { MutableInteractionSource() }
+        val searchPressed by searchPresses.collectIsPressedAsState()
+        val searchScale by animateFloatAsState(if(searchPressed) 1.03f else 1f, com.sonora.ui.theme.SonoraMotion.springMicro(), label="search glass press")
+        Surface(
+            onClick = { choose(4) },
+            interactionSource = searchPresses,
+            shape = CircleShape, color = Color.Transparent,
+            contentColor = if (searchActive) com.sonora.ui.theme.SonoraTokens.Accent else GlassTokens.inactive,
+            modifier = Modifier.size(searchSize)
+                .dockGlass(CircleShape, backdrop, if (lifted) bar else null)
+                .graphicsLayer { scaleX=searchScale;scaleY=searchScale }
+                .semantics { role = Role.Tab; this.selected = searchActive; contentDescription = "Search" },
+        ) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Glyph(Symbol.Search, Modifier.size(21.dp))
+            }
         }
-        if (lifted) GlassSelectionPill(pill, fill, backdrop, bar, tabs, placement)
+        }
+        if (lifted && !collapsed && selected != 4) GlassSelectionPill(pill, fill, backdrop, bar, tabs, placement)
     }
 }

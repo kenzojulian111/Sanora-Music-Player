@@ -67,11 +67,10 @@ internal data class FidelityEstimate(
 )
 
 /**
- * Estimated fidelity confidence (0–100) derived only from the stream path
- * Sonora can actually observe: opened rate/encoding, sharing mode, reported
- * hardware rate, and active DSP. Android exposes no capture of samples at
- * the DAC, so this is a reported-path estimate — not a measured percentage
- * of bit-identical samples at the output.
+ * Reported-path estimate (0–100). We only publish a score when the source
+ * rate/precision, client format/sharing mode, and reported hardware rate are
+ * all available. Missing telemetry stays Unknown and never becomes a penalty.
+ * This is not a measurement of bit identity at the physical DAC.
  */
 internal fun AudioSignalPathDiagnostics.fidelityScore(): FidelityEstimate {
     val s = source
@@ -107,17 +106,21 @@ internal fun AudioSignalPathDiagnostics.fidelityScore(): FidelityEstimate {
     when (c.sharingMode) {
         "Shared" -> deduct("Shared stream through Android mixer", 10)
         "Exclusive" -> Unit
-        else -> if (!media) deduct("Sharing mode not reported", 5)
+        else -> Unit
     }
     if (c.actualEncoding == "Float" || c.actualEncoding == "FLOAT") { deduct("Float stream conversion", 5); modified = true }
     if (r.gain != 1.0) { deduct("Gain applied (ReplayGain / preamp)", 5); modified = true }
     if (p != null && p.filters == 0 && p.preamp != 1.0) { deduct("Preamp gain applied", 5); modified = true }
     if (p?.dither == true) { deduct("TPDF dither applied", 3); modified = true }
-    if (hardware == null) deduct("Hardware rate not reported — DAC path unverified", 5)
     val sorted = deductions.sortedByDescending { it.second }
+    val requiredInputsKnown = srcRate != null && bits != null && width != null &&
+        c.sharingMode in listOf("Shared", "Exclusive") && hardware != null
+    if (!requiredInputsKnown) {
+        return FidelityEstimate(null, "Incomplete telemetry", "Unverified", sorted)
+    }
     val score = (100 - sorted.sumOf { it.second }).coerceIn(0, 100)
     val label = when {
-        score >= 100 -> "Bit-perfect path"
+        score >= 100 -> "No reported deviations"
         score >= 90 -> "Near bit-perfect"
         score >= 75 -> "High fidelity"
         score >= 50 -> "Reduced fidelity"

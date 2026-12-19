@@ -49,7 +49,7 @@ internal fun ExportSignal(report:PipelineReport) {
         }
     }
     OutlinedButton(onClick={
-        frozen = report.exportText(BuildConfig.VERSION_NAME)
+        frozen = redactSensitive(report.exportText(BuildConfig.VERSION_NAME))
         picker.launch("SONORA-Signal-Path.png")
     }) { Text("Export snapshot · PNG") }
 }

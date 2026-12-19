@@ -1,6 +1,8 @@
 ﻿package com.sonora.ui.library
 
 import androidx.compose.foundation.*
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalFocusManager
@@ -10,8 +12,14 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -76,13 +84,35 @@ fun LibraryBrowseScreen(
             searchResults
         } else tracks
     }
-    val groups = remember(destination, displayed) {
-        if (destination == "albums" || destination == "cue") displayed.groupBy(::albumKey).entries.sortedBy { it.key.lowercase() }
+    var albumSort by rememberSaveable(destination) { mutableStateOf("A-Z") }
+    val groups = remember(destination, displayed, albumSort) {
+        if (destination == "albums" || destination == "cue") {
+            val grouped = displayed.groupBy(::albumKey).entries
+            when (albumSort) {
+                "Recently Added" -> grouped.sortedByDescending { e -> e.value.maxOfOrNull { it.addedAt } ?: 0L }
+                "Year" -> grouped.sortedByDescending { e -> e.value.mapNotNull { it.year?.toIntOrNull() }.maxOrNull() ?: Int.MIN_VALUE }
+                "Bit Depth" -> grouped.sortedByDescending { e -> e.value.maxOfOrNull { it.bitDepth ?: 0 } ?: 0 }
+                else -> grouped.sortedBy { it.key.lowercase() }
+            }
+        }
         else emptyList()
     }
     val hiResAlbums = remember(groups) { groups.filter { album -> album.value.any { it.isHiRes } } }
     val searchAlbumGroups = remember(library.tracks) { library.tracks.groupBy(::albumKey) }
     var hiResOnly by rememberSaveable(destination) { mutableStateOf(false) }
+    var smartHiRes by rememberSaveable { mutableStateOf(false) }
+    var smartRecent by rememberSaveable { mutableStateOf(false) }
+    var smartUnplayed by rememberSaveable { mutableStateOf(false) }
+    var smartCue by rememberSaveable { mutableStateOf(false) }
+    val playedIds = remember(library.history) { library.history.map { it.trackId }.toSet() }
+    val smartDisplayed = remember(displayed, smartHiRes, smartRecent, smartUnplayed, smartCue, playedIds) {
+        var r = displayed
+        if (smartHiRes) r = r.filter { it.isHiRes }
+        if (smartCue) r = r.filter { it.endFrame != null }
+        if (smartUnplayed) r = r.filter { it.id !in playedIds }
+        if (smartRecent) r = r.sortedByDescending { it.addedAt }
+        r
+    }
     var searchFilter by rememberSaveable { mutableStateOf(LocalFilter.All) }
     var searchScope by rememberSaveable { mutableStateOf(SearchScope.Local) }
     val filtered = hiResOnly && hiResAlbums.isNotEmpty()
@@ -128,11 +158,89 @@ fun LibraryBrowseScreen(
         when (destination) {
             "albums", "cue" -> {
                 if (groups.isEmpty()) EmptyCollection(if (destination == "cue") "No CUE albums yet" else "Your albums live here", "Add a music folder to discover embedded artwork, metadata, and CUE sheets.", onAddFolder)
-                else key(filtered) { LazyVerticalGrid(GridCells.Fixed(2), contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = LocalDockClearance.current), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
-                    gridItems(if (filtered) hiResAlbums else groups, key = { it.key }) { (key, tracks) ->
-                        AlbumCard(tracks) { onOpen(if (destination == "cue") "cueAlbum" else "album", key) }
+                else {
+                    val shown = if (filtered) hiResAlbums else groups
+                    val gridState = rememberLazyGridState()
+                    val scope = rememberCoroutineScope()
+                    var sortMenu by rememberSaveable(destination) { mutableStateOf(false) }
+                    var scrubLetter by remember { mutableStateOf<String?>(null) }
+                    Column(Modifier.fillMaxSize()) {
+                        Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 4.dp), horizontalArrangement = Arrangement.End) {
+                            Box {
+                                Surface(onClick = { sortMenu = true }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceVariant) {
+                                    Row(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Glyph(Symbol.Sort, Modifier.size(15.dp))
+                                        Text(albumSort, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                    }
+                                }
+                                DropdownMenu(sortMenu, { sortMenu = false }) {
+                                    listOf("A-Z", "Recently Added", "Year", "Bit Depth").forEach { option ->
+                                        DropdownMenuItem(text = { Text(option) }, onClick = { albumSort = option; sortMenu = false })
+                                    }
+                                }
+                            }
+                        }
+                        Box(Modifier.weight(1f)) {
+                            key(filtered, albumSort) {
+                                LazyVerticalGrid(state = gridState, columns = GridCells.Fixed(2), contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 16.dp, bottom = LocalDockClearance.current), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+                                    gridItems(shown, key = { it.key }) { (key, tracks) ->
+                                        AlbumCard(tracks) { onOpen(if (destination == "cue") "cueAlbum" else "album", key) }
+                                    }
+                                }
+                            }
+                            if (albumSort == "A-Z") {
+                                val letters = remember(shown) {
+                                    shown.mapNotNull { e -> e.key.firstOrNull()?.uppercaseChar()?.takeIf { it in 'A'..'Z' }?.toString() }.distinct().sorted()
+                                }
+                                if (letters.isNotEmpty()) {
+                                    Column(
+                                        Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(52.dp).padding(end = 2.dp)
+                                            .systemGestureExclusion()
+                                            .semantics { contentDescription = "Album index scrubber" }
+                                            .pointerInput(letters, shown) {
+                                                fun letterAt(y: Float): String = letters[(y / size.height.coerceAtLeast(1) * letters.size).toInt().coerceIn(0, letters.lastIndex)]
+                                                fun jump(letter: String) {
+                                                    val idx = shown.indexOfFirst { it.key.startsWith(letter, ignoreCase = true) }
+                                                    if (idx >= 0) scope.launch { gridState.animateScrollToItem(idx) }
+                                                }
+                                                awaitPointerEventScope {
+                                                    while (true) {
+                                                        val event = awaitPointerEvent()
+                                                        val change = event.changes.firstOrNull() ?: continue
+                                                        when (event.type) {
+                                                            androidx.compose.ui.input.pointer.PointerEventType.Press -> {
+                                                                change.consume(); val l = letterAt(change.position.y); scrubLetter = l; jump(l)
+                                                            }
+                                                            androidx.compose.ui.input.pointer.PointerEventType.Move -> {
+                                                                if (change.pressed) {
+                                                                    change.consume(); val l = letterAt(change.position.y)
+                                                                    if (l != scrubLetter) { scrubLetter = l; jump(l) }
+                                                                }
+                                                            }
+                                                            androidx.compose.ui.input.pointer.PointerEventType.Release,
+                                                            androidx.compose.ui.input.pointer.PointerEventType.Exit -> scrubLetter = null
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        letters.forEach { letter ->
+                                            Text(letter, Modifier.weight(1f).wrapContentSize(Alignment.Center),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
+                                                color = if (scrubLetter == letter) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                    scrubLetter?.let { letter ->
+                                        Box(Modifier.align(Alignment.Center).size(56.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
+                                            Text(letter, style = MaterialTheme.typography.headlineMedium, color = Color.Black)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                } }
+                }
             }
             "artists" -> {
                 val groups = remember(library.tracks) { library.tracks.groupBy { it.artist }.toSortedMap() }
@@ -153,7 +261,7 @@ fun LibraryBrowseScreen(
                 if (hasPermission || deviceTracks.isNotEmpty()) item { CollectionRow("Device audio", "${deviceTracks.size} tracks · MediaStore", deviceTracks.firstOrNull(), Symbol.Library) { onOpen("folder", "Device audio") } }
                 items(library.folders, key = { it.uri }) { folder ->
                     GlassSurface { Column(Modifier.padding(14.dp)) {
-                        CollectionRow(folder.name, "${library.tracks.count { it.folder == folder.uri }} tracks · SAF", null, Symbol.Folder) { onOpen("folder", folder.uri) }
+                        CollectionRow(folder.name, "${library.tracks.count { it.folder == folder.uri }} tracks", null, Symbol.Folder) { onOpen("folder", folder.uri) }
                         Text("Folder access saved", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         TextButton({ onRemoveFolder(folder.uri) }) { Text("Remove from library") }
                     } }
@@ -194,11 +302,27 @@ fun LibraryBrowseScreen(
                         }
                     }
                     if (searchScope == SearchScope.Local) {
+                        item(key = "smart-chips") {
+                            LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 24.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                item {
+                                    FilterChip(smartHiRes, { smartHiRes = !smartHiRes }, label = { Text("24-bit Hi-Res", style = MaterialTheme.typography.labelMedium) }, shape = RoundedCornerShape(50))
+                                }
+                                item {
+                                    FilterChip(smartRecent, { smartRecent = !smartRecent }, label = { Text("Recently Added", style = MaterialTheme.typography.labelMedium) }, shape = RoundedCornerShape(50))
+                                }
+                                item {
+                                    FilterChip(smartUnplayed, { smartUnplayed = !smartUnplayed }, label = { Text("Unplayed", style = MaterialTheme.typography.labelMedium) }, shape = RoundedCornerShape(50))
+                                }
+                                item {
+                                    FilterChip(smartCue, { smartCue = !smartCue }, label = { Text("CUE", style = MaterialTheme.typography.labelMedium) }, shape = RoundedCornerShape(50))
+                                }
+                            }
+                        }
                         item(key = "drive-import") {
                             DriveImportSection(onPlayDrive) { folderId -> onQuery("https://drive.google.com/drive/folders/$folderId") }
                         }
                         searchResultsItems(
-                            query.trim(), displayed, library, searchAlbumGroups, currentId, playing, onOpen, onPlay,
+                            query.trim(), smartDisplayed, library, searchAlbumGroups, currentId, playing, onOpen, onPlay,
                             searchFilter, { searchFilter = it },
                         )
                     }

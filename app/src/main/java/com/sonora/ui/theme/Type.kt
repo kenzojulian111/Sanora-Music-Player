@@ -13,18 +13,36 @@ import com.sonora.R
 @OptIn(ExperimentalTextApi::class)
 private val sonoraSans = FontFamily(
     listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold, FontWeight.ExtraBold).map { weight ->
-        Font(R.font.roboto_variable, weight = weight, variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)))
+        Font(R.font.plus_jakarta_sans, weight = weight, variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)))
     },
 )
+// Glyphs outside the display font (CJK) resolve through the platform
+// Typeface fallback chain (Noto Sans JP/KR on device), so mixed Latin/CJK
+// rows do not jump baseline. Compose FontFamily cannot splice a generic
+// family into a loaded-font family in this version.
+private val sonoraFontFamily = sonoraSans
 
 private fun sonoraType(size: Int, height: Int, weight: FontWeight = FontWeight.Normal, tracking: Float = 0f) = TextStyle(
-    fontFamily = sonoraSans,
+    fontFamily = sonoraFontFamily,
     fontSize = size.sp,
     lineHeight = height.sp,
     fontWeight = weight,
     letterSpacing = tracking.sp,
     fontFeatureSettings = "tnum",
 )
+
+/** Spec text-style tokens (DESIGN.md §4.1) built on the shared family. */
+object SonoraTextStyles {
+    val displayTitle = sonoraType(28, 34, FontWeight.Bold, -0.5f)
+    val playerTitle = sonoraType(22, 28, FontWeight.SemiBold, -0.3f)
+    val playerArtist = sonoraType(16, 22, FontWeight.Normal, -0.1f)
+    val lyricActive = sonoraType(27, 34, FontWeight.Bold, -0.4f)
+    val lyricInactive = sonoraType(21, 28, FontWeight.Medium, -0.2f)
+    val lyricSecondary = sonoraType(22, 26, FontWeight.Medium)
+    val sectionHeader = sonoraType(18, 24, FontWeight.SemiBold, -0.2f)
+    val bodyRow = sonoraType(15, 20, FontWeight.Medium)
+    val labelMicro = sonoraType(11, 14, FontWeight.Medium, 0.4f)
+}
 
 val SonoraTypography = Typography(
     displayLarge = sonoraType(58, 64, FontWeight.ExtraBold, -0.75f),

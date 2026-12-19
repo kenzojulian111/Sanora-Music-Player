@@ -12,4 +12,5 @@ class SessionQueueOrderTest {
         assertEquals(original.drop(2).toSet(), shuffled.drop(2).toSet())
         assertEquals(original.size, shuffled.size)
     }
+
 }

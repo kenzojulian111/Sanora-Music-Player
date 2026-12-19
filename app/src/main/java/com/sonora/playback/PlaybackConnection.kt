@@ -102,6 +102,7 @@ class PlaybackConnection(context: Context) {
         .setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist).setAlbumTitle(track.album)
             .setArtworkUri(track.artworkUri?.let(Uri::parse)).setExtras(Bundle().apply {
                 putString("queueEntry", java.util.UUID.randomUUID().toString())
+                putString("genre", track.genre)
                 putLong("startFrame",track.startFrame);putLong("endFrame",track.endFrame ?: -1);putInt("sourceRate",track.sampleRate)
                 putLong("startMs",if(track.sampleRate>0) track.startFrame*1000/track.sampleRate else 0)
                 putLong("endMs",if(track.sampleRate>0 && track.endFrame!=null) track.endFrame*1000/track.sampleRate else -1)

@@ -152,6 +152,7 @@ internal fun LazyListScope.streamingSearchItems(
         }
         ytmState.songs.isNotEmpty() -> items(ytmState.songs, key = { "ytm:" + it.videoId }) { song ->
             val track = song.toTrack()
+            val context = LocalContext.current
             Row(
                 Modifier.fillMaxWidth().clickable { pauseLocal(); onPlayYtmSong(song) }
                     .padding(horizontal = 24.dp, vertical = 6.dp),
@@ -169,6 +170,12 @@ internal fun LazyListScope.streamingSearchItems(
                     )
                 }
                 SourcePill("YTM")
+                IconButton(onClick = {
+                    com.sonora.data.YtmDownloadWorker.enqueue(context, track)
+                    android.widget.Toast.makeText(context, "Download queued", android.widget.Toast.LENGTH_SHORT).show()
+                }, modifier = Modifier.size(38.dp)) {
+                    Glyph(Symbol.Download, Modifier.size(18.dp))
+                }
                 if (song.durationMs > 0) {
                     Spacer(Modifier.width(6.dp))
                     Text(time(song.durationMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

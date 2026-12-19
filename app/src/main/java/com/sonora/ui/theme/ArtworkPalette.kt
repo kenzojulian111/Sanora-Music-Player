@@ -27,7 +27,7 @@ data class ArtworkPalette(
             ColorUtils.colorToHSL(seed.toArgb(), hsl)
 
             // a very desaturated cover would otherwise give a palette indistinguishable from grey, so lift it enough to stay recognisably tinted
-            val saturation = hsl[1].coerceIn(0.25f, 0.85f)
+            val saturation = (hsl[1] * 1.2f).coerceIn(0.25f, 0.85f)
 
             val accent = hslColor(hsl[0], saturation, 0.72f)
             val container = hslColor(hsl[0], saturation * 0.55f, 0.26f)

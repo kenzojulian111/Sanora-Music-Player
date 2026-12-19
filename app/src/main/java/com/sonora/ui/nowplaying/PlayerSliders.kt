@@ -37,7 +37,7 @@ import kotlin.math.roundToInt
 @Composable
 internal fun PlayerProgress(
     id: String?, duration: Long, position: () -> Long, seek: (Long) -> Unit,
-    curved: Boolean = false, tint: Color = Color.White, compact: Boolean = false, badge: (@Composable () -> Unit)? = null,
+    curved: Boolean = false, tint: Color = Color.White, compact: Boolean = false,
 ) = key(id, duration) {
     val end = duration.coerceAtLeast(1)
     var preview by remember { mutableStateOf<Long?>(null) }
@@ -62,6 +62,7 @@ internal fun PlayerProgress(
     Column {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             ElasticSlider("Playback position", shown.toFloat() / end, duration > 0, modifier = if (compact) Modifier.height(32.dp) else Modifier, curved = curved, tint = tint,
+                idleThickness = 6.dp, activeThickness = 10.dp,
                 onChange = { value ->
                     val target = (value.toDouble() * end).toLong()
                     preview = target
@@ -91,7 +92,7 @@ internal fun PlayerProgress(
             val style = MaterialTheme.typography.labelMedium
             val color = Color.White.copy(alpha = .8f)
             Text(remember(shown / 1000) { time(shown) }, Modifier, style = style, color = color)
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { badge?.invoke() }
+            Spacer(Modifier.weight(1f))
             Text(remember((end - shown) / 1000) { "-" + time(end - shown) }, Modifier, style = style, color = color)
         }
     }
@@ -118,7 +119,8 @@ internal fun HardwareVolume(compact: Boolean = false) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Glyph(Symbol.SpeakerLow, Modifier.size(18.dp))
         ElasticSlider("Media volume", preview ?: (current.toFloat() / max).coerceIn(0f, 1f), !fixed,
-            modifier = Modifier.weight(1f).then(if (compact) Modifier.height(32.dp) else Modifier), onChange = { value ->
+            modifier = Modifier.weight(1f).then(if (compact) Modifier.height(32.dp) else Modifier),
+            idleThickness = 6.dp, activeThickness = 6.dp, onChange = { value ->
                 preview = value
                 // Live volume: the level follows the thumb while dragging,
                 // not only when the finger lifts.
@@ -139,7 +141,9 @@ internal fun HardwareVolume(compact: Boolean = false) {
 @Composable
 private fun ElasticSlider(
     label: String, value: Float, enabled: Boolean, modifier: Modifier = Modifier,
-    curved: Boolean = false, tint: Color = Color.White, onChange: (Float) -> Unit, onFinish: () -> Unit,
+    curved: Boolean = false, tint: Color = Color.White,
+    idleThickness: androidx.compose.ui.unit.Dp = 6.dp, activeThickness: androidx.compose.ui.unit.Dp = 10.dp,
+    onChange: (Float) -> Unit, onFinish: () -> Unit,
 ) {
     val touch = remember { MutableInteractionSource() }
     val dragged by touch.collectIsDraggedAsState()
@@ -181,7 +185,8 @@ private fun ElasticSlider(
                 scaleX = 1f + abs(stretch) / size.width.coerceAtLeast(1f)
                 scaleY = 1f - .18f * abs(stretch) / 20.dp.toPx()
             }) {
-                val thickness = (if (curved) 2.dp else 4.dp).toPx() * (1f + 1.25f * expand)
+                val thickness = if (curved) 2.dp.toPx() else
+                    (idleThickness + (activeThickness - idleThickness) * expand).toPx()
                 val fraction = if (pressed || dragged) value else fill
                 if (curved) {
                     fun arc(t: Float, color: Color) {
@@ -199,10 +204,14 @@ private fun ElasticSlider(
                 val rtl = layoutDirection == LayoutDirection.Rtl
                 val from = Offset(if (rtl) end else start, center.y)
                 val to = Offset(if (rtl) start else end, center.y)
-                drawLine(tint.copy(alpha = .28f), from, to, thickness, StrokeCap.Round)
+                drawLine(tint.copy(alpha = .26f), from, to, thickness, StrokeCap.Round)
                 val thumb = from + (to - from) * fraction
-                if (fraction > 0f) drawLine(tint, from, thumb, thickness, StrokeCap.Round)
-                if (expand > 0f) drawCircle(Color.White, 6.dp.toPx() * expand, thumb)
+                // A round cap becomes a literal dot when the filled segment is
+                // shorter than its thickness. Start rendering only once it is
+                // long enough to read as a small pill.
+                if ((to - from).getDistance() * fraction >= thickness * 1.5f) {
+                    drawLine(tint, from, thumb, thickness, StrokeCap.Round)
+                }
             }
         })
 }

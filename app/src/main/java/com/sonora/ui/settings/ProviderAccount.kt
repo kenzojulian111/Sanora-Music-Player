@@ -28,7 +28,7 @@ internal fun ProviderAccount(pkg: String, name: String, installed: Boolean, sele
     val capability = if (configured) {
         "Spotify plays audio using its active account. Check that it matches your profile."
     } else {
-        "App Remote controls need a Spotify client ID in this build."
+        "Unavailable in this build"
     }
     Text(capability, style = MaterialTheme.typography.bodySmall)
     if (!configured) return

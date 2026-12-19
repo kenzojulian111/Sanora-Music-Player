@@ -292,18 +292,29 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
     if(!shuffle && preShuffleItems==null) preShuffleItems=items
     if(items.size-index>2) {
      val committed=queuedIndex?.let(items::getOrNull)
-     if(committed==null) items=SessionQueueOrder.shuffleUpcoming(items,index)
+     if(committed==null) items=shuffleUpcoming(items)
      else {
       val pending=queuedIndex!!
       if(pending>index) {
-       items=items.take(index+1)+committed+items.drop(index+1).filterIndexed { offset, _ -> index+1+offset!=pending }.shuffled()
+       val rest=items.drop(index+1).filterIndexed { offset, _ -> index+1+offset!=pending }
+       val genreOrder=shuffleUpcoming(items.take(index+1)+rest).drop(index+1)
+       items=items.take(index+1)+committed+genreOrder
        queuedIndex=index+1
-      } else items=SessionQueueOrder.shuffleUpcoming(items,index)
+      } else items=shuffleUpcoming(items)
      }
     }
    } else restoreShuffledOrder()
    shuffle=shuffleModeEnabled
    nextAttempted=false
+  }
+  private fun shuffleUpcoming(source: List<MediaItem>): List<MediaItem> = when (PlaybackRuntime.offlineShuffleMode.value) {
+   com.sonora.player.OfflineShuffleMode.RANDOM -> SessionQueueOrder.shuffleUpcoming(source,index)
+   com.sonora.player.OfflineShuffleMode.BY_GENRE -> if (source.all { item ->
+    item.localConfiguration?.uri?.scheme !in setOf("ytm", "addon", "drive", "qobuz", "http", "https")
+   }) SessionQueueOrder.shuffleUpcomingByGenre(source,index,
+    genre={it.mediaMetadata.extras?.getString("genre")},
+    artist={it.mediaMetadata.artist?.toString()}, album={it.mediaMetadata.albumTitle?.toString()})
+   else SessionQueueOrder.shuffleUpcoming(source,index)
   }
   /** Undoes the physical reorder shuffle applied, keeping the playing item current. */
   private fun restoreShuffledOrder() {

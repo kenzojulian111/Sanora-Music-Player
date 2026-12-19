@@ -3,6 +3,7 @@ package com.sonora.ui
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -31,6 +32,7 @@ import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.HazeState
 import com.sonora.ui.theme.GlassTokens
 import com.sonora.ui.components.liquidGlass
+import com.sonora.ui.components.liquidPress
 import com.sonora.core.audio.*
 import com.sonora.data.Track
 import kotlinx.coroutines.Dispatchers
@@ -63,7 +65,7 @@ import kotlinx.coroutines.withContext
  CoverBitmap(rememberCoverBitmap(track,pixels), modifier, cornerRadius)
 }
 @Composable internal fun CoverBitmap(bitmap: Bitmap?, modifier: Modifier, cornerRadius: Dp) {
- Box(modifier.clip(RoundedCornerShape(cornerRadius)).background(Brush.linearGradient(listOf(Color(0xFF302A36),Color(0xFF18191E)))),contentAlignment=Alignment.Center) {
+ Box(modifier.clip(RoundedCornerShape(cornerRadius)).background(com.sonora.ui.theme.SonoraTokens.SurfaceFlat),contentAlignment=Alignment.Center) {
   bitmap?.let {Image(it.asImageBitmap(),"Album artwork",Modifier.fillMaxSize(),contentScale=ContentScale.Crop)} ?: run {
    val color=MaterialTheme.colorScheme.primary
    Canvas(Modifier.fillMaxSize().padding(20.dp)) {
@@ -86,7 +88,7 @@ internal fun isHiResFlac(mime: String?, depth: Int?, rate: Int): Boolean =
 internal val Track.isHiRes get() = isHiResFlac(mimeType, bitDepth, sampleRate)
 
 @Composable internal fun HiResMark(modifier: Modifier = Modifier, mixed: Boolean = false) {
-    val gold = Color(0xFFFFD887)
+    val gold = com.sonora.ui.theme.SonoraTokens.Accent
     Column(modifier.clip(RoundedCornerShape(4.dp)).background(gold).padding(1.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Text("Hi-Res", Modifier.background(Color(0xFF201A10)).padding(horizontal = 3.dp, vertical = 1.dp),
@@ -96,7 +98,7 @@ internal val Track.isHiRes get() = isHiResFlac(mimeType, bitDepth, sampleRate)
     }
 }
 
-enum class Symbol { Edit,Download,Share,Home,Wave,Heart,Star,Pin,Album,Chevron,More,Queue,Lyrics,Globe,Route,Library,Search,History,Person,SpeakerLow,SpeakerHigh, Play,Pause,Previous,Next,Close,Plus,Down,Back,Refresh,Info,Shuffle,Repeat,Folder,Sun,Sort,Grid,Lock,Palette }
+enum class Symbol { Edit,Download,Share,Home,Wave,Star,Pin,Album,Chevron,More,Queue,Lyrics,Globe,Route,Library,Search,History,Person,SpeakerLow,SpeakerHigh, Play,Pause,Previous,Next,Close,Plus,Down,Back,Refresh,Info,Shuffle,Repeat,Folder,Sun,Sort,Grid,Lock,Palette }
 @Composable fun Glyph(symbol: Symbol,modifier: Modifier=Modifier) {
  val color=LocalContentColor.current
  val morph = if(symbol == Symbol.Play || symbol == Symbol.Pause)
@@ -114,7 +116,6 @@ enum class Symbol { Edit,Download,Share,Home,Wave,Heart,Star,Pin,Album,Chevron,M
    Symbol.Album -> {drawRect(color,Offset(w*.17f,h*.17f),androidx.compose.ui.geometry.Size(w*.66f,h*.66f),style=Stroke(stroke));drawCircle(color,w*.19f,style=Stroke(stroke));drawCircle(color,w*.035f)}
    Symbol.Grid -> {val s=w*.28f;val g=w*.12f;val o=w*.18f;listOf(Offset(o,o),Offset(o+s+g,o),Offset(o,o+s+g),Offset(o+s+g,o+s+g)).forEach{drawRect(color,it,androidx.compose.ui.geometry.Size(s,s))}}
    Symbol.Chevron -> {line(.35f,.2f,.65f,.5f);line(.65f,.5f,.35f,.8f)}
-   Symbol.Heart -> {drawPath(Path().apply {moveTo(w*.5f,h*.82f);cubicTo(w*-.1f,h*.4f,w*.22f,h*.02f,w*.5f,h*.3f);cubicTo(w*.78f,h*.02f,w*1.1f,h*.4f,w*.5f,h*.82f);close()},color,style=Stroke(stroke))}
    Symbol.More -> {for(x in listOf(.25f,.5f,.75f)) drawCircle(color,stroke,Offset(w*x,h*.5f))}
    Symbol.Queue -> {for(y in listOf(.25f,.5f,.75f)) {line(.2f,y,.65f,y);drawCircle(color,stroke*.6f,Offset(w*.82f,h*y))}}
    Symbol.Lyrics -> {line(.2f,.2f,.8f,.2f);line(.2f,.2f,.2f,.75f);line(.8f,.2f,.8f,.75f);line(.2f,.75f,.4f,.75f);line(.4f,.75f,.4f,.9f);line(.4f,.9f,.58f,.75f);line(.58f,.75f,.8f,.75f);line(.32f,.4f,.68f,.4f);line(.32f,.56f,.6f,.56f)}
@@ -192,10 +193,12 @@ fun Track.formatLabel(): String = buildList {
 }.joinToString(" · ")
 @OptIn(ExperimentalHazeApi::class)
 @Composable fun GlassSurface(modifier: Modifier=Modifier,onClick: (() -> Unit)?=null,shape: RoundedCornerShape=GlassTokens.panel,hazeState: HazeState?=null,content: @Composable ()->Unit) {
- val glass = modifier.liquidGlass(shape, GlassTokens.fill, hazeState)
+ val interactionSource = remember { MutableInteractionSource() }
+ val base = if (onClick != null) modifier.liquidPress(interactionSource) else modifier
+ val glass = base.liquidGlass(shape, GlassTokens.fill, hazeState)
  val color = MaterialTheme.colorScheme.onSurface
  if (onClick == null) Surface(glass, shape, Color.Transparent, contentColor = color, content = content)
- else Surface(onClick, glass, shape = shape, color = Color.Transparent, contentColor = color, content = content)
+ else Surface(onClick, glass, shape = shape, color = Color.Transparent, contentColor = color, interactionSource = interactionSource, content = content)
 }
 fun rateLabel(rate: Int): String=if(rate%1000==0) "${rate/1000}" else java.math.BigDecimal(rate).divide(java.math.BigDecimal(1000)).stripTrailingZeros().toPlainString()
 fun time(ms: Long): String = java.lang.String.format(java.util.Locale.ROOT,"%d:%02d",ms.coerceAtLeast(0)/60000,ms.coerceAtLeast(0)/1000%60)

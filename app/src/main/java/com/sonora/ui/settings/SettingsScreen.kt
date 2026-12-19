@@ -12,16 +12,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.sonora.BuildConfig
 import com.sonora.core.audio.AudioSignalPathDiagnostics
 import com.sonora.core.audio.OutputBackend
 import com.sonora.player.LibraryState
 import com.sonora.player.SonoraSettings
+import com.sonora.player.OfflineShuffleMode
 import com.sonora.ui.*
 import com.sonora.ui.library.albumKey
 import com.sonora.ui.nowplaying.SignalPathSheet
 import com.sonora.ui.theme.SonoraAnimationSpeeds
 import com.sonora.ui.theme.sonoraAnimationSpeedLabel
+import com.sonora.ui.theme.SonoraRenderQualityMonitor
 import com.sonora.ui.nowplaying.outputName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -55,6 +59,16 @@ fun SettingsScreen(
     if(studio) com.sonora.ui.nowplaying.SquigEqualizerSheet(signal) { studio=false }
     var signalSheet by remember { mutableStateOf(false) }
     var removeTarget by remember { mutableStateOf<String?>(null) }
+    var section by remember { mutableStateOf<String?>(null) }
+    var downloadTree by remember { mutableStateOf(context.getSharedPreferences("sonora_downloads", android.content.Context.MODE_PRIVATE).getString("tree_uri", null)) }
+    val chooseDownloadTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) runCatching {
+            context.contentResolver.takePersistableUriPermission(uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            context.getSharedPreferences("sonora_downloads", android.content.Context.MODE_PRIVATE).edit().putString("tree_uri", uri.toString()).apply()
+            downloadTree = uri.toString()
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -62,8 +76,12 @@ fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            GlassSurface { SymbolButton(Symbol.Back, "Back", onBack) }
-            Text("Settings", Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge)
+            GlassSurface { SymbolButton(Symbol.Back, "Back", { if (section != null) section = null else onBack() }) }
+            Text(when (section) {
+                "profile" -> "Profile & REPLAY'26"; "services" -> "Connected Services"
+                "engine" -> "Audio Engine"; "library" -> "Library & Storage"
+                "appearance" -> "Appearance & Lockscreen"; else -> "Settings"
+            }, Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             FormatBadge("v" + BuildConfig.VERSION_NAME)
         }
         LazyColumn(
@@ -71,8 +89,32 @@ fun SettingsScreen(
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = LocalDockClearance.current),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            item {
-                SettingsGroup("PROFILE & WRAPPED", "Your listening identity stays on this device.") {
+            if (section == null) item {
+                GlassSurface(shape = RoundedCornerShape(22.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(17.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val menu = listOf(
+                            "profile" to ("Profile & REPLAY'26" to "Identity and your year in listening"),
+                            "services" to ("Connected Services" to "Sign-ins and music addons"),
+                            "engine" to ("Audio Engine" to "Native backend, EQ and signal path"),
+                            "library" to ("Library & Storage" to "Folders, scans, cache and backups"),
+                            "appearance" to ("Appearance & Lockscreen" to "Effects, motion and the lockscreen player"),
+                        )
+                        menu.forEachIndexed { i, (key, texts) ->
+                            Row(Modifier.fillMaxWidth().clickable { section = key }.padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(texts.first, style = MaterialTheme.typography.titleSmall)
+                                    Text(texts.second, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Glyph(Symbol.Chevron, Modifier.size(18.dp))
+                            }
+                            if (i < menu.lastIndex) HorizontalDivider(color = Color.White.copy(alpha = .08f))
+                        }
+                    }
+                }
+            }
+            if (section == "profile") item {
+                SettingsGroup("PROFILE & REPLAY'26", "Your listening identity stays on this device.") {
                     Row(Modifier.fillMaxWidth().clickable(onClick = onProfile).padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         ProfileAvatar(profileAvatar, Modifier.size(44.dp))
@@ -82,20 +124,20 @@ fun SettingsScreen(
                         }
                         Glyph(Symbol.Edit, Modifier.size(19.dp))
                     }
-                    TextButton(onWrapped, Modifier.fillMaxWidth()) { Text("View my Wrapped"); Glyph(Symbol.Chevron, Modifier.size(16.dp)) }
+                    TextButton(onWrapped, Modifier.fillMaxWidth()) { Text("View my REPLAY'26"); Glyph(Symbol.Chevron, Modifier.size(16.dp)) }
                 }
             }
-            item {
+            if (section == "services") item {
                 SettingsGroup("CONNECTED SERVICES", "Sign in and start playback in your music app. Return here to control its Android media session.") {
                     ConnectedServices(settings.playerTheme)
                 }
             }
-            item {
+            if (section == "services") item {
                 SettingsGroup("MUSIC ADDONS", "Addon servers for FLAC and AAC from more catalogues, played in SONORA's engine.") {
                     AddonSettings()
                 }
             }
-            item {
+            if (section == "engine") item {
                 SettingsGroup("AUDIO QUALITY & ENGINE", "Choose how SONORA opens local FLAC files.") {
                     Text("Preferred native backend", style = MaterialTheme.typography.titleSmall)
                     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -105,6 +147,11 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    Text(when (backend) {
+                        OutputBackend.Auto -> "Automatically selects the best backend for your track and output device."
+                        OutputBackend.AAudio -> "Balanced compatibility for speakers, Bluetooth, and 48 kHz streams."
+                        OutputBackend.DirectPcm -> "Low-latency direct hardware path when supported by your device or DAC."
+                    }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     OutlinedButton({ studio=true }) { Text("AutoEQ Studio") }
                     SettingToggle("Engine routing mode", if (settings.forceMedia3Fallback) "Force Media3 fallback for diagnostic comparison" else "Auto: native FLAC with Media3 fallback", settings.forceMedia3Fallback) {
                         onSettings(settings.copy(forceMedia3Fallback = it))
@@ -120,19 +167,47 @@ fun SettingsScreen(
                     }
                 }
             }
-            item {
+            if (section == "library") item {
+                SettingsGroup("DOWNLOADS", "Download YouTube Music audio as the original compressed stream.") {
+                    Text("Storage location", style = MaterialTheme.typography.titleSmall)
+                    Text(downloadTree?.let { "SD card · ${androidx.documentfile.provider.DocumentFile.fromTreeUri(context, android.net.Uri.parse(it))?.name ?: "Selected folder"}" }
+                        ?: "Internal storage · Music/SONORA", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedButton({ chooseDownloadTree.launch(downloadTree?.let(android.net.Uri::parse)) }, Modifier.fillMaxWidth()) {
+                        Glyph(Symbol.Folder, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(if (downloadTree == null) "Choose SD card folder" else "Change SD card folder")
+                    }
+                    if (downloadTree != null) TextButton({
+                        runCatching { context.contentResolver.releasePersistableUriPermission(android.net.Uri.parse(downloadTree!!), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+                        context.getSharedPreferences("sonora_downloads", android.content.Context.MODE_PRIVATE).edit().remove("tree_uri").apply()
+                        downloadTree = null
+                    }) { Text("Use internal storage") }
+                    Text("Original OPUS/AAC stream is saved without re-encoding.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            if (section == "library") item {
                 SettingsGroup("PLAYBACK & LIBRARY", "Local controls for playback and library scans.") {
+                    Text("Offline Shuffle Mode", style = MaterialTheme.typography.titleSmall)
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        listOf(OfflineShuffleMode.RANDOM to "Random", OfflineShuffleMode.BY_GENRE to "By Genre").forEachIndexed { index, (mode, label) ->
+                            SegmentedButton(settings.offlineShuffleMode == mode, { onSettings(settings.copy(offlineShuffleMode = mode)) }, SegmentedButtonDefaults.itemShape(index, 2)) {
+                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    Text(if (settings.offlineShuffleMode == OfflineShuffleMode.BY_GENRE)
+                        "Groups local tracks by genre, then shuffles genres and tracks while keeping the current track first. Missing tags fall back to artist or album."
+                    else "Shuffles upcoming local tracks in a random order.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    HorizontalDivider(color = Color.White.copy(alpha = .08f))
                     SettingToggle("Gapless track pre-open", "Prepare the next compatible native stream before the current track ends", settings.gaplessPreopen) {
                         onSettings(settings.copy(gaplessPreopen = it))
                     }
-                    SettingToggle("Pause when headphones disconnect", "Pause on Android’s audio becoming noisy route event", settings.pauseOnHeadsetDisconnect) {
+                    SettingToggle("Pause when headphones disconnect", "Pause when headphones or output disconnect", settings.pauseOnHeadsetDisconnect) {
                         onSettings(settings.copy(pauseOnHeadsetDisconnect = it))
                     }
                     SettingToggle("Show ReplayGain tag info", "Show embedded track and album gain values in Now Playing", settings.showReplayGainInfo) {
                         onSettings(settings.copy(showReplayGainInfo = it))
                     }
                     HorizontalDivider(color = Color.White.copy(alpha = .08f))
-                    Text("Local Music · SAF Folders", style = MaterialTheme.typography.titleSmall)
+                    Text("Local Music · Saved Folders", style = MaterialTheme.typography.titleSmall)
                     Text("${library.folders.size} saved folders · ${library.tracks.size} tracks in this library", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     OutlinedButton(onAddFolder, Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
                         Glyph(Symbol.Plus, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Add Folder")
@@ -157,13 +232,31 @@ fun SettingsScreen(
                     }
                 }
             }
-            item {
+            if (section == "appearance") item {
                 SettingsGroup("APPEARANCE", "Tune the full-screen player details.") {
                     if (android.os.Build.VERSION.SDK_INT >= 31) SettingToggle("Reduced effects", "Use solid surfaces and disable refraction, artwork washes and lyric blur", settings.reducedEffects) {
                         onSettings(settings.copy(reducedEffects = it))
                     }
-                    SettingToggle("Dynamic artwork tint", "Tint Now Playing with colors sampled from the local cover art", settings.dynamicArtworkTint) {
+                    Text("Rendering profile", style = MaterialTheme.typography.titleSmall)
+                    Text("Performance uses flat surfaces without refraction or blur. Reduced effects above always wins.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        listOf("Ultra", "Balanced", "Performance").forEachIndexed { index, label ->
+                            SegmentedButton(selected = settings.renderProfile == label, onClick = { onSettings(settings.copy(renderProfile = label)) }, shape = SegmentedButtonDefaults.itemShape(index, 3)) {
+                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    val frames = SonoraRenderQualityMonitor.snapshot
+                    if (frames.samples > 0) Text(
+                        "Recent frame times · UI p95 ${"%.1f".format(java.util.Locale.ROOT, frames.uiP95Ms)} ms · GPU p95 ${if (frames.gpuP95Ms > 0f) "${"%.1f".format(java.util.Locale.ROOT, frames.gpuP95Ms)} ms" else "not reported"} · ${frames.missedFrames} misses / ${frames.samples} frames",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    SettingToggle("Artwork ambience", "Tint the background wash from cover art; active controls stay SONORA gold", settings.dynamicArtworkTint) {
                         onSettings(settings.copy(dynamicArtworkTint = it))
+                    }
+                    SettingToggle("Pure AMOLED canvas", "Use true black backgrounds and turn off ambient artwork bloom", settings.pureAmoled) {
+                        onSettings(settings.copy(pureAmoled = it))
                     }
                     SettingToggle("Technical format badge", "Show source format, bit depth, sample rate, and channel count", settings.showTechnicalSpecs) {
                         onSettings(settings.copy(showTechnicalSpecs = it))
@@ -224,10 +317,10 @@ fun SettingsScreen(
                     )
                 }
             }
-            item {
+            if (section == "library") item {
                 SettingsGroup("STORAGE & BACKUP", "Backups contain local playlists and listening history. Audio files stay where they are.") {
                     SettingSummary("Artwork cache", "${formatBytes(artworkBytes)} on-device cover cache")
-                    SettingSummary("Room library", "${library.tracks.size} tracks · ${library.tracks.distinctBy(::albumKey).size} albums · ${library.playlists.size} playlists")
+                    SettingSummary("Local library index", "${library.tracks.size} tracks · ${library.tracks.distinctBy(::albumKey).size} albums · ${library.playlists.size} playlists")
                     OutlinedButton({
                         scope.launch(Dispatchers.IO) {
                             ArtworkLoader.clearCache(context)
@@ -244,7 +337,7 @@ fun SettingsScreen(
                     if (backupStatus.isNotBlank()) Text(backupStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            item {
+            if (section == null) item {
                 Text(
                     "SONORA v${BuildConfig.VERSION_NAME} · Native libFLAC 1.5.0 + Oboe 1.11.2 · Local-First Lossless Engine",
                     Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),

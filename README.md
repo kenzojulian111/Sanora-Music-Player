@@ -4,11 +4,11 @@
 <h1 align="center">SONORA</h1>
 <p align="center">Play your FLAC library on Android, stream YouTube Music, Qobuz, addons and Drive links, follow synced lyrics with offline Romaji, and see where the sample rate changes.</p>
 <p align="center">
-  <strong><a href="https://github.com/kenzojulian111/Sanora-Music-Player/releases/download/v1.2.3/SONORA-1.2.3-ARM64.apk">Download SONORA 1.2.3 for Android (ARM64) · APK</a></strong><br>
-  <a href="https://github.com/kenzojulian111/Sanora-Music-Player/releases/download/v1.2.3/SONORA-1.2.3-Universal.apk">Universal build (all ABIs)</a> · Android 8.0+ · GPL v3
+  <strong><a href="https://github.com/kenzojulian111/Sanora-Music-Player/releases/download/v1.5.0/SONORA-1.5.0-ARM64.apk">Download SONORA 1.5.0 for Android (ARM64) · APK</a></strong><br>
+  <a href="https://github.com/kenzojulian111/Sanora-Music-Player/releases/download/v1.5.0/SONORA-1.5.0-Universal.apk">Universal build (all ABIs)</a> · Android 8.0+ · GPL v3
 </p>
 <p align="center">
-  <a href="https://github.com/kenzojulian111/Sanora-Music-Player/releases/tag/v1.2.3">Release notes and SHA-256</a> ·
+  <a href="https://github.com/kenzojulian111/Sanora-Music-Player/releases/tag/v1.5.0">Release notes and SHA-256</a> ·
   <a href="#start-listening">Quick start</a> ·
   <a href="#version-benchmarks">Benchmarks</a> ·
   <a href="#compare-players">Compare players</a> ·
@@ -17,7 +17,7 @@
 
 ## Player layouts
 
-In SONORA 1.2.3, open Now Playing and tap the layout icon to choose Default, Vinyl or Poster. Tap **Apply** to save your choice. When the playing YouTube Music track has a video, Default and Poster can show it sharp inside the artwork box (toggle with the **Video/Thumbnail** pill), and every layout plays it as a blurred moving background behind the player, synced to the song.
+In SONORA 1.5.0, open Now Playing and tap the layout icon to choose Default, Vinyl, Poster or Video. Video is available when the current YouTube Music item has a playable video stream. Tap **Apply** to save your choice.
 
 ### Portrait
 
@@ -74,7 +74,7 @@ later with a normal in-place update and keep your library and sign-ins.
 
 ## Start listening
 
-1. Download **SONORA-1.2.3-ARM64.apk** (most phones) or **SONORA-1.2.3-Universal.apk** (any ABI) and open it on your Android device. Follow the installation prompts.
+1. Download **SONORA-1.5.0-ARM64.apk** (most phones) or **SONORA-1.5.0-Universal.apk** (any ABI) and open it on your Android device. Follow the installation prompts.
 2. Go to **Library → Local folders (SAF)**, select your music folder, and allow access. SONORA saves the index on your device for future launches.
 3. Play a track and tap the mini-player. Tap the badge below the seek bar to compare the source file, the app stream, and the output Android reports.
 
@@ -82,7 +82,7 @@ later with a normal in-place update and keep your library and sign-ins.
 
 ## What changed since v1.0?
 
-| | v1.0 APK | v1.2.5 |
+| | v1.0 APK | v1.5.0 |
 |---|---|---|
 | Now Playing | Original player with lyrics and queue | Choose Default, Vinyl or Poster, with a two-pane landscape view and blurred music-video backgrounds |
 | Playlists | Build playlists from local tracks | Import public Spotify playlists without a Spotify login and match tracks by title, artist and duration across local, Qobuz, addon and YouTube Music sources |
@@ -156,7 +156,7 @@ After a warm-up, we reset `gfxinfo` before each scenario. We cycled through Home
 
 | Player | Audio output | When to consider it |
 |---|---|---|
-| **SONORA 1.2.5** | Native FLAC, Android AudioTrack/AAudio, plus direct USB isochronous output for compatible UAC DACs | You want local FLAC, YouTube Music/Qobuz/addon/Drive streaming, synced Romaji and a visible signal path. |
+| **SONORA 1.5.0** | Native FLAC, Android AudioTrack/AAudio, plus direct USB isochronous output for compatible UAC DACs | You want local FLAC, YouTube Music/Qobuz/addon/Drive streaming, synced Romaji, offline YTM downloads, video playback and a visible signal path. |
 | [USB Audio Player PRO](https://www.extreamsd.com/index.php/products/usb-audio-player-pro) | Dedicated USB driver and HiRes support on selected phones | You use an external USB DAC or play DSD files. |
 | [Neutron](https://neutroncode.com/apps/player) | Direct USB output and 32/64-bit audio processing | You use parametric EQ, crossfeed or a network library. |
 | [Poweramp](https://powerampapp.com/) | AAudio, Hi-Res and USB Exclusive Driver | You switch between devices with different EQ presets. |

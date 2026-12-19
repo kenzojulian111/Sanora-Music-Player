@@ -321,8 +321,17 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
   val restored=mutableSettings.value
   PlaybackRuntime.gaplessPreopen.value=restored.gaplessPreopen
   PlaybackRuntime.pauseOnNoisy.value=restored.pauseOnHeadsetDisconnect
+  PlaybackRuntime.offlineShuffleMode.value=restored.offlineShuffleMode
   PlaybackRuntime.backend.value=runCatching {OutputBackend.valueOf(preferenceStore.getString("preferredBackend",OutputBackend.Auto.name)!!)}.getOrDefault(OutputBackend.Auto)
   PlaybackRuntime.fallback.value=restored.forceMedia3Fallback
+  viewModelScope.launch {
+   getApplication<Application>().offlineShuffleModeFlow().collect { stored ->
+    val mode = stored?.let(::parseOfflineShuffleMode) ?: mutableSettings.value.offlineShuffleMode
+    if (stored == null) getApplication<Application>().writeOfflineShuffleMode(mode)
+    if (mutableSettings.value.offlineShuffleMode != mode) mutableSettings.update { it.copy(offlineShuffleMode = mode) }
+    PlaybackRuntime.offlineShuffleMode.value = mode
+   }
+  }
   viewModelScope.launch {dao.observeTracks().collect {rows -> mutableLibrary.value=mutableLibrary.value.copy(tracks=rows.map {it.track()})}}
   // Saved Drive folders re-join the library after a restart, so imported files
   // stay in Albums/Artists without reopening the link (best effort, bounded).
@@ -410,11 +419,16 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
    .putString("playerTheme",value.playerTheme.name)
    .putBoolean("reducedEffects",value.reducedEffects)
    .putBoolean("dynamicArtworkTint",value.dynamicArtworkTint)
+   .putBoolean("pureAmoled",value.pureAmoled)
    .putBoolean("showTechnicalSpecs",value.showTechnicalSpecs)
    .putFloat("animationSpeed",value.animationSpeed)
+   .putString("renderProfile",value.renderProfile)
+   .putString("offlineShuffleMode",value.offlineShuffleMode.name)
   }
   PlaybackRuntime.gaplessPreopen.value=value.gaplessPreopen
   PlaybackRuntime.pauseOnNoisy.value=value.pauseOnHeadsetDisconnect
+  PlaybackRuntime.offlineShuffleMode.value=value.offlineShuffleMode
+  viewModelScope.launch { getApplication<Application>().writeOfflineShuffleMode(value.offlineShuffleMode) }
   PlaybackRuntime.selectFallback(value.forceMedia3Fallback)
  }
  private fun loadSettings()=SonoraSettings(
@@ -425,8 +439,11 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
   playerTheme=PlayerTheme.entries.find { it.name == preferenceStore.getString("playerTheme",null) } ?: PlayerTheme.Vinyl,
   reducedEffects=preferenceStore.getBoolean("reducedEffects",false),
   dynamicArtworkTint=preferenceStore.getBoolean("dynamicArtworkTint",true),
+  pureAmoled=preferenceStore.getBoolean("pureAmoled",false),
   showTechnicalSpecs=preferenceStore.getBoolean("showTechnicalSpecs",true),
   animationSpeed=preferenceStore.getFloat("animationSpeed",1f).takeIf { it in listOf(0.5f,0.75f,1f,1.25f,1.5f,2f) } ?: 1f,
+  renderProfile=preferenceStore.getString("renderProfile",null)?.takeIf { it in listOf("Ultra","Balanced","Performance") } ?: "Balanced",
+  offlineShuffleMode=parseOfflineShuffleMode(preferenceStore.getString("offlineShuffleMode",OfflineShuffleMode.RANDOM.name)),
  )
  fun exportBackup(uri: Uri) {viewModelScope.launch {
   runCatching {withContext(Dispatchers.IO) {
@@ -459,4 +476,9 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
  fun selectQueue(index: Int)=connection.selectQueue(index)
  fun moveQueueItem(fromIndex: Int,toIndex: Int)=connection.moveQueueItem(fromIndex,toIndex)
  override fun onCleared() {connection.close();super.onCleared()}
+}
+
+private fun parseOfflineShuffleMode(value: String?): OfflineShuffleMode = when (value?.uppercase()) {
+ "BY_GENRE", "BYGENRE" -> OfflineShuffleMode.BY_GENRE
+ else -> OfflineShuffleMode.RANDOM
 }

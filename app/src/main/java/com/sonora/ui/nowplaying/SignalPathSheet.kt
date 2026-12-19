@@ -2,6 +2,7 @@ package com.sonora.ui.nowplaying
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -14,6 +15,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import com.sonora.ui.components.liquidGlass
@@ -37,10 +40,91 @@ private val captionStyle = TextStyle(fontSize = 11.sp, lineHeight = 14.sp)
 private val headingStyle = TextStyle(fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
 private val scoreStyle = TextStyle(fontSize = 24.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold)
 
+/**
+ * Credential/URL redaction for Raw diagnostics and PNG export (spec §5.8):
+ * masks query secrets, auth headers and long token-like runs so nothing
+ * sensitive leaves the device in a snapshot.
+ */
+internal fun redactSensitive(text: String): String {
+    var out = text
+    out = Regex("https?://[^\\s\"']+").replace(out) { m ->
+        val url = m.value
+        url.substringBefore('?').let { if (it.length < url.length) "$it?•••" else url }
+    }
+    out = Regex("(?i)\\b(authorization|cookie|set-cookie|token|access_token|refresh_token|api[-_]?key|sig|signature|expires|password|passwd|secret)\\b\\s*[:=]\\s*[^\\s&,;\"']+")
+        .replace(out) { "${it.groupValues[1]}=•••" }
+    out = Regex("\\b[A-Za-z0-9_-]{32,}\\b").replace(out) { m ->
+        // Keep short hex-ish ids (route/session numbers are short); mask long token runs.
+        if (m.value.any { it.isLetter() } && m.value.any { it.isDigit() }) "•••" else m.value
+    }
+    return out
+}
+
+/**
+ * Level 1 audio output sheet (spec §5.5): active device, Cast row, volume,
+ * and one summary row that opens the full pipeline modal.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AudioOutputSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, onBackend: (OutputBackend) -> Unit, bitrate: Long? = null, onDismiss: () -> Unit) {
+    var pipeline by remember { mutableStateOf(false) }
+    if (pipeline) {
+        SignalPathSheet(signal, backend, onBackend, bitrate) { pipeline = false }
+        return
+    }
+    val stream = signal.clientStream
+    val evidence = signal.bitPerfectEvidence()
+    val verified = evidence == BitPerfectEvidence.SOFTWARE_VERIFIED
+    val evidenceLabel = when (evidence) {
+        BitPerfectEvidence.SOFTWARE_VERIFIED -> "Verified"
+        BitPerfectEvidence.SYSTEM_REPORTED -> "System-reported"
+        BitPerfectEvidence.UNVERIFIED -> "Unverified"
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Color.Transparent, contentColor = Color.White, dragHandle = null,
+        scrimColor = Color.Black.copy(alpha = .45f), tonalElevation = 0.dp) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 8.dp)
+            .liquidGlass(RoundedCornerShape(28.dp), Color(0xEF242427)).padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Spacer(Modifier.width(36.dp).height(4.dp).background(Color.White.copy(.35f), CircleShape).align(Alignment.CenterHorizontally))
+            Text("Audio Output", Modifier.padding(top = 12.dp), style = headingStyle)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (evidence != BitPerfectEvidence.UNVERIFIED) Box(Modifier.size(9.dp).background(SonoraTokensAccent(), CircleShape))
+                else Box(Modifier.size(9.dp).border(1.5.dp, SonoraTokensUnverified(), CircleShape))
+                Text(signal.outputName(), Modifier.weight(1f), style = paramStrong)
+                Text(evidenceLabel, style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (verified) Text("✓", style = paramStrong, color = SonoraTokensAccent())
+            }
+            Text("Cast · Unavailable in this build", style = paramStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            HardwareVolume()
+            val formatSummary = listOfNotNull(
+                signal.source?.let { src ->
+                    listOfNotNull(
+                        src.bitsPerSample?.let { "$it-bit" },
+                        src.sampleRate.takeIf { it > 0 }?.let { rateLabel(it) + " kHz" },
+                    ).joinToString(" · ").ifBlank { null }
+                },
+            ).firstOrNull() ?: stream.actualEncoding ?: "Source format unavailable"
+            Row(Modifier.fillMaxWidth()
+                .background(Color.White.copy(.065f), RoundedCornerShape(16.dp))
+                .clickable { pipeline = true }
+                .padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Audio Pipeline · $formatSummary", Modifier.weight(1f), style = paramStrong)
+                Text("›", style = paramStrong, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            TextButton(onDismiss, Modifier.fillMaxWidth()) { Text("Done", color = Color.White) }
+        }
+    }
+}
+
+private fun SonoraTokensAccent() = com.sonora.ui.theme.SonoraTokens.Accent
+private fun SonoraTokensUnverified() = com.sonora.ui.theme.SonoraTokens.Unverified
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, onBackend: (OutputBackend) -> Unit, bitrate: Long? = null, onDismiss: () -> Unit) {
     val studio = remember { mutableStateOf(false) }
+    var rawTab by remember { mutableIntStateOf(0) }
     if(studio.value) {
         SquigEqualizerSheet(signal) { studio.value=false }
         return
@@ -53,9 +137,21 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
             horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.width(36.dp).height(4.dp).background(Color.White.copy(.35f), CircleShape))
             Text("Audio Pipeline", Modifier.padding(top = 12.dp), style = headingStyle)
-            Text("Live signal path, decoder to output", Modifier.padding(bottom = 12.dp), style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Live signal path, decoder to output", Modifier.padding(bottom = 8.dp), style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (backend == OutputBackend.Auto) Text("Auto resolved · ${resolvedBackend(signal)}",
+                Modifier.fillMaxWidth().background(Color.White.copy(.06f), RoundedCornerShape(12.dp)).padding(horizontal=12.dp, vertical=9.dp),
+                style=MaterialTheme.typography.labelMedium, color=Color(0xFFE3C57E))
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                listOf("Overview", "Raw").forEachIndexed { index, label ->
+                    SegmentedButton(selected = rawTab == index, onClick = { rawTab = index }, shape = SegmentedButtonDefaults.itemShape(index, 2)) {
+                        Text(label, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             val stream = signal.clientStream
+            val report = remember(signal,bitrate) { signal.report(bitrate) }
+            if (rawTab == 0) {
             Row(Modifier.fillMaxWidth().background(Color.White.copy(.065f), RoundedCornerShape(20.dp)).padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 val accent = MaterialTheme.colorScheme.primary
@@ -78,13 +174,11 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
             }
             FidelityCard(remember(signal) { signal.fidelityScore() })
             BitPerfectEvidenceCard(signal)
-            DeviceCapabilitiesCard(signal.platformRoute?.profile)
+            DeviceCapabilitiesCard(signal.platformRoute.profile)
             UsbAudioCard()
-            val report = remember(signal,bitrate) { signal.report(bitrate) }
             report.stages.forEachIndexed { i, stage ->
                 SignalStage("0"+(i+1), stage.label, stage.title, stage.facts)
             }
-            Text("Route ID " + (stream.routedDeviceId ?: "unknown") + " / Session " + (stream.sessionId ?: "unknown"), style=captionStyle)
             GlassSurface {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     report.findings.forEach { finding ->
@@ -93,6 +187,8 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
                     }
                 }
             }
+            } else {
+            Text("Route ID " + (stream.routedDeviceId ?: "unknown") + " / Session " + (stream.sessionId ?: "unknown"), style=captionStyle)
             OutlinedButton({ studio.value=true }) { Text("AutoEQ Studio") }
             ExportSignal(report)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -112,9 +208,9 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
                 }
                 if (expanded.value) {
                     Text("Follow Source · ${trace.phase.name.lowercase().replace('_', ' ')}", style = paramStrong)
-                    if (signal.pipeline != null) Text(signal.detail, style = captionStyle)
+                    if (signal.pipeline != null) Text(redactSensitive(signal.detail), style = captionStyle)
                     for (attempt in trace.attempts) {
-                        Text(attempt.description(), style = captionStyle)
+                        Text(redactSensitive(attempt.description()), style = captionStyle)
                     }
                 }
             }
@@ -140,10 +236,22 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
                 }
                 Row { ReplayGainMode.entries.forEach { mode -> FilterChip(s.mode==mode,{save(s.copy(mode=mode))},label={Text(mode.name)},enabled=!s.locked) } }
             }
+            } // else (Raw tab)
 
         }
             TextButton(onDismiss, Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Done", color = Color.White) }
         }
+    }
+}
+
+private fun resolvedBackend(signal: AudioSignalPathDiagnostics): String {
+    val backend = signal.clientStream.backend
+    return when {
+        backend.contains("Media3", true) -> "Media3 stream"
+        backend.contains("AudioTrack", true) -> "Direct PCM"
+        backend.contains("Oboe", true) || backend.contains("AAudio", true) -> "Oboe / AAudio"
+        backend.isNotBlank() -> backend
+        else -> "Not reported"
     }
 }
 
@@ -268,10 +376,10 @@ private fun FidelityCard(estimate: FidelityEstimate) {
     val score = estimate.score
     val color = when {
         score == null -> Color(0xFF9AA1AD)
-        score >= 90 -> Color(0xFF2FBF71)
-        score >= 75 -> Color(0xFFF0A840)
-        score >= 50 -> Color(0xFFE86A3C)
-        else -> Color(0xFFE0483E)
+        // Sole-accent gauge (spec §2): gold arc, dimmed as confidence drops.
+        score >= 75 -> com.sonora.ui.theme.SonoraTokens.Accent
+        score >= 50 -> com.sonora.ui.theme.SonoraTokens.Accent.copy(alpha = .55f)
+        else -> com.sonora.ui.theme.SonoraTokens.TextTertiary
     }
     GlassSurface {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -291,7 +399,7 @@ private fun FidelityCard(estimate: FidelityEstimate) {
                     }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("FIDELITY", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("REPORTED PATH ESTIMATE", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(estimate.label, style = paramStrong)
                     Box(Modifier
                         .background(color.copy(alpha = .14f), RoundedCornerShape(50))
@@ -303,7 +411,7 @@ private fun FidelityCard(estimate: FidelityEstimate) {
             }
             if (estimate.deductions.isEmpty()) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(if (score == null) "No active stream reported" else "No deductions from the reported path",
+                    Text(if (score == null) "Required route data is unavailable; unknown states are not scored" else "No observed deviations in the reported inputs",
                         Modifier.weight(1f), style = paramStyle,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (score != null) Text("0", style = paramStrong, color = color)

@@ -15,6 +15,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
@@ -109,26 +110,25 @@ internal object ArtworkLoader {
                 // thumbnails cached by earlier builds must not be reused.
                 val diskFile = cacheFile(context, "v2:$key")
                 val cachedBytes = diskFile.takeIf { it.isFile && it.length() <= 16L * 1024 * 1024 }?.let { runCatching { it.readBytes() }.getOrNull() }
-                val bytes = cachedBytes ?: when {
-                    track.pictureOffset != null -> resolver.openInputStream(track.uri.toUri())?.use {
-                        FlacMetadataReader.artwork(it, track.pictureOffset, track.pictureLength)
-                    }
-                    track.artworkUri != null -> {
-                        val rawUri = track.artworkUri!!
+                // Source order is embedded metadata, indexed artwork, then the
+                // caller's generated placeholder. A corrupt embedded image
+                // must not prevent the indexed image from being tried.
+                val embedded = track.pictureOffset?.let { offset ->
+                    runCatching {
+                        resolver.openInputStream(track.uri.toUri())?.use {
+                            FlacMetadataReader.artwork(it, offset, track.pictureLength)
+                        }
+                    }.getOrNull()
+                }
+                val indexed = track.artworkUri?.let { rawUri ->
+                    runCatching {
                         if (rawUri.startsWith("http://") || rawUri.startsWith("https://")) {
-                            // Remote covers (YouTube Music, Qobuz): ContentResolver
-                            // cannot open http(s) URIs, so download them here.
-                            // The disk cache above keyed by track identity makes
-                            // each cover a one-time fetch. Ask for a display-sized
-                            // rendition first, fall back to the URL as served.
                             val upscaled = upscaledArtworkUrl(rawUri, size)
                             (if (upscaled != rawUri) fetchHttp(upscaled) else null) ?: fetchHttp(rawUri)
-                        } else {
-                            resolver.openInputStream(rawUri.toUri())?.use { readCapped(it) }
-                        }
-                    }
-                    else -> null
-                } ?: return@withPermit null
+                        } else resolver.openInputStream(rawUri.toUri())?.use { readCapped(it) }
+                    }.getOrNull()
+                }
+                val bytes = cachedBytes ?: embedded ?: indexed ?: return@withPermit null
                 if (cachedBytes == null) writeDisk(context, diskFile, bytes)
                 val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
@@ -167,7 +167,22 @@ internal object ArtworkLoader {
     }
 
     private fun writeDisk(context: Context, file: File, bytes: ByteArray) {
-        runCatching { file.writeBytes(bytes) }
+        runCatching {
+            val temp = File(file.parentFile, "${file.name}.tmp-${Thread.currentThread().id}")
+            FileOutputStream(temp).use { stream ->
+                stream.write(bytes)
+                stream.fd.sync()
+            }
+            try {
+                java.nio.file.Files.move(
+                    temp.toPath(), file.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                java.nio.file.Files.move(temp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }
+        }
         val files = cacheDirectory(context).listFiles()?.filter(File::isFile)?.sortedBy(File::lastModified) ?: return
         var total = files.sumOf(File::length)
         files.forEach { oldest ->

@@ -7,34 +7,49 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 
-val SonoraWhite = Color(0xFFF5F5F7)
-val SonoraSilver = Color(0xFFA1A1AA)
-val SonoraAccent = Color(0xFFD8B76A)
-val SonoraGlass = Color(0xC71C1C1E)
-val SonoraBorder = Color(0x1AFFFFFF)
+val SonoraWhite = SonoraTokens.TextPrimary
+val SonoraSilver = SonoraTokens.TextSecondary
+val SonoraAccent = SonoraTokens.Accent
+val SonoraGlass = SonoraTokens.SurfaceFlat
+val SonoraBorder = SonoraTokens.Hairline
 
 internal object GlassTokens {
     val panel = RoundedCornerShape(28.dp)
     val mini = RoundedCornerShape(16.dp)
-    val gutter = 12.dp
+    val gutter = SonoraTokens.Gutter
     val gap = 6.dp
     val touch = 48.dp
     val elevation = 6.dp
-    val rim = .75.dp
+    val rim = SonoraTokens.RimWidth
     val blur = 22.dp
-    val fill = Color(0xC8141418)
-    val opaque = Color(0xFF19191D)
-    val selected = Color(0xFFFFE5AD)
-    val inactive = Color(0xFFEEEEF2)
+    val fill = SonoraTokens.SurfaceGlassLight.copy(alpha = .52f)
+    val opaque = SonoraTokens.SurfaceGlassLightFallback
+    val selected = SonoraTokens.Accent
+    val inactive = SonoraTokens.TextSecondary
     const val tintMillis = 550
     const val damping = .86f
 }
 
 internal val LocalReducedEffects = staticCompositionLocalOf { android.os.Build.VERSION.SDK_INT < 31 }
+/** Explicit reduced-motion preference; adaptive low-frame-rate fallback is not an accessibility setting. */
+internal val LocalPersistentLyricsControls = staticCompositionLocalOf { false }
+internal val LocalPureAmoled = staticCompositionLocalOf { false }
+internal val LocalRenderingProfile = staticCompositionLocalOf { SonoraRenderProfile.Balanced }
 
 @Composable
-fun SonoraTheme(reducedEffects:Boolean = false, content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalReducedEffects provides (reducedEffects || android.os.Build.VERSION.SDK_INT < 31)) {
+fun SonoraTheme(
+    reducedEffects: Boolean = false,
+    pureAmoled: Boolean = false,
+    renderProfile: String = "Balanced",
+    adaptiveDowngrade: Int = SonoraRenderQualityMonitor.downgradeLevel,
+    content: @Composable () -> Unit,
+) {
+    val effectiveProfile = effectiveRenderProfile(renderProfile, adaptiveDowngrade)
+    CompositionLocalProvider(LocalReducedEffects provides (
+        reducedEffects || effectiveProfile == SonoraRenderProfile.Performance ||
+            android.os.Build.VERSION.SDK_INT < 31 || SonoraAppMotion.systemAnimationsDisabled
+    ), LocalPersistentLyricsControls provides (reducedEffects || SonoraAppMotion.systemAnimationsDisabled),
+        LocalPureAmoled provides pureAmoled, LocalRenderingProfile provides effectiveProfile) {
         DarkTheme(content)
     }
 }
@@ -45,12 +60,13 @@ private fun DarkTheme(content: @Composable () -> Unit) {
         colorScheme = darkColorScheme(
             primary = SonoraAccent, onPrimary = Color(0xFF1B170D),
             secondary = Color(0xFFCEC9D1), onSecondary = Color(0xFF26232B),
-            background = Color(0xFF000000), surface = Color(0xFF111113),
-            surfaceContainer = SonoraGlass, surfaceContainerHigh = Color(0xFF252528),
+            background = if (LocalPureAmoled.current) SonoraTokens.CanvasAmoled else SonoraTokens.Canvas,
+            surface = Color(0xFF111113),
+            surfaceContainer = SonoraGlass, surfaceContainerHigh = SonoraTokens.SurfaceGlassHeavyFallback,
             surfaceVariant = Color(0xFF1C1C1E),
             onSurface = SonoraWhite, onBackground = SonoraWhite,
-            onSurfaceVariant = SonoraSilver, outline = Color(0xFF73737C),
-            outlineVariant = Color(0xFF303034), error = Color(0xFFFFA8B7),
+            onSurfaceVariant = SonoraSilver, outline = SonoraTokens.TextTertiary,
+            outlineVariant = SonoraTokens.Hairline, error = Color(0xFFFFA8B7),
         ),
         typography = SonoraTypography, content = content,
     )

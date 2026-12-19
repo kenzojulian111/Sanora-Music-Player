@@ -1,7 +1,20 @@
 package com.sonora.data
 
 data class LyricMark(val timeMs: Long, val offset: Int)
-data class LyricLine(val timeMs: Long, val text: String, val marks: List<LyricMark> = emptyList()) {
+data class WordTiming(
+    val text: String,
+    val startMs: Long,
+    val endMs: Long,
+    val startOffset: Int,
+    val endOffset: Int,
+)
+data class LyricLine(
+    val timeMs: Long,
+    val text: String,
+    val marks: List<LyricMark> = emptyList(),
+    val wordTimings: List<WordTiming> = emptyList(),
+    val hasTrueWordSync: Boolean = wordTimings.isNotEmpty(),
+) {
     fun sungOffset(position: Long): Float {
         val index = marks.indexOfLast { it.timeMs <= position }
         if (index < 0) return 0f
@@ -11,6 +24,22 @@ data class LyricLine(val timeMs: Long, val text: String, val marks: List<LyricMa
         return mark.offset + progress * (next.offset - mark.offset)
     }
 }
+
+private fun timedWords(text: String, marks: List<LyricMark>): List<WordTiming> = marks.zipWithNext().mapNotNull { (from, until) ->
+    val segmentStart = from.offset.coerceIn(0, text.length)
+    val segmentEnd = until.offset.coerceIn(segmentStart, text.length)
+    val segment = text.substring(segmentStart, segmentEnd)
+    val leading = segment.indexOfFirst { !it.isWhitespace() }.takeIf { it >= 0 } ?: return@mapNotNull null
+    val trailing = segment.indexOfLast { !it.isWhitespace() } + 1
+    val startOffset = segmentStart + leading
+    val endOffset = segmentStart + trailing
+    if (until.timeMs <= from.timeMs || endOffset <= startOffset) null
+    else WordTiming(text.substring(startOffset, endOffset), from.timeMs, until.timeMs, startOffset, endOffset)
+}
+
+// A single interval can be only the lyric line's start/end. Require at least
+// two independently timed tokens before presenting the data as word karaoke.
+private fun isTrueWordSync(words: List<WordTiming>): Boolean = words.size >= 2
 
 object LrcParser {
     private val timestamp = Regex("\\[(\\d+):(\\d{2})(?:[.:](\\d{1,3}))?]")
@@ -41,7 +70,8 @@ object LrcParser {
             }
             append(body, cursor, body.length)
         }
-        return LyricLine(start, text, marks)
+        val words = timedWords(text, marks)
+        return LyricLine(start, text, marks, words, isTrueWordSync(words))
     }
 
     fun parse(text: String): List<LyricLine> {
@@ -57,9 +87,24 @@ object LrcParser {
                 if (time == first) parsed else parsed.copy(timeMs = time, marks = parsed.marks.mapNotNull { mark ->
                     val delta = mark.timeMs - first
                     if (Long.MAX_VALUE - time < delta) null else mark.copy(timeMs = time + delta)
+                }, wordTimings = parsed.wordTimings.mapNotNull { word ->
+                    val startDelta = word.startMs - first
+                    val endDelta = word.endMs - first
+                    if (Long.MAX_VALUE - time < endDelta) null else word.copy(startMs = time + startDelta, endMs = time + endDelta)
                 })
             }
-        }.take(10_000).sortedBy { it.timeMs }.toList()
+        }.take(10_000).sortedBy { it.timeMs }.toList().let { parsed ->
+            parsed.mapIndexed { index, line ->
+                val last = line.marks.lastOrNull()
+                val nextStart = parsed.drop(index + 1).firstOrNull { it.timeMs > line.timeMs }?.timeMs
+                if (last == null || last.offset >= line.text.length || nextStart == null || nextStart <= last.timeMs) line
+                else {
+                    val closedMarks = line.marks + LyricMark(nextStart, line.text.length)
+                    val words = timedWords(line.text, closedMarks)
+                    line.copy(marks=closedMarks, wordTimings=words, hasTrueWordSync=isTrueWordSync(words))
+                }
+            }
+        }
     }
 
     fun activeIndex(lines: List<LyricLine>, positionMs: Long): Int {

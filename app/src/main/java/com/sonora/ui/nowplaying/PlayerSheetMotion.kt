@@ -1,102 +1,112 @@
 package com.sonora.ui.nowplaying
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.*
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.dp
 import com.sonora.ui.MiniPlayerPull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 
 @Composable
 internal fun rememberPlayerMotion(initiallyOpen: Boolean, show: (Boolean) -> Unit): PlayerSheetMotion {
     val scope = rememberCoroutineScope()
     val currentShow by rememberUpdatedState(show)
-    val flick = with(LocalDensity.current) { 420.dp.toPx() }
     val reduced = com.sonora.ui.theme.LocalReducedEffects.current
-    return remember(scope) { PlayerSheetMotion(scope, initiallyOpen) { currentShow(it) } }
-        .also { it.flickSpeed = flick; it.reduced = reduced }
+    val expandProgress = remember { Animatable(if (initiallyOpen) 1f else 0f) }
+    return remember(scope, expandProgress) { PlayerSheetMotion(scope, expandProgress, initiallyOpen) { currentShow(it) } }
+        .also { it.reduced = reduced }
 }
 
-// One progress value for the sheet, controls and artwork. Downward velocity is positive.
+/** One normalized sheet position. `expandProgress.value` is read by render layers and gestures. */
 @Stable
 internal class PlayerSheetMotion(
     private val scope: CoroutineScope,
+    val expandProgress: Animatable<Float, *>,
     initiallyOpen: Boolean,
     private val show: (Boolean) -> Unit,
 ) : MiniPlayerPull {
-    var progress by mutableFloatStateOf(if (initiallyOpen) 1f else 0f)
-        private set
     var miniCover by mutableStateOf(Rect.Zero)
     var reduced = false
     var height = 1f
-    var flickSpeed = 0f
-    private var animation: Job? = null
-    private var target = progress
-    private var fromMini = false
-    var dragging = false
+    var dragging by mutableStateOf(false)
         private set
+    private var animation: Job? = null
+    private val dragValues = Channel<Float>(Channel.CONFLATED)
+    private var dragWorker: Job? = null
+    private var dragValue = if (initiallyOpen) 1f else 0f
+    private var dragFromExpanded = initiallyOpen
+    private var target = dragValue
+
+    val isSettledExpanded: Boolean get() = target == 1f && !dragging
 
     fun open() = settle(1f)
     fun close() = settle(0f)
 
-    override fun drag(delta: Float) {
-        if (!dragging && delta >= 0f) return
-        move(delta, mini = true)
-    }
+    override fun drag(delta: Float) { move(delta, fromMini = true) }
 
-    fun dragPlayer(delta: Float): Float = move(delta, mini = false)
+    fun dragPlayer(delta: Float): Float = move(delta, fromMini = false)
 
-    private fun move(delta: Float, mini: Boolean): Float {
+    private fun move(delta: Float, fromMini: Boolean): Float {
         if (!dragging) {
             animation?.cancel()
+            dragWorker?.cancel()
+            dragWorker = scope.launch { for (value in dragValues) expandProgress.snapTo(value) }
+            dragValue = expandProgress.value
+            dragFromExpanded = dragValue >= .5f
             dragging = true
-            fromMini = mini
-            if (mini) show(true)
+            if (fromMini) show(true)
         }
-        val before = progress
-        progress = (before - delta / height).coerceIn(0f, 1f)
-        return (before - progress) * height
+        val before = dragValue
+        dragValue = (before - delta / height.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        dragValues.trySend(dragValue)
+        return (before - dragValue) * height
     }
 
     override fun release(velocity: Float) {
         if (!dragging) return
-        val dismiss = if (fromMini) !shouldOpenPlayer(progress, velocity, flickSpeed)
-            else shouldDismissPlayer(1f - progress, velocity / height)
-        settle(if (dismiss) 0f else 1f, -velocity / height)
+        val destination = playerReleaseDestination(dragValue, velocity, dragFromExpanded)
+        settle(destination, initialVelocity = -velocity / height.coerceAtLeast(1f))
     }
 
     override fun cancel() {
-        if (dragging) settle(if (fromMini) 0f else 1f)
+        if (dragging) settle(if (dragFromExpanded) 1f else 0f)
     }
 
-    private fun settle(to: Float, velocity: Float = 0f) {
-        if (!dragging && target == to && (animation?.isActive == true || progress == to)) return
+    private fun settle(to: Float, initialVelocity: Float = 0f) {
+        if (!dragging && target == to && (animation?.isActive == true || dragValue == to)) return
+        val start = if (dragging) dragValue else expandProgress.value
         animation?.cancel()
+        dragWorker?.cancel()
+        dragWorker = null
         dragging = false
         target = to
+        dragValue = start
         if (to == 1f) show(true)
-        val distance = to - progress
-        val omega = if (abs(distance) * height > .5f) (velocity / distance).coerceIn(0f, 42f) else 0f
-        val stiffness = maxOf(if (to == 1f) Spring.StiffnessMediumLow else 620f, omega * omega)
         animation = scope.launch {
-            animate(progress, to, velocity.coerceIn(-6f, 6f),
-                if (reduced) androidx.compose.animation.core.tween(115) else spring(dampingRatio = .9f, stiffness = stiffness, visibilityThreshold = .5f / height)) { value, _ ->
-                progress = value.coerceIn(0f, 1f)
-            }
-            progress = to
+            expandProgress.snapTo(start)
+            if (reduced) expandProgress.animateTo(to, animationSpec = tween(115))
+            else expandProgress.animateTo(
+                to,
+                animationSpec = spring(dampingRatio = .80f, stiffness = 380f),
+                initialVelocity = initialVelocity.coerceIn(-8f, 8f),
+            )
             if (to == 0f) show(false)
         }
     }
 }
 
-internal fun shouldOpenPlayer(progress: Float, velocity: Float, flickSpeed: Float) =
-    if (abs(velocity) >= flickSpeed) velocity < 0f && progress >= .02f else progress >= .32f
-
-internal fun shouldDismissPlayer(fraction: Float, velocity: Float) =
- fraction >= .18f && velocity > -.7f || fraction >= .025f && velocity > 1f
+/**
+ * Release destination for a drag of the player sheet: strong flings win over
+ * distance; otherwise the drag must cross the settle threshold for its
+ * starting side. Pure so the decision is unit-testable.
+ */
+internal fun playerReleaseDestination(progress: Float, velocity: Float, fromExpanded: Boolean): Float = when {
+    velocity > 1200f -> 0f
+    velocity < -1200f -> 1f
+    fromExpanded -> if (progress < .72f) 0f else 1f
+    else -> if (progress > .25f) 1f else 0f
+}

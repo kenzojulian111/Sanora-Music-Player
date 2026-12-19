@@ -134,7 +134,12 @@ class LockscreenActivity : ComponentActivity() {
                     .getString("displayName", null)
                     ?.takeIf { it.isNotBlank() && it != "null" } ?: "SONORA"
             }
-            SonoraTheme(reducedEffects = preferences.getBoolean("reducedEffects", false)) {
+            SonoraTheme(
+                reducedEffects = preferences.getBoolean("reducedEffects", false) ||
+                    preferences.getString("renderProfile", "Balanced") == "Performance",
+                pureAmoled = preferences.getBoolean("pureAmoled", false),
+                renderProfile = preferences.getString("renderProfile", "Balanced") ?: "Balanced",
+            ) {
                 LockscreenScreen(
                     playback = playback,
                     cover = cover,

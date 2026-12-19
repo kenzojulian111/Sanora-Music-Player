@@ -6,7 +6,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -20,7 +25,14 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.scale
 import com.sonora.ui.theme.*
 
-internal data class PlayerArtwork(val palette: ArtworkPalette = ArtworkPalette.Neutral, val wash: Bitmap? = null) {
+internal data class PlayerArtwork(
+    val palette: ArtworkPalette = ArtworkPalette.Neutral,
+    val wash: Bitmap? = null,
+    /** Average relative luminance of the wash's bottom third (0..1), for the adaptive bottom scrim. */
+    val bottomLuminance: Float = 0f,
+    /** Average relative luminance of the wash's top 15% strip (0..1); drives the adaptive top scrim. */
+    val topLuminance: Float = 0f,
+) {
     companion object {
         private val cache = android.util.LruCache<Int, PlayerArtwork>(24)
         fun from(cover: Bitmap): PlayerArtwork {
@@ -45,42 +57,118 @@ internal data class PlayerArtwork(val palette: ArtworkPalette = ArtworkPalette.N
             val hue = votes.indices.maxBy { votes[it] }
             if (votes[hue] < 5f) return PlayerArtwork()
             val seed = ColorUtils.HSLToColor(floatArrayOf(hue * 15f, .72f, .5f))
-            // A bilinearly enlarged colour map also works on devices without RenderEffect.
-            return PlayerArtwork(ArtworkPalette.from(Color(seed)), sample.scale(5, 5))
+            // Full-bleed backdrop wash: 96px downscale + two separable box-blur
+            // passes (off the main thread via the caller's dispatcher), cached
+            // per track by generationId above. Upscaled 1.25x at draw time so
+            // edges never clamp to a flat colour.
+            val washSize = 96
+            val washPixels = IntArray(washSize * washSize)
+            cover.scale(washSize, washSize).getPixels(washPixels, 0, washSize, 0, 0, washSize, washSize)
+            boxBlur(washPixels, washSize, washSize, 6)
+            boxBlur(washPixels, washSize, washSize, 6)
+            val wash = Bitmap.createBitmap(washPixels, washSize, washSize, android.graphics.Bitmap.Config.ARGB_8888)
+            var lumSum = 0.0; var lumCount = 0
+            for (y in washSize * 2 / 3 until washSize) for (x in 0 until washSize) {
+                val px = washPixels[y * washSize + x]
+                lumSum += 0.2126 * ((px shr 16) and 0xFF) + 0.7152 * ((px shr 8) and 0xFF) + 0.0722 * (px and 0xFF)
+                lumCount++
+            }
+            val bottomLuminance = if (lumCount > 0) (lumSum / lumCount / 255.0).toFloat() else 0f
+            var topSum = 0.0; var topCount = 0
+            for (y in 0 until (washSize * 15 / 100).coerceAtLeast(1)) for (x in 0 until washSize) {
+                val px = washPixels[y * washSize + x]
+                topSum += 0.2126 * ((px shr 16) and 0xFF) + 0.7152 * ((px shr 8) and 0xFF) + 0.0722 * (px and 0xFF)
+                topCount++
+            }
+            val topLuminance = if (topCount > 0) (topSum / topCount / 255.0).toFloat() else 0f
+            return PlayerArtwork(ArtworkPalette.from(Color(seed)), wash, bottomLuminance, topLuminance)
+        }
+    }
+}
+
+/** Separable box blur, two passes handled by the caller. O(w*h) per pass. */
+private fun boxBlur(pixels: IntArray, w: Int, h: Int, radius: Int) {
+    val tmp = IntArray(pixels.size)
+    val div = (radius * 2 + 1).toFloat()
+    for (y in 0 until h) {
+        var rSum = 0f; var gSum = 0f; var bSum = 0f; var aSum = 0f
+        for (x in -radius..radius) {
+            val cx = x.coerceIn(0, w - 1); val p = pixels[y * w + cx]
+            aSum += (p ushr 24) and 0xFF; rSum += (p shr 16) and 0xFF; gSum += (p shr 8) and 0xFF; bSum += p and 0xFF
+        }
+        for (x in 0 until w) {
+            val i = y * w + x
+            tmp[i] = ((aSum / div).toInt() shl 24) or ((rSum / div).toInt() shl 16) or ((gSum / div).toInt() shl 8) or (bSum / div).toInt()
+            val outP = pixels[y * w + (x - radius).coerceIn(0, w - 1)]
+            val inP = pixels[y * w + (x + radius + 1).coerceIn(0, w - 1)]
+            aSum += ((inP ushr 24) and 0xFF) - ((outP ushr 24) and 0xFF)
+            rSum += ((inP shr 16) and 0xFF) - ((outP shr 16) and 0xFF)
+            gSum += ((inP shr 8) and 0xFF) - ((outP shr 8) and 0xFF)
+            bSum += (inP and 0xFF) - (outP and 0xFF)
+        }
+    }
+    for (x in 0 until w) {
+        var rSum = 0f; var gSum = 0f; var bSum = 0f; var aSum = 0f
+        for (y in -radius..radius) {
+            val cy = y.coerceIn(0, h - 1); val p = tmp[cy * w + x]
+            aSum += (p ushr 24) and 0xFF; rSum += (p shr 16) and 0xFF; gSum += (p shr 8) and 0xFF; bSum += p and 0xFF
+        }
+        for (y in 0 until h) {
+            val i = y * w + x
+            pixels[i] = ((aSum / div).toInt() shl 24) or ((rSum / div).toInt() shl 16) or ((gSum / div).toInt() shl 8) or (bSum / div).toInt()
+            val outP = tmp[(y - radius).coerceIn(0, h - 1) * w + x]
+            val inP = tmp[(y + radius + 1).coerceIn(0, h - 1) * w + x]
+            aSum += ((inP ushr 24) and 0xFF) - ((outP ushr 24) and 0xFF)
+            rSum += ((inP shr 16) and 0xFF) - ((outP shr 16) and 0xFF)
+            gSum += ((inP shr 8) and 0xFF) - ((outP shr 8) and 0xFF)
+            bSum += (inP and 0xFF) - (outP and 0xFF)
         }
     }
 }
 
 @Composable
 internal fun PlayerBackdrop(artwork: PlayerArtwork, modifier: Modifier = Modifier, drift: (() -> Float)? = null) {
-    if (LocalReducedEffects.current) {
-        Box(modifier.background(artwork.palette.surface))
-        return
-    }
-    Crossfade(artwork, modifier.background(ArtworkPalette.Neutral.surface), tween(GlassTokens.tintMillis), label = "artwork tint") { art ->
-        val palette = art.palette
-        Box(Modifier.fillMaxSize().drawWithCache {
-            val veil = Brush.verticalGradient(
-                0f to palette.surface.copy(alpha = .66f),
-                .46f to palette.container.copy(alpha = .85f),
-                1f to palette.surface,
-            )
-            onDrawWithContent {
-                drawRect(palette.surface)
-                drawContent()
-                if (art.wash != null) drawRect(veil)
-            }
-        }) {
+    val reduced = LocalReducedEffects.current
+    // Layer 0: full-bleed blurred artwork over the canvas colour. No opaque
+    // dominant-colour fill anywhere: controls sit directly on the wash.
+    Crossfade(artwork, modifier.background(com.sonora.ui.theme.SonoraTokens.Canvas),
+        tween(if (reduced) 120 else GlassTokens.tintMillis), label = "artwork backdrop") { art ->
+        Box(Modifier.fillMaxSize()) {
             art.wash?.let {
                 val wash = Modifier.matchParentSize()
-                Image(it.asImageBitmap(), null, if (drift == null) wash else wash.graphicsLayer {
-                    val phase = drift()
-                    scaleX = 1.06f
-                    scaleY = scaleX
-                    translationX = size.width * .025f * phase
-                    translationY = -size.height * .014f * phase
-                }, contentScale = ContentScale.Crop)
+                Image(
+                    it.asImageBitmap(), null,
+                    if (drift == null || reduced) wash.graphicsLayer {
+                        scaleX = 1.25f; scaleY = 1.25f
+                    } else wash.graphicsLayer {
+                        val phase = drift()
+                        scaleX = 1.25f * 1.06f
+                        scaleY = scaleX
+                        translationX = size.width * .025f * phase
+                        translationY = -size.height * .014f * phase
+                    },
+                    contentScale = ContentScale.Crop,
+                    colorFilter = androidx.compose.ui.graphics.ColorFilter.colorMatrix(
+                        androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(1.2f) },
+                    ),
+                )
             }
+            // Layer 2 (readability scrims only, never a tint slab):
+            // top 120dp black 35% -> transparent; bottom adaptive 20%..52%
+            // based on the sampled bottom luminance of this artwork.
+            // Ultra-light adaptive top scrim: only when the artwork's top
+            // strip is very bright; never a permanent dark band.
+            val topAlpha = if (art.topLuminance > .65f) ((art.topLuminance - .65f) / .35f * .16f).coerceIn(0f, .16f) else 0f
+            if (topAlpha > 0f) Box(
+                Modifier.align(androidx.compose.ui.Alignment.TopCenter).fillMaxWidth()
+                    .height(88.dp)
+                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = topAlpha), Color.Transparent))),
+            )
+            val bottomAlpha = .18f + .27f * (((art.bottomLuminance - .35f) / .65f).coerceIn(0f, 1f))
+            Box(
+                Modifier.align(androidx.compose.ui.Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(.5f)
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = bottomAlpha)))),
+            )
         }
     }
 }

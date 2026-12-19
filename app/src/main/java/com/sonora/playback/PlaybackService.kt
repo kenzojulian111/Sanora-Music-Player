@@ -3,6 +3,9 @@
 package com.sonora.playback
 
 import android.app.PendingIntent
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.*
 import android.media.*
 import android.os.Handler
@@ -25,6 +28,9 @@ import kotlinx.coroutines.flow.collectLatest
 import androidx.room.withTransaction
 
 class PlaybackService: MediaSessionService() {
+ private companion object {
+  const val PLAYBACK_CHANNEL_ID = "sonora_playback"
+ }
  private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
  private var session: MediaSession?=null
  private lateinit var coordinator: EngineCoordinator
@@ -151,6 +157,14 @@ class PlaybackService: MediaSessionService() {
  }
  override fun onCreate() {
   super.onCreate();audio=getSystemService(AudioManager::class.java)
+   if (android.os.Build.VERSION.SDK_INT >= 26) {
+    val manager = getSystemService(NotificationManager::class.java)
+    val channel = NotificationChannel(PLAYBACK_CHANNEL_ID, getString(com.sonora.R.string.playback_notification_channel), NotificationManager.IMPORTANCE_LOW).apply {
+     setShowBadge(false)
+     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+    }
+    manager.createNotificationChannel(channel)
+   }
   coordinator=EngineCoordinator(applicationContext,scope);PlaybackRuntime.coordinator=coordinator
   focus=AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
    .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
@@ -160,8 +174,8 @@ class PlaybackService: MediaSessionService() {
    for((snap,count,ms) in historyWrites) {
      val id = snap?.id ?: continue
     val now=System.currentTimeMillis()
-    if(count>0) plays.begin(id,now)
-    plays.add(id,ms,now)?.let {(event,delta) ->
+    if(count>0) plays.begin(id,now,snap.durationMs)
+    plays.add(id,ms,now,snap.durationMs)?.let {(event,delta) ->
      db.withTransaction {db.history().put(event.copy(title = snap?.title.orEmpty(), artist = snap?.artist.orEmpty(), album = snap?.album.orEmpty(), artworkUri = snap?.artworkUri))
       // Streamed tracks (YouTube Music, addons, Drive) are not in the local
       // library; registering the snapshot once they have genuinely played
@@ -176,7 +190,13 @@ class PlaybackService: MediaSessionService() {
    focusHeld || (audio.requestAudioFocus(focus)==AudioManager.AUDIOFOCUS_REQUEST_GRANTED).also {focusHeld=it}
   },abandonFocus=::abandonFocus,recordListening={id,plays,listened -> historyWrites.trySend(Triple(id,plays,listened));Unit})
   facade=player
-  val activity=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+   setMediaNotificationProvider(DefaultMediaNotificationProvider.Builder(this)
+    .setChannelId(PLAYBACK_CHANNEL_ID)
+    .setChannelName(com.sonora.R.string.playback_notification_channel)
+    .build().apply { setSmallIcon(com.sonora.R.drawable.sonora_mark) })
+   val activity=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java)
+    .setAction(MainActivity.ACTION_OPEN_NOW_PLAYING)
+    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
   session=MediaSession.Builder(this,player).setSessionActivity(activity).setCallback(commands)
    .setMediaButtonPreferences(buttons(player)).build()
   scope.launch {dao.observeFavorites().collect {favorites=it.toSet();updateButtons()}}
