@@ -415,7 +415,7 @@ fun SonoraAppScaffold(
                                     ytmSections = ytmHomeState.sections, ytmLibrary = ytmLibraryState,
                                     onPlayYtmSong = { playYtmSong(it) }, onEnqueueYtm = onEnqueueTrack,
                                     onYtmBrowse = { openYtmBrowse(it) })
-                                else -> LibraryHome(library, { section -> open(listOf("tracks", "albums", "artists", "folders", "cue")[section]) },
+                                else -> LibraryHome(library, { section -> open(listOf("tracks", "albums", "artists", "folders", "cue", "downloads")[section]) },
                                     { open("liked") }, { open("playlist", it) }, { create = true }, { open("playlists") }, { onPlaySelection(listOf(it), it.id) },                                     { openWrapped() }, { profile = true }, profileDisplayName, profileAvatarUri)
                             }
                         }

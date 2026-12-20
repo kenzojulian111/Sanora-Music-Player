@@ -46,7 +46,8 @@ fun LibraryHome(
     val counts = remember(library.tracks, library.folders) {
         listOf(library.tracks.size, library.tracks.distinctBy(::albumKey).size,
             library.tracks.distinctBy { it.artist }.size, library.folders.size,
-            library.tracks.filter { it.endFrame != null }.distinctBy(::albumKey).size)
+            library.tracks.filter { it.endFrame != null }.distinctBy(::albumKey).size,
+            library.tracks.count { it.folder == "Music/SONORA" || it.folder.startsWith("content://") })
     }
     val heroTrack = insights.song?.track ?: library.tracks.firstOrNull()
     val heroCover = rememberCoverBitmap(heroTrack, 96)
@@ -134,11 +135,11 @@ fun LibraryHome(
             Column(Modifier.padding(horizontal = 24.dp)) {
                 Text("On your device", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(12.dp))
-                listOf(3 to "Local folders", 0 to "All tracks", 1 to "Albums", 2 to "Artists", 4 to "CUE albums").forEach { (section, label) ->
+                listOf(3 to "Local folders", 5 to "Downloads", 0 to "All tracks", 1 to "Albums", 2 to "Artists", 4 to "CUE albums").forEach { (section, label) ->
                     Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).clickable { onSection(section) },
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.primary) {
-                            Glyph(when (section) { 3 -> Symbol.Folder; 1 -> Symbol.Album; 4 -> Symbol.Queue; 2 -> Symbol.Person; else -> Symbol.Library })
+                        CompositionLocalProvider(LocalContentColor provides if (section == 5) Color(0xFFE3C57E) else MaterialTheme.colorScheme.primary) {
+                            Glyph(when (section) { 3 -> Symbol.Folder; 5 -> Symbol.Download; 1 -> Symbol.Album; 4 -> Symbol.Queue; 2 -> Symbol.Person; else -> Symbol.Library })
                         }
                         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
                         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) {

@@ -55,7 +55,7 @@ fun LibraryBrowseScreen(
 ) {
     val title = when (destination) {
         "tracks" -> "All tracks"; "albums" -> "Albums"; "artists" -> "Artists"
-        "folders" -> "Local folders"; "cue" -> "CUE albums"; "liked" -> "Liked Music"
+        "folders" -> "Local folders"; "cue" -> "CUE albums"; "liked" -> "Liked Music"; "downloads" -> "Downloads"
         "playlists" -> "Playlists"; "search" -> "Search"
         "album", "cueAlbum" -> library.tracks.find { albumKey(it) == selection }?.album ?: "Album"
         "playlist" -> library.playlists.find { it.id == selection }?.name ?: "Playlist"
@@ -75,6 +75,7 @@ fun LibraryBrowseScreen(
             "artist" -> library.tracks.filter { it.artist == selection }
             "folder" -> library.tracks.filter { it.folder == selection }
             "cue" -> library.tracks.filter { it.endFrame != null }
+            "downloads" -> library.tracks.filter { it.folder == "Music/SONORA" || it.folder.startsWith("content://") }
             // Streamed plays are registered in the library only so Recents,
             // Replay and search can count them; keep them out of the local
             // browse lists (tracks/albums/artists/cue share this branch).
@@ -145,7 +146,7 @@ fun LibraryBrowseScreen(
         )
         if (destination == "ytm" && ytmBrowseState.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (destination == "ytm" && ytmBrowseState.error != null) Text(ytmBrowseState.error!!, Modifier.padding(start = 24.dp, top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (destination in listOf("tracks", "liked", "album", "cueAlbum", "artist", "folder", "playlist", "ytm")) {
+        if (destination in listOf("tracks", "liked", "album", "cueAlbum", "artist", "folder", "playlist", "ytm", "downloads")) {
             Text(
                 if (destination == "ytm") "${displayed.size} tracks · YouTube Music" else "${displayed.size} tracks · On your device",
                 Modifier.padding(start = 24.dp, top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
