@@ -9,9 +9,12 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,8 +37,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Density
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
@@ -54,6 +59,7 @@ import com.sonora.ui.components.dockGlass
 import com.sonora.ui.components.backdrop.backdrops.rememberLayerBackdrop
 import com.sonora.ui.components.backdrop.backdrops.layerBackdrop
 import com.sonora.ui.theme.LocalReducedEffects
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 
 private val discCache = android.util.LruCache<DiscTexture, ImageBitmap>(2)
 
@@ -62,10 +68,12 @@ private data class DiscTexture(val edge: Int, val density: Float, val tint: Colo
         val disc = ImageBitmap(edge, edge)
         val bounds = androidx.compose.ui.geometry.Size(edge.toFloat(), edge.toFloat())
         CanvasDrawScope().draw(Density(density), androidx.compose.ui.unit.LayoutDirection.Ltr, Canvas(disc), bounds) {
-            drawCircle(Brush.sweepGradient(listOf(Color(0xFF0A0A0C), Color(0xFF1D1D21), Color.Black,
-                Color(0xFF111113), Color(0xFF222227), Color.Black, Color(0xFF0A0A0C))))
-            drawCircle(tint)
+            // The artwork is the rotating disc face. Cache only the subtle,
+            // stationary groove/specular overlay so it never masks the cover.
             drawGrooves()
+            if (tint.alpha > 0f) drawCircle(tint.copy(alpha = tint.alpha * .12f))
+            drawCircle(Color.Black.copy(alpha = .22f), style = androidx.compose.ui.graphics.drawscope.Stroke(edge * .009f))
+            drawCircle(Color.White.copy(alpha = .20f), style = androidx.compose.ui.graphics.drawscope.Stroke(edge * .0025f))
         }
         disc.prepareToDraw()
         discCache.put(this, disc)
@@ -91,21 +99,47 @@ internal fun PlayerCover(cover: Bitmap?, modifier: Modifier) {
 }
 
 internal fun platterAngle(angle: Float, elapsedNs: Long, speed: Float): Float =
-    (angle + elapsedNs.coerceIn(0L, 50_000_000L) * 15f / 1_000_000_000f * speed) % 360f
+    (angle + elapsedNs.coerceIn(0L, 50_000_000L) * 45f / 1_000_000_000f * speed) % 360f
 
 @Composable
-internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, trackId: String? = null, suspended: Boolean = false, wide: Boolean = false, tint: Color = Color.Transparent, progress: () -> Float = { 0f }) {
+internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, trackId: String? = null, suspended: Boolean = false, wide: Boolean = false, tint: Color = Color.Transparent, progress: () -> Float = { 0f }, onPlayPause: () -> Unit = {}) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val reduced = LocalReducedEffects.current
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    var longPressed by remember { mutableStateOf(false) }
+    var pressStartNs by remember { mutableLongStateOf(0L) }
+    var wasPressed by remember { mutableStateOf(false) }
+    var impulsePrevId by remember { mutableStateOf(trackId) }
+    var impulseTarget by remember { mutableFloatStateOf(1f) }
+    val brake by animateFloatAsState(
+        targetValue = if (longPressed && !reduced) 0f else 1f,
+        animationSpec = if (reduced) tween(0) else tween(180),
+        label = "vinyl brake",
+    )
+    val impulse by animateFloatAsState(
+        targetValue = impulseTarget,
+        animationSpec = tween(220),
+        label = "vinyl impulse",
+    )
+    val vinylScale by animateFloatAsState(
+        targetValue = if (pressed && !reduced) 0.975f else 1f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = 500f),
+        label = "vinyl tap dip",
+    )
     var angle by rememberSaveable { mutableFloatStateOf(0f) }
-    val speed = animateFloatAsState(if (playing && !reduced && !suspended) 1f else 0f,
+    // Platter spin is the Vinyl layout's core motion: it follows playback
+    // state only, not the reduced-effects gate. A visual brake/impulse layer
+    // sits on top for touch interaction — it never touches :core-audio.
+    val speed = animateFloatAsState(if (playing && !suspended) 1f else 0f,
         tween(if (reduced) 0 else if (playing) 640 else 850), label = "platter speed")
     val spinning by remember { derivedStateOf { speed.value > 0f } }
-    LaunchedEffect(lifecycle, spinning, reduced, suspended) {
-        if (spinning && !reduced && !suspended) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+    LaunchedEffect(lifecycle, spinning, suspended) {
+        if (spinning && !suspended) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var previous = withFrameNanos { it }
             while (true) withFrameNanos { now ->
-                angle = platterAngle(angle, now - previous, speed.value)
+                angle = platterAngle(angle, now - previous, speed.value * brake * impulse)
                 previous = now
             }
         }
@@ -132,6 +166,37 @@ internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, tra
         }
         if (playing) played = true
     }
+    // Track-change speed kick: brief inertia impulse transferred to the platter.
+    LaunchedEffect(trackId, playing, suspended, reduced) {
+        if (playing && !suspended && !reduced && impulsePrevId != trackId) {
+            impulsePrevId = trackId
+            impulseTarget = 1.25f
+            launch {
+                delay(260)
+                if (impulsePrevId == trackId) impulseTarget = 1f
+            }
+        }
+    }
+    // Touch interaction on the disc: tap dips + toggles play/pause; long-press brakes visually.
+    LaunchedEffect(pressed) {
+        if (pressed && !reduced) {
+            pressStartNs = System.nanoTime()
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            launch {
+                delay(if (reduced) 0 else 400)
+                if (pressed) longPressed = true
+            }
+        } else if (!pressed) {
+            val wasLong = longPressed
+            longPressed = false
+            val justReleased = wasPressed
+            wasPressed = pressed
+            if (justReleased && !wasLong && !reduced) {
+                onPlayPause()
+            }
+        }
+        wasPressed = pressed
+    }
     BoxWithConstraints(modifier.clipToBounds()) {
         val span = minOf(maxWidth, maxHeight)
         val diameter = minOf(maxHeight * .997f, maxWidth * if (wide) 1.02f else 1.22f)
@@ -140,7 +205,9 @@ internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, tra
         Box(Modifier.fillMaxSize()) {
             Box(Modifier.align(Alignment.Center).absoluteOffset(x = centerX - this@BoxWithConstraints.maxWidth / 2)
                 .requiredSize(diameter).testTag("vinyl-disc")
-                .graphicsLayer { shadowElevation = 8.dp.toPx(); shape = CircleShape }, contentAlignment = Alignment.Center) {
+                .graphicsLayer { shadowElevation = 8.dp.toPx(); shape = CircleShape; scaleX = vinylScale; scaleY = vinylScale }
+                .clickable(interactionSource = interactionSource, indication = null, onClick = { }),
+                contentAlignment = Alignment.Center) {
                 val density = LocalDensity.current
                 val texture = DiscTexture(with(density) { diameter.roundToPx().coerceIn(1, 1024) }, density.density, tint)
                 val disc by produceState(discCache.get(texture), texture) {
@@ -151,11 +218,26 @@ internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, tra
                     if (image != null) drawImage(image, dstSize = IntSize(size.width.toInt(), size.height.toInt()))
                     else drawCircle(Color(0xFF111113))
                 }
-                PlayerCover(cover, Modifier.fillMaxSize(.54f).graphicsLayer {
+                PlayerCover(cover, Modifier.fillMaxSize().graphicsLayer {
                     rotationZ = angle
                     shape = CircleShape
                     clip = true
                 })
+                Canvas(Modifier.matchParentSize().graphicsLayer { alpha = 0.55f + 0.45f * brake }) {
+                    val image = disc
+                    if (image != null) drawImage(image, dstSize = IntSize(size.width.toInt(), size.height.toInt()))
+                    // Fine stationary rainbow sheen over the moving artwork.
+                    drawCircle(
+                        Brush.linearGradient(
+                            0f to Color(0xFF7CE6FF).copy(alpha = .055f),
+                            .34f to Color.Transparent,
+                            .68f to Color(0xFFE3C57E).copy(alpha = .045f),
+                            1f to Color(0xFFB68BFF).copy(alpha = .055f),
+                            start = Offset(size.width * .08f, size.height * .12f),
+                            end = Offset(size.width * .92f, size.height * .88f),
+                        ),
+                    )
+                }
                 Canvas(Modifier.size(4.dp).testTag("vinyl-spindle")) {
                     drawCircle(Color.LightGray, size.width * .5f)
                     drawCircle(Color.Black, size.width * .3f)

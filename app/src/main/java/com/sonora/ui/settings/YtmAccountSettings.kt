@@ -184,6 +184,8 @@ internal fun YtmAccountSettings() {
                     dataSyncId = channel.dataSyncId,
                     authUser = account.activeProfile?.authUser,
                     isBrandAccount = channel.pageId != null,
+                    avatarUrl = account.activeProfile?.avatarUrl,
+                    handle = account.activeProfile?.handle.orEmpty(),
                 )
                 scope.launch {
                     withContext(Dispatchers.IO) { store.upsertChannel(account.accountId, profile) }
@@ -260,7 +262,11 @@ internal fun YtmAccountSettings() {
                                     withContext(Dispatchers.IO) {
                                         store.updateProfile(
                                             active.first.accountId,
-                                            active.second!!.copy(name = account.name),
+                                            active.second!!.copy(
+                                                name = account.name,
+                                                avatarUrl = account.artworkUrl,
+                                                handle = account.email.takeIf { it.isNotBlank() }.orEmpty(),
+                                            ),
                                         )
                                     }
                                 }

@@ -66,6 +66,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import com.sonora.ytm.YtmAccountSession
 import com.sonora.ytm.YtmAuthStore
+import com.sonora.ytm.YtmInnerTubeClient
+import com.sonora.ytm.YtmParser
 import com.sonora.ytm.YtmStreamResolver
 import com.sonora.player.ReplayState
 import com.sonora.player.AddonSearchUiState
@@ -215,6 +217,50 @@ fun SonoraAppScaffold(
     }
     val ytmStore = remember(context) { YtmAuthStore(context) }
     val scaffoldScope = rememberCoroutineScope()
+    val ytmClient = remember(context) { YtmInnerTubeClient(ytmStore) }
+    val activeProfile = ytmStore.activeProfileWithSession()
+    val ytmSignedIn = ytmStore.isSignedIn
+    var ytmAccountVersion by remember { mutableIntStateOf(0) }
+    // The active YouTube Music account is the single source of truth for the
+    // profile header; the persisted local name/avatar apply only when signed out.
+    // Treat the default "Local Listener"/"@local-audiophile" strings as unset so
+    // an active account is never masked by a stale local default.
+    val ytmAccountName = if (ytmSignedIn) activeProfile?.first?.name ?: activeProfile?.second?.name else null
+    val ytmAccountHandle = if (ytmSignedIn) activeProfile?.second?.handle?.takeIf { it.isNotBlank() } else null
+    val ytmAccountAvatar = if (ytmSignedIn) activeProfile?.second?.avatarUrl else null
+    // Read the version so a backfill write triggers recomposition.
+    val _ytmVersionRead = ytmAccountVersion
+    val profileDisplayName = if (ytmSignedIn && ytmAccountName != null) ytmAccountName else profileName
+    val profileHandle = if (ytmSignedIn && ytmAccountHandle != null) ytmAccountHandle else "@local-audiophile"
+    val profileAvatarUri = if (ytmSignedIn && ytmAccountAvatar != null) ytmAccountAvatar else profileAvatar
+    // Auto-backfill: refresh an active signed-in account's avatar/handle once
+    // when it is still blank, silently failing when offline.
+    var ytmAccountRefreshed by remember { mutableStateOf(false) }
+    LaunchedEffect(ytmSignedIn, profileAvatarUri, ytmAccountRefreshed) {
+        if (ytmSignedIn && profileAvatarUri == null && !ytmAccountRefreshed) {
+            ytmAccountRefreshed = true
+            scaffoldScope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        val account = YtmParser.parseAccount(ytmClient.accountMenu())
+                        if (account != null) {
+                            val active = ytmStore.activeProfileWithSession()
+                            if (active != null && active.second != null) {
+                                ytmStore.updateProfile(
+                                    active.first.accountId,
+                                    active.second!!.copy(
+                                        avatarUrl = account.artworkUrl,
+                                        handle = account.email.takeIf { it.isNotBlank() }.orEmpty(),
+                                    ),
+                                )
+                                ytmAccountVersion += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     var ytmSessions by remember { mutableStateOf<List<YtmAccountSession>>(emptyList()) }
     var ytmActiveAccountId by remember { mutableStateOf<String?>(null) }
     suspend fun reloadYtmSessions() {
@@ -327,7 +373,7 @@ fun SonoraAppScaffold(
                                     val stats by replay.collectAsStateWithLifecycle()
                                     val years by replayYears.collectAsStateWithLifecycle()
                                     ReplayScreen(stats.summary, stats.range, years, onReplayRange, { back() },
-                                        { onPlayGroup(it, false) }, { profile = true }, profileName, profileAvatar,
+                                        { onPlayGroup(it, false) }, { profile = true }, profileDisplayName, profileAvatarUri,
                                         inventoryTracks = library.tracks.size,
                                         inventoryAlbums = library.tracks.distinctBy { com.sonora.ui.library.albumKey(it) }.size,
                                         inventoryHiRes = library.tracks.count { it.isHiRes })
@@ -335,7 +381,7 @@ fun SonoraAppScaffold(
                                 route.destination == "settings" -> SettingsScreen(
                                     library, signal, backend, appSettings, backupStatus, { back() }, onAppSettings, onBackend,
                                     onRefresh, onFullRescan, onAddFolder, onRemoveFolder, onExportBackup, onImportBackup,
-                                    profileName, profileAvatar, { profile = true }, { openWrapped() }, track?.bitrate,
+                                     profileDisplayName, profileAvatarUri, { profile = true }, { openWrapped() }, track?.bitrate,
                                 )
                                 route.destination in listOf("album", "cueAlbum", "playlist", "liked") -> CollectionDetailScreen(
                                     destination = requireNotNull(route.destination),
@@ -365,12 +411,12 @@ fun SonoraAppScaffold(
                                     ytmExplore = ytmExploreState,
                                     onYtmMood = { id, params -> openYtmBrowse(id, params) },
                                 )
-                                route.root == 0 -> HomeScreen(library, { openWrapped() }, { profile = true }, { onPlayGroup(it, false) }, onPlay, { open("album", it) }, onEnqueue, { signalInfo = it }, onAddFolder, profileAvatar, playback.currentId, playback.playing && !now, { root = 3 },
+                                route.root == 0 -> HomeScreen(library, { openWrapped() }, { profile = true }, { onPlayGroup(it, false) }, onPlay, { open("album", it) }, onEnqueue, { signalInfo = it },                                 onAddFolder, profileAvatarUri, playback.currentId, playback.playing && !now, { root = 3 },
                                     ytmSections = ytmHomeState.sections, ytmLibrary = ytmLibraryState,
                                     onPlayYtmSong = { playYtmSong(it) }, onEnqueueYtm = onEnqueueTrack,
                                     onYtmBrowse = { openYtmBrowse(it) })
                                 else -> LibraryHome(library, { section -> open(listOf("tracks", "albums", "artists", "folders", "cue")[section]) },
-                                    { open("liked") }, { open("playlist", it) }, { create = true }, { open("playlists") }, { onPlaySelection(listOf(it), it.id) }, { openWrapped() }, { profile = true }, profileName, profileAvatar)
+                                    { open("liked") }, { open("playlist", it) }, { create = true }, { open("playlists") }, { onPlaySelection(listOf(it), it.id) },                                     { openWrapped() }, { profile = true }, profileDisplayName, profileAvatarUri)
                             }
                         }
                         if (route.destination == null && !route.wrapped) pageState.SaveableStateProvider(route.root, content)
@@ -437,7 +483,8 @@ fun SonoraAppScaffold(
         }
     }, confirmButton = { TextButton({ more = false; create = true }) { Text("New playlist") } }, dismissButton = { TextButton({ more = false }) { Text("Done") } })
     if (profile) ProfilePopoverSheet(
-        profileName, profileAvatar, library.loading, library.scanMessage,
+        profileDisplayName, profileAvatarUri, library.loading, library.scanMessage,
+        handle = profileHandle,
         onNameChange = { value -> profileName = value; profilePrefs.edit { putString("displayName", value) } },
         onAvatarChange = { value -> profileAvatar = value; profilePrefs.edit { putString("avatarUri", value) } },
         onWrapped = { profile = false; openWrapped() },

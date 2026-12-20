@@ -14,6 +14,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import com.sonora.ui.theme.MotionTokens
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -53,6 +55,8 @@ import com.sonora.ui.components.backdrop.backdrops.LayerBackdrop
 import com.sonora.ui.components.backdrop.backdrops.rememberLayerBackdrop
 import com.sonora.ui.components.backdrop.backdrops.layerBackdrop
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -64,6 +68,10 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -74,13 +82,16 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import com.sonora.ui.theme.LocalReducedEffects
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.zIndex
@@ -90,6 +101,7 @@ import com.sonora.playback.PlaybackRuntime
 import com.sonora.playback.PlaybackState
 import com.sonora.ui.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.foundation.combinedClickable
@@ -428,17 +440,34 @@ import kotlinx.coroutines.withContext
    val curved = poster && (rail || wide)
    val pane = if (wide) minOf(maxWidth * (if (layout == PlayerTheme.Vinyl) .52f else .46f), maxWidth - 320.dp) else maxWidth
    val hero = if (wide) maxHeight else if (poster) maxHeight * .49f else if (layout == PlayerTheme.Vinyl) minOf(maxWidth * 1.28f, maxHeight * .63f) else (maxHeight - 416.dp).coerceIn(220.dp, maxOf(220.dp, maxWidth * 1.16f))
+   val availableHeight = maxHeight
    val deck = if (wide) 0.dp else maxHeight - hero
    val side = maxOf(hero, pane)
    val widthFraction = pane / side
    val heightFraction = hero / side
    val scroll = rememberScrollState()
-   val controls = Modifier.graphicsLayer {
-    alpha = if (reducedMotion) 1f else ((motion.expandProgress.value - .38f) / .62f).coerceIn(0f, 1f)
-     alpha = alpha * alpha * (3f - 2f * alpha)
-     translationY = (1f - alpha) * 12.dp.toPx()
-   }
-   val playingFrom = "Playing from " + p.album.ifBlank {
+    val controls = Modifier.graphicsLayer {
+     alpha = if (reducedMotion) 1f else ((motion.expandProgress.value - .38f) / .62f).coerceIn(0f, 1f)
+      alpha = alpha * alpha * (3f - 2f * alpha)
+      translationY = (1f - alpha) * 12.dp.toPx()
+    }
+    val density = LocalDensity.current
+    val seamPath = remember(maxWidth, maxHeight) {
+        val wPx = with(density) { maxWidth.toPx() }
+        val hPx = with(density) { maxHeight.toPx() }
+        val leftY = hPx * 0.44f
+        val rightY = hPx * 0.33f
+        val rise = leftY - rightY
+        androidx.compose.ui.graphics.Path().apply {
+            moveTo(0f, leftY)
+            cubicTo(
+                wPx * 0.35f, leftY - rise * 0.04f,
+                wPx * 0.72f, leftY - rise * 0.22f,
+                wPx, rightY
+            )
+        }
+    }
+    val playingFrom = "Playing from " + p.album.ifBlank {
     if (p.currentId?.startsWith("ytm:") == true) "YouTube Music"
     else if (p.currentId?.startsWith("qobuz:") == true) "Qobuz"
     else if (p.currentId?.startsWith("addon:") == true) "Addon"
@@ -446,17 +475,99 @@ import kotlinx.coroutines.withContext
    }
    val posterLyrics: @Composable (Modifier) -> Unit = { modifier ->
     val index = active.coerceAtLeast(0)
-    PlayerLyricPreview(lines.getOrNull(index)?.text?.takeIf { it.isNotBlank() } ?: p.album.ifBlank { "Lyrics" },
-     palette.onContainer, modifier.clickable { section=1 }, poster=true,
-     reading=if (mode != "Original") lyrics.romanized[index] else null)
+    Column(modifier.clickable { section=1 }, verticalArrangement=Arrangement.spacedBy(2.dp)) {
+     lines.getOrNull(index - 1)?.text?.takeIf { it.isNotBlank() }?.let {
+      Text(it, color=white.copy(.68f), fontSize=12.sp, fontWeight=FontWeight.Medium,
+       lineHeight=16.sp, maxLines=1, overflow=TextOverflow.Ellipsis)
+     }
+     Text(lines.getOrNull(index)?.text?.takeIf { it.isNotBlank() } ?: p.album.ifBlank { "Lyrics" },
+      color=palette.onContainer, fontSize=20.sp, fontWeight=FontWeight.Bold, lineHeight=24.sp,
+      maxLines=3, overflow=TextOverflow.Ellipsis)
+     if (mode != "Original") lyrics.romanized[index]?.takeIf { it.isNotBlank() }?.let {
+      Text(it, color=white.copy(.68f), fontSize=11.sp, lineHeight=14.sp, maxLines=1, overflow=TextOverflow.Ellipsis)
+     }
+     lines.getOrNull(index + 1)?.text?.takeIf { it.isNotBlank() }?.let {
+      Text(it, color=white.copy(.58f), fontSize=14.sp, fontWeight=FontWeight.Medium,
+       lineHeight=18.sp, maxLines=2, overflow=TextOverflow.Ellipsis)
+     }
+    }
    }
    val cover: @Composable () -> Unit = {
     // Artwork breath (spec §8.2): full size playing, eased down paused.
     val breathScale by animateFloatAsState(if (reducedMotion || p.playing) 1f else .89f,
      com.sonora.ui.theme.SonoraMotion.springFluid<Float>(), label = "artwork breath")
     if (curved) Box(Modifier.width(pane).height(hero)) {
-      PlayerCover(bitmap, Modifier.matchParentSize().posterArtworkFade()
-       .semantics { contentDescription = "Now Playing artwork"; stateDescription = layout.name })
+       val density = LocalDensity.current
+       val wPx = with(density) { pane.toPx() }
+       val hPx = with(density) { availableHeight.toPx() }
+       val leftY = hPx * 0.44f
+       val rightY = hPx * 0.33f
+       val rise = leftY - rightY
+        val leftYDp = availableHeight * 0.44f
+        val artHeightDp = leftYDp + 12.dp
+        val washHeightDp = leftYDp + 120.dp
+        val washHeightPx = leftY + 120f * density.density
+        val featherStartPx = leftY - 28f * density.density
+
+       // Closed artwork clip path: (0,0)->(w,0)->(w,rightY)->reversed curve->(0,leftY)->close().
+       val seamClip = androidx.compose.ui.graphics.Path().apply {
+        moveTo(0f, 0f)
+        lineTo(wPx, 0f)
+        lineTo(wPx, rightY)
+        cubicTo(
+         wPx * 0.72f, leftY - rise * 0.22f,
+         wPx * 0.35f, leftY - rise * 0.04f,
+         0f, leftY
+        )
+        close()
+       }
+
+       // Layer 1: Under-curve blur bleed (blurred ONLY here).
+       // Extends from y=0 down to leftY+120dp so its rectangular bottom bound
+       // is fully dissolved long before it ends: no horizontal edge anywhere.
+       // Mask alpha stays very low (pure artwork color only, no dark tint) so
+       // dark-bottom covers never turn the band beneath the curve black.
+       // At rightY alpha <= 0.20f, fading cleanly to 0f within ~48dp below curve.
+       artwork.wash?.let { wash ->
+        val rYFrac = rightY / washHeightPx
+        val fadeBelowCurve = (leftY + 48f * density.density) / washHeightPx
+        Image(wash.asImageBitmap(), null,
+         Modifier.align(Alignment.TopStart).fillMaxWidth().height(washHeightDp)
+          .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+          .drawWithCache {
+           val bleed = androidx.compose.ui.graphics.Path().apply {
+            addRect(androidx.compose.ui.geometry.Rect(0f, 0f, wPx, washHeightPx))
+           }
+           val brush = Brush.verticalGradient(
+            0f to Color.Black.copy(alpha = 0.20f),
+            rYFrac to Color.Black.copy(alpha = 0.10f),
+            fadeBelowCurve to Color.Transparent,
+            1f to Color.Transparent,
+            startY = 0f, endY = washHeightPx)
+           onDrawWithContent {
+            drawContent()
+            drawPath(bleed, brush, blendMode = BlendMode.DstIn)
+           }
+          },
+         contentScale = ContentScale.Crop,
+         colorFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.35f) }))
+       }
+
+       // Layer 2: Sharp cover artwork (ZERO BLUR), clipped strictly by seamClip.
+       PlayerCover(bitmap, Modifier.align(Alignment.TopStart).fillMaxWidth().height(artHeightDp)
+        .drawWithCache { onDrawWithContent { clipPath(seamClip) { this@onDrawWithContent.drawContent() } } }
+        .semantics { contentDescription = "Now Playing artwork"; stateDescription = layout.name })
+
+       // Layer 3: Very subtle bottom inner edge feather inside seamClip.
+       // Narrow 16dp edge, max alpha 0.10f — barely perceptible, avoids dark band.
+       Canvas(Modifier.align(Alignment.TopStart).fillMaxWidth().height(artHeightDp)) {
+        clipPath(seamClip) {
+         drawRect(Brush.verticalGradient(
+          listOf(Color.Transparent, Color.Black.copy(alpha = 0.10f)),
+          startY = leftY - 16f * density.density, endY = leftY
+         ))
+        }
+       }
      } else if (poster) Spacer(Modifier.width(pane).height(hero)) else Box(Modifier.width(pane).height(hero)) {
       if (wideDefault && bitmap != null && !reducedMotion) {
        val nativeBlur = android.os.Build.VERSION.SDK_INT >= 31
@@ -472,10 +583,10 @@ import kotlinx.coroutines.withContext
         .then(if (layout == PlayerTheme.Default) Modifier.featherArtwork(outer=false) else Modifier)) {
       if (layout == PlayerTheme.Vinyl) {
        val clearance = if (wide) Modifier else Modifier.statusBarsPadding()
-       VinylDeck(bitmap, p.playing, Modifier.fillMaxSize().then(clearance), p.currentId, p.buffering || styles || section != 0, wide,
-         if (dynamicArtworkTint) androidx.compose.ui.graphics.lerp(palette.container,palette.accent,.32f).copy(alpha=.07f) else Color.Transparent) {
-          if (p.durationMs > 0) positionMs().toFloat() / p.durationMs else 0f
-         }
+        VinylDeck(bitmap, p.playing, Modifier.fillMaxSize().then(clearance), p.currentId, p.buffering || styles || section != 0, wide,
+          if (dynamicArtworkTint) androidx.compose.ui.graphics.lerp(palette.container,palette.accent,.32f).copy(alpha=.07f) else Color.Transparent,
+          progress = { if (p.durationMs > 0) positionMs().toFloat() / p.durationMs else 0f },
+          onPlayPause = { onToggle() })
       } else
       // Keep the image square while the visible crop morphs from the dock into the hero.
       PlayerCover(bitmap, Modifier.matchParentSize().wrapContentSize(unbounded = true).size(side).graphicsLayer {
@@ -558,14 +669,10 @@ import kotlinx.coroutines.withContext
       }
    }
    val posterRail: @Composable () -> Unit = {
-    val shape = RoundedCornerShape(999.dp)
-    Column(Modifier.width(48.dp).shadow(8.dp, shape, clip=false).clip(shape)
-     .background(Color.White.copy(alpha=.14f))
-     .border(.75.dp, Brush.verticalGradient(listOf(Color.White.copy(.35f),Color.White.copy(.10f),Color.White.copy(.22f))),shape)
-     .padding(horizontal=5.dp, vertical=5.dp), horizontalAlignment=Alignment.CenterHorizontally,
-     verticalArrangement=Arrangement.spacedBy(0.dp)) {
+    Column(horizontalAlignment=Alignment.CenterHorizontally, verticalArrangement=Arrangement.spacedBy(8.dp)) {
+     RailAction(Symbol.Album,"Player layout",{styles=true},size=42.dp)
      Box {
-      RailAction(Symbol.More,"Track options",{moreActions=true},size=36.dp)
+      RailAction(Symbol.More,"Track options",{moreActions=true},size=42.dp)
       DropdownMenu(expanded=moreActions,onDismissRequest={moreActions=false},containerColor=Color(0xD8141418)) {
        DropdownMenuItem(text={Text("Player style")},onClick={moreActions=false;styles=true},leadingIcon={Glyph(Symbol.Palette)})
        DropdownMenuItem(text={Text("Add to playlist")},onClick={moreActions=false;onMore()},leadingIcon={Glyph(Symbol.Plus)})
@@ -575,10 +682,10 @@ import kotlinx.coroutines.withContext
        },leadingIcon={Glyph(Symbol.Download)})
       }
      }
-     RailAction(Symbol.Star,if(liked) "Remove from liked music" else "Like track",onFavorite,if(liked) Color(0xFFE3C57E) else white,size=36.dp)
-     RailAction(Symbol.Previous,"Previous track",onPrevious,size=36.dp)
-     RailAction(if(p.playing) Symbol.Pause else Symbol.Play,if(p.playing) "Pause playback" else "Start playback",onToggle,size=36.dp)
-     RailAction(Symbol.Next,"Next track",onNext,size=36.dp)
+     RailAction(Symbol.Star,if(liked) "Remove from liked music" else "Like track",onFavorite,if(liked) Color(0xFFE3C57E) else white,size=42.dp)
+     RailAction(Symbol.Previous,"Previous track",onPrevious,size=42.dp)
+     RailAction(if(p.playing) Symbol.Pause else Symbol.Play,if(p.playing) "Pause playback" else "Start playback",onToggle,size=42.dp)
+     RailAction(Symbol.Next,"Next track",onNext,size=42.dp)
     }
    }
    val panel: @Composable () -> Unit = {
@@ -612,25 +719,39 @@ import kotlinx.coroutines.withContext
         var titleOverflow by remember(title) { mutableStateOf(false) }
          Text(title, Modifier.then(if(titleOverflow) Modifier.textRightEdgeFade() else Modifier).posterLine(reveal, false).basicMarquee(),
           style=if (poster) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleLarge, fontWeight=FontWeight.Bold,
-            fontSize=if (poster) 30.sp else if (wideVinyl) 22.sp else 20.sp,
+            fontSize=if (poster) 21.sp else if (wideVinyl || layout == PlayerTheme.Vinyl) 22.sp else 20.sp,
            maxLines=1, color=white,
           onTextLayout={ titleOverflow=it.didOverflowWidth })
         Text(artist, Modifier.posterLine(reveal, true).basicMarquee(initialDelayMillis=2400), style=MaterialTheme.typography.titleMedium,
-        fontSize=if (layout == PlayerTheme.Vinyl) 14.sp else 18.sp, fontWeight=FontWeight.Medium, maxLines=1, color=muted)
+        fontSize=if (layout == PlayerTheme.Vinyl || poster) 14.sp else 18.sp, fontWeight=FontWeight.Medium, maxLines=1, color=muted)
+        if (poster || layout == PlayerTheme.Vinyl) {
+         Text(playingFrom, Modifier.padding(top=2.dp),
+          style=MaterialTheme.typography.labelMedium, color=muted.copy(alpha=.78f), maxLines=1, overflow=TextOverflow.Ellipsis)
+        }
       }
      }
      if (!wide && !rail && !poster) { favorite(); more() }
     }
      }
      if (poster) {
-      Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.Top) {
-       Column(Modifier.weight(1f).padding(end=12.dp), verticalArrangement=Arrangement.spacedBy(4.dp)) {
-        posterLyrics(Modifier.fillMaxWidth().padding(bottom=4.dp))
-        specs()
-        replayGain()
-        metadata()
-       }
-       posterRail()
+      // Anchors derived from the shared seam (47%/39% of H), not fixed Y:
+// metadata sits below curveLeftY+16dp, rail top below curveRightY+12dp.
+       val panelTop = if (wide) 0.dp else hero - 28.dp
+       val metadataDy = if (wide) 36.dp else ((availableHeight * .47f + 16.dp) - panelTop).coerceAtLeast(8.dp)
+       val railDy = if (wide) 0.dp else ((availableHeight * .39f + 12.dp) - panelTop).coerceAtLeast(0.dp)
+       Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.Top) {
+       // Left column matches the rail's 292dp (6 x 42dp buttons + 8dp gaps):
+        // title block centred on the "..." button, lyrics top-aligned with
+        // the pause button, so text and rail read as one grid.
+        Box(Modifier.weight(1f).height(292.dp).padding(end=12.dp)) {
+         Column(Modifier.align(Alignment.TopStart).offset(y = metadataDy)) {
+          metadata()
+          specs()
+          replayGain()
+         }
+         posterLyrics(Modifier.align(Alignment.TopStart).offset(y = 200.dp).fillMaxWidth())
+        }
+       Box(Modifier.padding(top = railDy)) { posterRail() }
       }
       Spacer(Modifier.height(10.dp))
      } else {
@@ -659,7 +780,7 @@ import kotlinx.coroutines.withContext
        Box(Modifier.weight(1f)) { PlayerProgress(p.currentId, p.durationMs, positionMs, onSeek, tint=white, compact=true) }
        Box(Modifier.weight(1f)) { HardwareVolume(compact=true) }
       }
-     } else PlayerProgress(p.currentId, p.durationMs, positionMs, onSeek, tint=white)
+     } else if (!poster) PlayerProgress(p.currentId, p.durationMs, positionMs, onSeek, tint=white)
     }
     if (!wide && !rail) Row(Modifier.fillMaxWidth().padding(horizontal=10.dp, vertical=4.dp),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically) {
      IconButton(onPrevious,Modifier.size(58.dp).semantics {contentDescription="Previous track"}) {Glyph(Symbol.Previous,Modifier.size(34.dp))}
@@ -684,14 +805,10 @@ import kotlinx.coroutines.withContext
    }
    }
     val sideButtons: @Composable () -> Unit = {
-     val railShape = RoundedCornerShape(999.dp)
-     Column(Modifier.width(56.dp).shadow(8.dp, railShape, clip=false)
-      .clip(railShape).background(Color.White.copy(.14f))
-      .border(.75.dp, Brush.verticalGradient(listOf(Color.White.copy(.35f), Color.White.copy(.10f), Color.White.copy(.22f))), railShape)
-      .padding(horizontal=6.dp, vertical=7.dp), horizontalAlignment=Alignment.CenterHorizontally,
-      verticalArrangement=Arrangement.spacedBy(2.dp)) {
+     Column(horizontalAlignment=Alignment.CenterHorizontally, verticalArrangement=Arrangement.spacedBy(8.dp)) {
+      RailAction(Symbol.Album, "Player layout", { styles = true }, size = 42.dp)
       Box {
-       RailAction(Symbol.More, "Track options", { moreActions = true })
+       RailAction(Symbol.More, "Track options", { moreActions = true }, size = 42.dp)
        DropdownMenu(expanded=moreActions,onDismissRequest={moreActions=false},containerColor=Color(0xD8141418)) {
         DropdownMenuItem(text={Text("Player style")},onClick={moreActions=false;styles=true},leadingIcon={Glyph(Symbol.Palette)})
         DropdownMenuItem(text={Text("Add to playlist")},onClick={moreActions=false;onMore()},leadingIcon={Glyph(Symbol.Plus)})
@@ -701,10 +818,11 @@ import kotlinx.coroutines.withContext
         },leadingIcon={Glyph(Symbol.Download)})
        }
       }
-      RailAction(Symbol.Star, if (liked) "Remove from liked music" else "Like track", onFavorite, if (liked) Color(0xFFE3C57E) else white)
-      RailAction(Symbol.Previous, "Previous track", onPrevious)
-      RailAction(if (p.playing) Symbol.Pause else Symbol.Play, if (p.playing) "Pause playback" else "Start playback", onToggle)
-      RailAction(Symbol.Next, "Next track", onNext)
+      RailAction(Symbol.Star, if (liked) "Remove from liked music" else "Like track", onFavorite,
+                 if (liked) Color(0xFFE3C57E) else white, size = 42.dp, liked = liked)
+      RailAction(Symbol.Previous, "Previous track", onPrevious, size = 42.dp)
+      RailAction(if (p.playing) Symbol.Pause else Symbol.Play, if (p.playing) "Pause playback" else "Start playback", onToggle, size = 42.dp)
+      RailAction(Symbol.Next, "Next track", onNext, size = 42.dp)
      }
     }
     if (wide) {
@@ -713,7 +831,8 @@ import kotlinx.coroutines.withContext
      cover()
        Column(Modifier.weight(1f).fillMaxHeight().padding(end=if(rail) 72.dp else 0.dp).then(if (layout == PlayerTheme.Vinyl) Modifier.topChromeInsets().padding(top=52.dp) else Modifier.topChromeInsets()).verticalScroll(scroll), verticalArrangement=Arrangement.Center) { panel() }
     }
-      if (rail && !poster) Box(Modifier.align(Alignment.CenterEnd).padding(end=14.dp).then(controls)) { sideButtons() }
+      if (rail && !poster) Box(Modifier.align(Alignment.TopEnd)
+       .padding(top = if (layout == PlayerTheme.Vinyl) hero * .56f else 120.dp, end = 14.dp).then(controls)) { sideButtons() }
      }
    } else {
     if (poster && !curved) Box(Modifier.matchParentSize().then(if (reducedMotion) Modifier else Modifier.dockedCover(motion, null)).semantics { contentDescription = "Now Playing artwork"; stateDescription = layout.name }) {
@@ -724,13 +843,20 @@ import kotlinx.coroutines.withContext
        cover()
        Box(Modifier.fillMaxWidth().offset(y=if (poster) (-28).dp else 0.dp)) { panel() }
       }
-       if (rail && !poster) Box(Modifier.align(Alignment.TopEnd).padding(top=120.dp, end=14.dp).then(controls)) { sideButtons() }
+       if (rail && !poster) Box(Modifier.align(Alignment.TopEnd)
+        .padding(top = if (layout == PlayerTheme.Vinyl) hero * .56f else 120.dp, end = 14.dp).then(controls)) { sideButtons() }
     }
    }
    if (layout == PlayerTheme.Video) {
     VideoModeSurface(videoPlayer, videoLoading, videoFailure, p.title, p.artist,
      (videoPlayer.duration.takeIf { it > 0 } ?: p.durationMs).coerceAtLeast(0L), videoProgress,
      onPrevious, onNext, videoPlayer::seekTo)
+   }
+   // Curved seekbar above the artwork; its handler runs in the Initial pass
+   // and only consumes gestures that start on the curve band itself.
+   if (poster && curved) {
+    val fraction = if (p.durationMs > 0) (positionMs().toFloat() / p.durationMs).coerceIn(0f, 1f) else 0f
+    PosterCurvedSeekbar(fraction, p.durationMs, positionMs, onSeek, Modifier.fillMaxSize(), seamPath)
    }
     Column(Modifier.width(if (wide && layout == PlayerTheme.Vinyl) maxWidth - pane else pane).align(if (wide && layout == PlayerTheme.Vinyl) Alignment.TopEnd else Alignment.TopStart).then(controls)
      .then(dragHandle),horizontalAlignment=Alignment.CenterHorizontally) {
@@ -747,13 +873,17 @@ import kotlinx.coroutines.withContext
         clip = false
        })
       }
-      var playingFromOverflow by remember(playingFrom) { mutableStateOf(false) }
-      Text(playingFrom,Modifier.weight(1f).padding(horizontal=8.dp).then(if(playingFromOverflow) Modifier.textRightEdgeFade() else Modifier),
-       style=MaterialTheme.typography.labelMedium.copy(shadow=androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha=.45f), Offset(0f,2f), 8f)),
-       maxLines=1,overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center,color=muted,onTextLayout={playingFromOverflow=it.didOverflowWidth})
-      IconButton({ styles = true }, Modifier.size(48.dp).frostedCircle().semantics { contentDescription = "Player layout" }) {
-        Glyph(Symbol.Album, Modifier.size(21.dp))
-       }
+      if (layout == PlayerTheme.Default || layout == PlayerTheme.Video) {
+       var playingFromOverflow by remember(playingFrom) { mutableStateOf(false) }
+       Text(playingFrom,Modifier.weight(1f).padding(horizontal=8.dp).then(if(playingFromOverflow) Modifier.textRightEdgeFade() else Modifier),
+        style=MaterialTheme.typography.labelMedium.copy(shadow=androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha=.45f), Offset(0f,2f), 8f)),
+        maxLines=1,overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center,color=muted,onTextLayout={playingFromOverflow=it.didOverflowWidth})
+       IconButton({ styles = true }, Modifier.size(48.dp).frostedCircle().semantics { contentDescription = "Player layout" }) {
+         Glyph(Symbol.Album, Modifier.size(21.dp))
+        }
+      } else {
+       Spacer(Modifier.weight(1f))
+      }
      }
     }
    }
@@ -819,11 +949,104 @@ private fun VideoModeSurface(
 }
 
 @Composable
-private fun RailAction(symbol: Symbol, description: String, onClick: () -> Unit, tint: Color = Color.White, size: androidx.compose.ui.unit.Dp = 42.dp) {
-    Box(Modifier.size(size).clickable(onClick = onClick).semantics { contentDescription = description },
-        contentAlignment = Alignment.Center) {
+private fun RailAction(
+    symbol: Symbol,
+    description: String,
+    onClick: () -> Unit,
+    tint: Color = Color.White,
+    size: Dp = 42.dp,
+    liked: Boolean = false,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val reduced = LocalReducedEffects.current
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+
+    val pressTarget = if (pressed && !reduced) 0.88f else 1f
+    val reboundTarget = if (pressed && !reduced) 1.04f else 1f
+    val fillTarget = if (pressed && !reduced) 0.28f else 0.12f
+    val pressScale by animateFloatAsState(
+        targetValue = pressTarget,
+        animationSpec = if (reduced) tween(0) else spring(dampingRatio = 0.65f, stiffness = 620f),
+        label = "rail press",
+    )
+    val reboundScale by animateFloatAsState(
+        targetValue = reboundTarget,
+        animationSpec = if (reduced) tween(0) else spring(dampingRatio = 0.55f, stiffness = 460f),
+        label = "rail rebound",
+    )
+    val fillAlpha by animateFloatAsState(
+        targetValue = fillTarget,
+        animationSpec = if (reduced) tween(0) else spring(dampingRatio = 0.65f, stiffness = 620f),
+        label = "rail fill flare",
+    )
+
+    val burstAnim = remember { Animatable(1f) }
+    LaunchedEffect(liked) {
+        if (liked && !reduced) {
+            burstAnim.animateTo(1.28f, spring(dampingRatio = 0.5f, stiffness = 500f))
+            delay(150)
+            burstAnim.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = 500f))
+        }
+    }
+    val burstScale = burstAnim.value
+
+    LaunchedEffect(pressed) {
+        if (pressed && !reduced) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+
+    Box(
+        Modifier
+            .size(size)
+            .graphicsLayer {
+                scaleX = pressScale * reboundScale * burstScale
+                scaleY = pressScale * reboundScale * burstScale
+            }
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0.16f),
+                        Color.White.copy(alpha = 0.08f),
+                    ),
+                    startY = 0f, endY = size.value * density.density,
+                ),
+                CircleShape,
+            )
+            .border(
+                0.75.dp,
+                Brush.verticalGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0.42f),
+                        Color.White.copy(alpha = 0.12f),
+                        Color.White.copy(alpha = 0.26f),
+                    ),
+                ),
+                CircleShape,
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
         CompositionLocalProvider(LocalContentColor provides tint) {
-            Glyph(symbol, Modifier.size(if (symbol == Symbol.Play || symbol == Symbol.Pause) 23.dp else 20.dp))
+            AnimatedContent(
+                targetState = symbol,
+                modifier = Modifier.size(if (symbol == Symbol.Play || symbol == Symbol.Pause) 23.dp else 20.dp),
+                transitionSpec = {
+                    if (reduced) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                    else (fadeIn(tween(140)) + scaleIn(tween(140), initialScale = 0.72f)) togetherWith
+                        (fadeOut(tween(110)) + scaleOut(tween(110), targetScale = 1.04f))
+                },
+                label = "rail symbol",
+            ) { sym ->
+                Glyph(sym)
+            }
         }
     }
 }
@@ -853,23 +1076,102 @@ private fun Modifier.textRightEdgeFade() = graphicsLayer { compositingStrategy =
     onDrawWithContent { drawContent(); drawRect(mask, blendMode = BlendMode.DstIn) }
 }
 
-/** DstIn feather on Poster artwork; the final 68dp melts into the shared blurred cover. */
-private fun Modifier.posterArtworkFade() = graphicsLayer {
-    compositingStrategy = CompositingStrategy.Offscreen
-}.drawWithCache {
-    val feather = minOf(68.dp.toPx(), size.height * .18f)
-    val start = size.height - feather
-    val startFraction = (start / size.height.coerceAtLeast(1f)).coerceIn(0f, 1f)
-    val mask = Brush.verticalGradient(
-        0f to Color.Black,
-        startFraction to Color.Black,
-        1f to Color.Transparent,
-        startY = 0f,
-        endY = size.height,
-    )
-    onDrawWithContent {
-        drawContent()
-        drawRect(mask, blendMode = BlendMode.DstIn)
+
+@Composable
+private fun PosterCurvedSeekbar(
+    progress: Float, durationMs: Long, position: () -> Long, onSeek: (Long) -> Unit, modifier: Modifier,
+    seamPath: androidx.compose.ui.graphics.Path, interactive: Boolean = true,
+) {
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier.semantics { contentDescription = "Curved playback position" }) {
+        val wPx = with(density) { maxWidth.toPx() }
+        val hPx = with(density) { maxHeight.toPx() }
+        val leftY = hPx * 0.44f
+        val rightY = hPx * 0.33f
+        val bandH = maxHeight * 0.60f
+        val hitBandH = maxHeight * 0.46f
+        val measure = androidx.compose.ui.graphics.PathMeasure().apply { setPath(seamPath, false) }
+        val pathLength = measure.length
+        val rise = leftY - rightY
+
+        // Evaluate the cubic seamPath to find the exact curve Y at a given X.
+        // Binary-search t where x(t) = targetX, then return y(t).
+        // P0=(0,leftY), P1=(w*0.35, leftY-rise*0.04), P2=(w*0.72, leftY-rise*0.22), P3=(w,rightY).
+        fun cubicYAtX(targetX: Float): Float {
+            val x1 = wPx * 0.35f; val y1 = leftY - rise * 0.04f
+            val x2 = wPx * 0.72f; val y2 = leftY - rise * 0.22f
+            var lo = 0f; var hi = 1f
+            for (i in 0..16) {
+                val t = (lo + hi) / 2
+                val omt = 1f - t; val omt2 = omt * omt; val t2 = t * t
+                val x = omt2 * omt * 0f + 3f * omt2 * t * x1 + 3f * omt * t2 * x2 + t2 * t * wPx
+                if (x < targetX) lo = t else hi = t
+            }
+            val t = (lo + hi) / 2
+            val omt = 1f - t; val omt2 = omt * omt; val t2 = t * t
+            return omt2 * omt * leftY + 3f * omt2 * t * y1 + 3f * omt * t2 * y2 + t2 * t * rightY
+        }
+
+        val leftAnchorX = 16f * density.density
+        val rightAnchorX = wPx - 16f * density.density
+        val leftCurveY = cubicYAtX(leftAnchorX)
+        val rightCurveY = cubicYAtX(rightAnchorX)
+
+        // Visual layer: no pointerInput, so drawing never blocks taps.
+        Canvas(Modifier.fillMaxWidth().height(bandH)) {
+            // Brighter unplayed stroke so the full arc reads cleanly on dark backgrounds.
+            drawPath(seamPath, Color.White.copy(alpha = .34f), style = androidx.compose.ui.graphics.drawscope.Stroke(2.5.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
+            val played = androidx.compose.ui.graphics.Path()
+            measure.getSegment(0f, pathLength * progress.coerceIn(0f, 1f), played, true)
+            drawPath(played, Color.White, style = androidx.compose.ui.graphics.drawscope.Stroke(3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
+        }
+
+        // Hit layer: queries the exact same cubic seamPath (not a linear formula).
+        if (interactive) Canvas(Modifier.fillMaxWidth().height(hitBandH).pointerInput(durationMs, maxWidth, maxHeight) {
+            val slop = viewConfiguration.touchSlop
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val startY = down.position.y
+                val curveY = cubicYAtX(down.position.x)
+                if (kotlin.math.abs(startY - curveY) <= with(density) { 22.dp.toPx() } && durationMs > 0) {
+                    onSeek((down.position.x / wPx.coerceAtLeast(1f) * durationMs).toLong().coerceIn(0L, durationMs))
+                    var horizontalDrag = false
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        val delta = change.position - down.position
+                        if (!horizontalDrag && kotlin.math.abs(delta.x) > slop && kotlin.math.abs(delta.x) > kotlin.math.abs(delta.y)) {
+                            horizontalDrag = true
+                        }
+                        if (horizontalDrag) {
+                            change.consume()
+                            onSeek((change.position.x / wPx.coerceAtLeast(1f) * durationMs).toLong().coerceIn(0L, durationMs))
+                        } else if (kotlin.math.abs(delta.y) > slop) break
+                    }
+                }
+            }
+        }) {}
+
+        // Left elapsed timestamp: bottom edge strictly 8dp above seamPath at left anchor.
+        var leftTextHeight by remember { mutableFloatStateOf(0f) }
+        Text(time(position()),
+            Modifier
+                .padding(start = 16.dp)
+                .onSizeChanged { leftTextHeight = it.height.toFloat() }
+                .offset(y = ((leftCurveY - 8f * density.density - leftTextHeight) / density.density).dp),            color = Color.White.copy(.95f),
+            style = MaterialTheme.typography.labelMedium.copy(shadow = Shadow(Color.Black.copy(alpha = .7f), Offset(0f, 2f), 8f)))
+
+        // Right remaining timestamp: bottom edge strictly 8dp above seamPath at right anchor.
+        var rightTextHeight by remember { mutableFloatStateOf(0f) }
+        Text("-" + time((durationMs - position()).coerceAtLeast(0L)),
+            Modifier
+                .align(Alignment.TopEnd)
+                .padding(end = 16.dp)
+                .onSizeChanged { rightTextHeight = it.height.toFloat() }
+                .offset(y = ((rightCurveY - 8f * density.density - rightTextHeight) / density.density).dp),
+            color = Color.White.copy(.95f),
+            style = MaterialTheme.typography.labelMedium.copy(shadow = Shadow(Color.Black.copy(alpha = .7f), Offset(0f, 2f), 8f)))
     }
 }
 
@@ -1115,7 +1417,7 @@ private fun QueueCanvas(
   }
  }
   var lyricsHeight by remember { mutableIntStateOf(0) }
-  Column(Modifier.fillMaxSize().then(watchTouches).topChromeInsets().navigationBarsPadding().padding(horizontal=24.dp).padding(bottom=4.dp)
+  Column(Modifier.fillMaxSize().then(watchTouches).topChromeInsets().navigationBarsPadding().padding(horizontal=20.dp).padding(bottom=12.dp)
    .onSizeChanged { if (lyrics != null) lyricsHeight = it.height - with(density) { 24.dp.roundToPx() } }) {
   Box(Modifier.fillMaxWidth().height(24.dp).then(modifier).semantics {
    contentDescription = "Drag player down"
@@ -1131,7 +1433,10 @@ private fun QueueCanvas(
   Row(Modifier.fillMaxWidth().clickable(onClickLabel="Show playback controls") { showControls();following=true }.padding(bottom=17.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(11.dp)) {
    CoverArt(track,Modifier.size(46.dp),cornerRadius=11.dp, pixels=128)
    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-     Text(p.title,Modifier.textEdgeFade(),maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall.copy(fontWeight=FontWeight.Bold),color=white)
+     var queueTitleOverflow by remember(p.title) { mutableStateOf(false) }
+     Text(p.title,Modifier.then(if(queueTitleOverflow) Modifier.textRightEdgeFade() else Modifier),maxLines=1,
+      overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall.copy(fontWeight=FontWeight.Bold),color=white,
+      onTextLayout={queueTitleOverflow=it.didOverflowWidth})
     Text(p.artist,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall,color=muted)
    }
    Surface(shape=CircleShape,color=Color.Transparent,modifier=Modifier.frostedCircle()) {CompositionLocalProvider(LocalContentColor provides if(liked) Color(0xFFE3C57E) else white) {SymbolButton(Symbol.Star,"Favorite current track",onFavorite)}}
@@ -1315,22 +1620,22 @@ private fun QueueCanvas(
     IconButton(onNext,Modifier.size(52.dp).semantics { contentDescription="Next track" }) {Glyph(Symbol.Next,Modifier.size(29.dp))}
    }
    HardwareVolume()
-     Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom=10.dp), verticalArrangement=Arrangement.spacedBy(10.dp)) {
-      Row(Modifier.fillMaxWidth().height(48.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
+     Column(Modifier.fillMaxWidth(), verticalArrangement=Arrangement.spacedBy(12.dp)) {
+      Row(Modifier.fillMaxWidth().height(44.dp),verticalAlignment=Alignment.CenterVertically) {
        PlayerSectionButton(Symbol.Lyrics,"Toggle lyrics",lyrics != null,onLyrics,white)
-       Row(Modifier.width(162.dp).height(48.dp).frostedDeck(),verticalAlignment=Alignment.CenterVertically) {
-        PlayerDeckButton(Symbol.Shuffle,"Toggle shuffle",p.shuffle,onShuffle,Modifier.weight(1f).fillMaxHeight().padding(3.dp),white)
-        Box(Modifier.width(.5.dp).height(20.dp).background(Color.White.copy(alpha=.14f)))
-        Box(Modifier.weight(1f).fillMaxHeight().padding(3.dp)) {
+       Row(Modifier.weight(1f).padding(horizontal=20.dp).height(44.dp).frostedDeck(),verticalAlignment=Alignment.CenterVertically) {
+        PlayerDeckButton(Symbol.Shuffle,"Toggle shuffle",p.shuffle,onShuffle,Modifier.weight(1f).fillMaxHeight(),white)
+        Box(Modifier.width(.5.dp).height(24.dp).background(Color.White.copy(alpha=.18f)))
+        Box(Modifier.weight(1f).fillMaxHeight()) {
          PlayerDeckButton(Symbol.Repeat,"Repeat mode "+p.repeatMode,p.repeatMode>0,onRepeat,Modifier.fillMaxSize(),white)
          if (p.repeatMode == 1) Text("1",Modifier.align(Alignment.Center).offset(y=5.dp),fontSize=8.sp,color=white)
         }
-        Box(Modifier.width(.5.dp).height(20.dp).background(Color.White.copy(alpha=.14f)))
-        PlayerDeckButton(null,if(autoPlay) "Autoplay on" else "Turn autoplay on",autoPlay,{onAutoPlay(!autoPlay)},Modifier.weight(1f).fillMaxHeight().padding(3.dp),white)
+        Box(Modifier.width(.5.dp).height(24.dp).background(Color.White.copy(alpha=.18f)))
+        PlayerDeckButton(null,if(autoPlay) "Autoplay on" else "Turn autoplay on",autoPlay,{onAutoPlay(!autoPlay)},Modifier.weight(1f).fillMaxHeight(),white)
        }
        PlayerSectionButton(Symbol.Queue,"Toggle queue",lyrics == null,onCloseQueue,white)
       }
-      Text(outputName,Modifier.align(Alignment.CenterHorizontally),style=MaterialTheme.typography.labelSmall,color=muted)
+      Text(outputName,Modifier.align(Alignment.CenterHorizontally),style=MaterialTheme.typography.labelSmall.copy(fontSize=12.sp),color=muted.copy(alpha=.56f), maxLines=1, overflow=TextOverflow.Ellipsis)
      }
   }
   }
@@ -1350,11 +1655,12 @@ private fun Modifier.frostedDeck(shape: RoundedCornerShape = RoundedCornerShape(
 @Composable
 private fun PlayerSectionButton(symbol: Symbol,label: String,active: Boolean,onClick: ()->Unit,tint: Color) {
     val shape=RoundedCornerShape(10.dp)
-    Box(Modifier.size(40.dp).clip(shape)
-        .background(Color.White.copy(if(active) .22f else .08f),shape)
-        .border(.75.dp,Brush.verticalGradient(listOf(Color.White.copy(.35f),Color.White.copy(.10f),Color.White.copy(.22f))),shape)
-        .clickable(onClick=onClick).semantics { contentDescription=label },contentAlignment=Alignment.Center) {
-        CompositionLocalProvider(LocalContentColor provides if(active) Color.White else tint) { Glyph(symbol,Modifier.size(20.dp)) }
+    val button = if (active) Modifier.size(44.dp).clip(shape)
+        .background(Color.White.copy(.24f),shape)
+        .border(.75.dp,Brush.verticalGradient(listOf(Color.White.copy(.36f),Color.White.copy(.10f),Color.White.copy(.22f))),shape)
+        else Modifier.size(44.dp)
+    Box(button.clickable(onClick=onClick).semantics { contentDescription=label },contentAlignment=Alignment.Center) {
+        CompositionLocalProvider(LocalContentColor provides if(active) Color.White else tint.copy(alpha=.78f)) { Glyph(symbol,Modifier.size(22.dp)) }
     }
 }
 
@@ -1362,9 +1668,9 @@ private fun PlayerSectionButton(symbol: Symbol,label: String,active: Boolean,onC
 private fun PlayerDeckButton(symbol: Symbol?,label: String,active: Boolean,onClick: ()->Unit,modifier: Modifier,tint: Color) {
     val shape=RoundedCornerShape(10.dp)
     val infinity = symbol == null
-    Box(modifier.clip(shape)
-        .background(when { active -> Color(0xFFE3C57E).copy(.22f); infinity -> Color.White.copy(.10f); else -> Color.Transparent },shape)
-        .border(.75.dp,when { active -> Color(0xFFE3C57E).copy(.55f); infinity -> Color.White.copy(.20f); else -> Color.Transparent },shape)
+    // Active fill is flush to the slot edges; the capsule's own clip shapes it.
+    Box(modifier
+        .background(if (active) Color(0xFFE3C57E).copy(.22f) else Color.Transparent)
         .clickable(onClick=onClick).semantics { contentDescription=label },contentAlignment=Alignment.Center) {
         CompositionLocalProvider(LocalContentColor provides if(active) Color(0xFFE3C57E) else tint) {
             if(infinity) InfinityGlyph(Modifier.size(20.dp)) else PlayerDeckGlyph(requireNotNull(symbol),Modifier.size(20.dp))

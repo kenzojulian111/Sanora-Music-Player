@@ -49,6 +49,7 @@ fun ProfilePopoverSheet(
     onDismiss: () -> Unit,
     ytmSessions: List<YtmAccountSession> = emptyList(),
     ytmActiveAccountId: String? = null,
+    handle: String = "",
     onSelectYtmAccount: (String, String?) -> Unit = { _, _ -> },
     onAddYtmAccount: () -> Unit = {},
     onManageYtmAccounts: () -> Unit = {},
@@ -87,8 +88,10 @@ fun ProfilePopoverSheet(
                         Surface(onClick = { avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, shape = CircleShape) {
                             ProfileAvatar(avatarUri, Modifier.size(58.dp))
                         }
-                        Surface(Modifier.align(Alignment.BottomEnd), shape = CircleShape, color = MaterialTheme.colorScheme.primary, border = BorderStroke(2.dp, Color(0xE01C1C1E))) {
-                            Glyph(Symbol.Plus, Modifier.padding(3.dp).size(12.dp))
+                        if (handle.isBlank()) {
+                            Surface(Modifier.align(Alignment.BottomEnd), shape = CircleShape, color = MaterialTheme.colorScheme.primary, border = BorderStroke(2.dp, Color(0xE01C1C1E))) {
+                                Glyph(Symbol.Plus, Modifier.padding(3.dp).size(12.dp))
+                            }
                         }
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -105,7 +108,7 @@ fun ProfilePopoverSheet(
                             Text(name.takeIf { it.isNotBlank() && it != "null" } ?: "Local Listener", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             SymbolButton(Symbol.Edit, "Edit local profile", { editing = true })
                         }
-                        Text("@local-audiophile", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(handle.takeIf { it.isNotBlank() } ?: "@local-audiophile", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 HorizontalDivider(color = Color.White.copy(alpha = .09f))
@@ -131,33 +134,25 @@ fun ProfilePopoverSheet(
                             (ytmActiveAccountId == null && session == ytmSessions.first())
                         session.profiles.forEach { ytmProfile ->
                             val selected = isActiveAccount && session.activeProfile?.profileId == ytmProfile.profileId
-                            Row(
-                                Modifier.fillMaxWidth().clickable {
-                                    onSelectYtmAccount(session.accountId, ytmProfile.profileId)
-                                    visible = false
-                                }.padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.size(40.dp)) {
-                                    Box(contentAlignment = Alignment.Center) {
+                                Row(
+                                    Modifier.fillMaxWidth().clickable {
+                                        onSelectYtmAccount(session.accountId, ytmProfile.profileId)
+                                        visible = false
+                                    }.padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    ProfileAvatar(session.activeProfile?.avatarUrl, Modifier.size(36.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(ytmProfile.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
-                                            ytmProfile.name.take(1).uppercase(),
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
+                                            if (ytmProfile.isBrandAccount) "Brand channel" else "Personal",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
+                                    if (selected) Text("✓", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.primary)
                                 }
-                                Column(Modifier.weight(1f)) {
-                                    Text(ytmProfile.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(
-                                        if (ytmProfile.isBrandAccount) "Brand channel" else "Personal",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                if (selected) Text("✓", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.primary)
-                            }
                         }
                     }
                 }
@@ -171,17 +166,17 @@ fun ProfilePopoverSheet(
                     }
                     Text("Add account", style = MaterialTheme.typography.titleSmall)
                 }
-                Row(
-                    Modifier.fillMaxWidth().clickable { onManageYtmAccounts() }.padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Surface(shape = CircleShape, color = Color.White.copy(alpha = .07f), modifier = Modifier.size(40.dp)) {
-                        Box(contentAlignment = Alignment.Center) { Glyph(Symbol.Close, Modifier.size(18.dp)) }
-                    }
-                    Text("Manage accounts", style = MaterialTheme.typography.titleSmall)
-                }
-                ProfileAction("Settings", "Audio, library, and local backup", Symbol.Route, onSettings)
+                                Row(
+                                    Modifier.fillMaxWidth().clickable { onManageYtmAccounts() }.padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Surface(shape = CircleShape, color = Color.White.copy(alpha = .07f), modifier = Modifier.size(40.dp)) {
+                                        Box(contentAlignment = Alignment.Center) { Glyph(Symbol.Person, Modifier.size(18.dp)) }
+                                    }
+                                    Text("Manage accounts", style = MaterialTheme.typography.titleSmall)
+                                }
+                                ProfileAction("Settings", "Audio, library, and local backup", Symbol.More, onSettings)
             }
         }
         }

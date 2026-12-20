@@ -199,6 +199,9 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
                     }
                 }
                 Text("Direct PCM uses AudioTrack. Switching reopens the native stream at its current position.", style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (backend == OutputBackend.Auto) {
+                    Text("Resolved backend: " + stream.backend, style = captionStyle, color = MaterialTheme.colorScheme.primary)
+                }
             }
             signal.fallbackReason?.takeIf { it.isNotBlank() && it != "none" }?.let { Text(it, style = captionStyle, color = MaterialTheme.colorScheme.secondary) }
             signal.negotiation?.let { trace ->

@@ -149,7 +149,7 @@ internal fun PlayerBackdrop(artwork: PlayerArtwork, modifier: Modifier = Modifie
                     },
                     contentScale = ContentScale.Crop,
                     colorFilter = androidx.compose.ui.graphics.ColorFilter.colorMatrix(
-                        androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(1.2f) },
+                        androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(1.35f) },
                     ),
                 )
             }
@@ -164,9 +164,9 @@ internal fun PlayerBackdrop(artwork: PlayerArtwork, modifier: Modifier = Modifie
                     .height(88.dp)
                     .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = topAlpha), Color.Transparent))),
             )
-            val bottomAlpha = .18f + .27f * (((art.bottomLuminance - .35f) / .65f).coerceIn(0f, 1f))
+            val bottomAlpha = .10f + .20f * (((art.bottomLuminance - .35f) / .65f).coerceIn(0f, 1f))
             Box(
-                Modifier.align(androidx.compose.ui.Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(.5f)
+                Modifier.align(androidx.compose.ui.Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(.38f)
                     .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = bottomAlpha)))),
             )
         }

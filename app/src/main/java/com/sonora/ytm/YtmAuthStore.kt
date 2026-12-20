@@ -24,6 +24,8 @@ data class YtmProfile(
     val visitorData: String? = null,
     val clientVersion: String? = null,
     val isBrandAccount: Boolean = false,
+    val avatarUrl: String? = null,
+    val handle: String = "",
 )
 
 /** A Google login kept independently from every other captured login. */
@@ -127,6 +129,8 @@ class YtmAuthStore(context: Context) {
                                         visitorData = v.optString("visitorData").ifBlank { null },
                                         clientVersion = v.optString("clientVersion").ifBlank { null },
                                         isBrandAccount = v.optBoolean("brand"),
+                                        avatarUrl = v.optString("avatarUrl").ifBlank { null },
+                                        handle = v.optString("handle").ifBlank { "" },
                                     )
                                 )
                             }
@@ -146,12 +150,13 @@ class YtmAuthStore(context: Context) {
                     put("activeProfileId", s.activeProfileId)
                     put("profiles", JSONArray().apply {
                         s.profiles.forEach { p ->
-                            put(JSONObject().apply {
-                                put("id", p.profileId); put("name", p.name)
-                                put("pageId", p.pageId); put("dataSyncId", p.dataSyncId)
-                                put("authUser", p.authUser); put("visitorData", p.visitorData)
-                                put("clientVersion", p.clientVersion); put("brand", p.isBrandAccount)
-                            })
+                                put(JSONObject().apply {
+                                    put("id", p.profileId); put("name", p.name)
+                                    put("pageId", p.pageId); put("dataSyncId", p.dataSyncId)
+                                    put("authUser", p.authUser); put("visitorData", p.visitorData)
+                                    put("clientVersion", p.clientVersion); put("brand", p.isBrandAccount)
+                                    put("avatarUrl", p.avatarUrl); put("handle", p.handle)
+                                })
                         }
                     })
                 }
