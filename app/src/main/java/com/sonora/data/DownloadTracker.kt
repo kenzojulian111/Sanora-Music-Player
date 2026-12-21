@@ -70,7 +70,7 @@ class DownloadTracker private constructor(context: Context) {
     val downloads: StateFlow<Map<String, DownloadState>> = _downloads.asStateFlow()
     private val workManager = WorkManager.getInstance(context.applicationContext)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     init {
         scope.launch {
