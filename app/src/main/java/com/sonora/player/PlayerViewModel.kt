@@ -421,6 +421,7 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
    .putBoolean("dynamicArtworkTint",value.dynamicArtworkTint)
    .putBoolean("pureAmoled",value.pureAmoled)
    .putBoolean("showTechnicalSpecs",value.showTechnicalSpecs)
+   .putBoolean("vinylLockscreen",value.vinylLockscreen)
    .putFloat("animationSpeed",value.animationSpeed)
    .putString("renderProfile",value.renderProfile)
    .putString("offlineShuffleMode",value.offlineShuffleMode.name)
@@ -441,6 +442,7 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
   dynamicArtworkTint=preferenceStore.getBoolean("dynamicArtworkTint",true),
   pureAmoled=preferenceStore.getBoolean("pureAmoled",false),
   showTechnicalSpecs=preferenceStore.getBoolean("showTechnicalSpecs",true),
+  vinylLockscreen=preferenceStore.getBoolean("vinylLockscreen",true),
   animationSpeed=preferenceStore.getFloat("animationSpeed",1f).takeIf { it in listOf(0.5f,0.75f,1f,1.25f,1.5f,2f) } ?: 1f,
   renderProfile=preferenceStore.getString("renderProfile",null)?.takeIf { it in listOf("Ultra","Balanced","Performance") } ?: "Balanced",
   offlineShuffleMode=parseOfflineShuffleMode(preferenceStore.getString("offlineShuffleMode",OfflineShuffleMode.RANDOM.name)),

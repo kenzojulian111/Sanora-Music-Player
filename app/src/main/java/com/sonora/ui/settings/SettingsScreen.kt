@@ -261,6 +261,9 @@ fun SettingsScreen(
                     SettingToggle("Technical format badge", "Show source format, bit depth, sample rate, and channel count", settings.showTechnicalSpecs) {
                         onSettings(settings.copy(showTechnicalSpecs = it))
                     }
+                    SettingToggle("Vinyl style on lockscreen", "Render the playing cover as a Picture Disc Vinyl on the lockscreen and system media controls", settings.vinylLockscreen) {
+                        onSettings(settings.copy(vinylLockscreen = it))
+                    }
                     Text("Animation speed", style = MaterialTheme.typography.titleSmall)
                     Text("Scales every animation in SONORA. The system animator scale is followed automatically.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {

@@ -10,7 +10,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -20,6 +22,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.Role
 import com.sonora.data.Track
+import com.sonora.data.DownloadState
+import com.sonora.data.DownloadStage
+import com.sonora.data.DownloadTracker
 import com.sonora.player.LibraryState
 import com.sonora.ui.*
 import androidx.compose.foundation.Image
@@ -30,6 +35,7 @@ import androidx.compose.ui.layout.ContentScale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.sonora.ui.nowplaying.PlayerArtwork
+import com.sonora.ui.LocalDockClearance
 import com.sonora.ui.theme.LocalPureAmoled
 import com.sonora.ui.theme.LocalReducedEffects
 import com.sonora.ui.theme.SonoraTokens
@@ -43,6 +49,14 @@ fun LibraryHome(
 ) {
     val insights = remember(library.tracks, library.history) { listeningInsights(library.tracks, library.history) }
     val playlists = remember(library.playlists) { library.playlists.sortedByDescending { it.pinned } }
+    val context = LocalContext.current.applicationContext
+    val downloadTracker = remember(context) { DownloadTracker.get(context) }
+    val downloads by downloadTracker.downloads.collectAsStateWithLifecycle(emptyMap<String, DownloadState>())
+    val activeDownloads = downloads.values.filter { it.stage is DownloadStage.Queued || it.stage is DownloadStage.Downloading || it.stage == DownloadStage.Remuxing }
+    val downloadProgress = activeDownloads.mapNotNull {
+        it.stage.takeIf { it is DownloadStage.Downloading } as? DownloadStage.Downloading
+    }.maxOfOrNull { it.percent } ?: 0f
+    val downloadActive = activeDownloads.isNotEmpty()
     val counts = remember(library.tracks, library.folders) {
         listOf(library.tracks.size, library.tracks.distinctBy(::albumKey).size,
             library.tracks.distinctBy { it.artist }.size, library.folders.size,
@@ -136,6 +150,7 @@ fun LibraryHome(
                 Text("On your device", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(12.dp))
                 listOf(3 to "Local folders", 5 to "Downloads", 0 to "All tracks", 1 to "Albums", 2 to "Artists", 4 to "CUE albums").forEach { (section, label) ->
+                    val isDownloads = section == 5
                     Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).clickable { onSection(section) },
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         CompositionLocalProvider(LocalContentColor provides if (section == 5) Color(0xFFE3C57E) else MaterialTheme.colorScheme.primary) {
@@ -143,11 +158,23 @@ fun LibraryHome(
                         }
                         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
                         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) {
-                            Text(counts[section].toString(), style = MaterialTheme.typography.labelLarge)
-                            Glyph(Symbol.Chevron, Modifier.size(16.dp))
+                            if (isDownloads && downloadActive) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("${downloadProgress.toInt()}%", style = MaterialTheme.typography.labelLarge, color = Color(0xFFE3C57E))
+                                    Text("· ${counts[section]}", style = MaterialTheme.typography.labelLarge)
+                                    Glyph(Symbol.Chevron, Modifier.size(16.dp))
+                                }
+                            } else {
+                                Text(counts[section].toString(), style = MaterialTheme.typography.labelLarge)
+                                Glyph(Symbol.Chevron, Modifier.size(16.dp))
+                            }
                         }
                     }
-                    if (section != 4) HorizontalDivider(Modifier.padding(start = 40.dp), thickness = .5.dp, color = Color.White.copy(alpha = .12f))
+                    if (isDownloads && downloadActive) {
+                        Box(Modifier.fillMaxWidth().padding(start = 40.dp).height(2.dp).background(Color(0xFFE3C57E)))
+                    } else if (section != 4) {
+                        HorizontalDivider(Modifier.padding(start = 40.dp), thickness = .5.dp, color = Color.White.copy(alpha = .12f))
+                    }
                 }
             }
         }

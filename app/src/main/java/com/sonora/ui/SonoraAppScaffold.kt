@@ -396,6 +396,12 @@ fun SonoraAppScaffold(
                                     onFavorite = onFavorite,
                                     onCreatePlaylist = { create = true },
                                 )
+                                route.destination == "downloads" -> DownloadsScreen(
+                                    onBack = { back() },
+                                    onPlay = { tracks, id -> onPlaySelection(tracks, id) },
+                                    onPlayGroup = onPlayGroup,
+                                    onAddFolder = onAddFolder,
+                                )
                                 route.destination != null || route.root in 3..4 -> LibraryBrowseScreen(
                                     route.destination ?: if (route.root == 3) "albums" else "search", route.selection, library, playback.currentId, query, onQuery, searchResults,
                                     { back() }, { page, id -> open(page, id) }, onPlaySelection, onPlayGroup, onRefresh, onAddFolder,

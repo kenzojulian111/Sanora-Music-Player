@@ -136,79 +136,92 @@ import kotlinx.coroutines.withContext
   setAudioAttributes(androidx.media3.common.AudioAttributes.Builder()
    .setUsage(androidx.media3.common.C.USAGE_MEDIA).setContentType(androidx.media3.common.C.CONTENT_TYPE_MUSIC).build(), true)
  } }
- var videoAvailable by remember(track?.id) { mutableStateOf<Boolean?>(null) }
- var videoLoading by remember(track?.id) { mutableStateOf(false) }
- var videoFailure by remember(track?.id) { mutableStateOf<String?>(null) }
- var videoWasPlaying by remember { mutableStateOf(false) }
- var videoPosition by remember { mutableLongStateOf(0L) }
- var videoProgress by remember { mutableLongStateOf(0L) }
- var videoReturnTheme by remember { mutableStateOf(PlayerTheme.Vinyl) }
- var activeVideoTrackId by remember { mutableStateOf<String?>(null) }
- DisposableEffect(videoPlayer) { onDispose { videoPlayer.release() } }
- LaunchedEffect(styles, track?.id) {
+  var videoAvailable by remember(track?.id) { mutableStateOf<Boolean?>(null) }
+  var videoLoading by remember(track?.id) { mutableStateOf(false) }
+  var videoBuffering by remember(track?.id) { mutableStateOf(false) }
+  var videoFailure by remember(track?.id) { mutableStateOf<String?>(null) }
+  var videoWasPlaying by remember { mutableStateOf(false) }
+  var videoPosition by remember { mutableLongStateOf(0L) }
+  var videoProgress by remember { mutableLongStateOf(0L) }
+  var videoReturnTheme by remember { mutableStateOf(PlayerTheme.Vinyl) }
+  var activeVideoTrackId by remember { mutableStateOf<String?>(null) }
+  DisposableEffect(videoPlayer) { onDispose { videoPlayer.release() } }
+  videoPlayer.addListener(object : androidx.media3.common.Player.Listener {
+   override fun onPlaybackStateChanged(state: Int) {
+    videoBuffering = state == androidx.media3.common.Player.STATE_BUFFERING
+   }
+   override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+    videoLoading = false
+    videoFailure = "Video playback failed: ${error.errorCodeName}. Tap to retry."
+    videoBuffering = false
+   }
+  })
+  LaunchedEffect(styles, track?.id) {
   if (styles && track?.uri?.startsWith("ytm://") == true) {
    videoAvailable = null
    val id = runCatching { android.net.Uri.parse(track.uri).lastPathSegment }.getOrNull()
    videoAvailable = id?.let { runCatching { withContext(Dispatchers.IO) { com.sonora.ytm.YtmStreamResolver.extract(context, it)?.videoUrl != null } }.getOrDefault(false) } ?: false
   }
  }
- LaunchedEffect(theme, track?.id) {
-  if (theme == PlayerTheme.Video) {
-   val ytm = track?.uri?.startsWith("ytm://") == true
-   val id = track?.let { runCatching { android.net.Uri.parse(it.uri).lastPathSegment }.getOrNull() }
-   if (!ytm || id.isNullOrBlank()) {
-    videoFailure = "Video is only available for YouTube Music tracks"
-    onTheme(videoReturnTheme)
-    if (videoWasPlaying) onToggle()
-   } else {
-    if (activeVideoTrackId != track.id) { videoPosition = 0L; activeVideoTrackId = track.id }
-    videoLoading = true; videoFailure = null
-    val extracted = runCatching { withContext(Dispatchers.IO) { com.sonora.ytm.YtmStreamResolver.extract(context, id) } }.getOrNull()
-    val videoUrl = extracted?.videoUrl
-    if (videoUrl.isNullOrBlank()) {
-     videoLoading = false; videoFailure = "No music video available"
+  LaunchedEffect(theme, track?.id) {
+   if (theme == PlayerTheme.Video) {
+    val ytm = track?.uri?.startsWith("ytm://") == true
+    val id = track?.let { runCatching { android.net.Uri.parse(it.uri).lastPathSegment }.getOrNull() }
+    if (!ytm || id.isNullOrBlank()) {
+     videoFailure = "Video is only available for YouTube Music tracks"
      onTheme(videoReturnTheme)
      if (videoWasPlaying) onToggle()
-     android.widget.Toast.makeText(context, "No music video available", android.widget.Toast.LENGTH_SHORT).show()
     } else {
-     val mediaFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
-      androidx.media3.datasource.DefaultDataSource.Factory(context,
-       androidx.media3.datasource.DefaultHttpDataSource.Factory().setDefaultRequestProperties(extracted.headers)))
-     val videoMedia = mediaFactory.createMediaSource(androidx.media3.common.MediaItem.Builder().setUri(videoUrl)
-      .setMimeType(extracted.videoMimeType).build())
-     val audioMedia = mediaFactory.createMediaSource(androidx.media3.common.MediaItem.Builder().setUri(extracted.url)
-      .setMimeType(extracted.mimeType).build())
-     videoPlayer.setMediaSource(androidx.media3.exoplayer.source.MergingMediaSource(true, videoMedia, audioMedia))
-     videoPlayer.prepare()
-     videoPlayer.seekTo(videoPosition.coerceAtLeast(0L))
-     videoPlayer.playWhenReady = videoWasPlaying
-     videoLoading = false
+     if (activeVideoTrackId != track.id) { videoPosition = 0L; activeVideoTrackId = track.id }
+     videoLoading = true; videoBuffering = false; videoFailure = null
+     val extracted = runCatching { withContext(Dispatchers.IO) { com.sonora.ytm.YtmStreamResolver.extract(context, id) } }.getOrNull()
+     val videoUrl = extracted?.videoUrl
+     if (videoUrl.isNullOrBlank()) {
+      videoLoading = false; videoFailure = "No music video available"
+      onTheme(videoReturnTheme)
+      if (videoWasPlaying) onToggle()
+      android.widget.Toast.makeText(context, "No music video available", android.widget.Toast.LENGTH_SHORT).show()
+     } else {
+      // Pause core-audio FIRST so ExoPlayer can acquire audio focus cleanly.
+      if (p.playing) onToggle()
+      kotlinx.coroutines.delay(200)
+      val mediaFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
+       androidx.media3.datasource.DefaultDataSource.Factory(context,
+        androidx.media3.datasource.DefaultHttpDataSource.Factory().setDefaultRequestProperties(extracted.headers)))
+      val videoMedia = mediaFactory.createMediaSource(androidx.media3.common.MediaItem.Builder().setUri(videoUrl)
+       .setMimeType(extracted.videoMimeType).build())
+      val audioMedia = mediaFactory.createMediaSource(androidx.media3.common.MediaItem.Builder().setUri(extracted.url)
+       .setMimeType(extracted.mimeType).build())
+      videoPlayer.setMediaSource(androidx.media3.exoplayer.source.MergingMediaSource(true, videoMedia, audioMedia))
+      videoPlayer.prepare()
+      videoPlayer.seekTo(videoPosition.coerceAtLeast(0L))
+      videoPlayer.playWhenReady = true
+      videoLoading = false
+     }
     }
    }
   }
- }
  LaunchedEffect(theme, videoPlayer) {
   if (theme == PlayerTheme.Video) while (true) {
    videoProgress = videoPlayer.currentPosition.coerceAtLeast(0L)
    kotlinx.coroutines.delay(80)
   }
  }
- fun selectPlayerTheme(next: PlayerTheme) {
-  if (next == PlayerTheme.Video && theme != PlayerTheme.Video) {
-   videoReturnTheme = theme
-   videoWasPlaying = p.playing
-   videoPosition = positionMs().coerceAtLeast(0L)
-   if (p.playing) onToggle()
-  } else if (theme == PlayerTheme.Video && next != PlayerTheme.Video) {
-   val resumeAudio = videoPlayer.isPlaying || (videoWasPlaying && videoPlayer.playbackState in
-    listOf(androidx.media3.common.Player.STATE_IDLE, androidx.media3.common.Player.STATE_BUFFERING))
-   videoPosition = videoPlayer.currentPosition.coerceAtLeast(0L)
-   videoPlayer.pause(); videoPlayer.clearMediaItems()
-   onSeek(videoPosition)
-   if (resumeAudio) onToggle()
+  fun selectPlayerTheme(next: PlayerTheme) {
+   if (next == PlayerTheme.Video && theme != PlayerTheme.Video) {
+    videoReturnTheme = theme
+    videoWasPlaying = p.playing
+    videoPosition = positionMs().coerceAtLeast(0L)
+    if (p.playing) onToggle()
+   } else if (theme == PlayerTheme.Video && next != PlayerTheme.Video) {
+    videoPosition = videoPlayer.currentPosition.coerceAtLeast(0L)
+    videoPlayer.pause(); videoPlayer.clearMediaItems()
+    videoFailure = null; videoLoading = false; videoBuffering = false
+    onSeek(videoPosition)
+    if (videoWasPlaying) onToggle()
+   }
+   onTheme(next)
   }
-  onTheme(next)
- }
  val bitmap = key(p.currentId) { rememberCoverBitmap(track) } ?: thumbnail
  val artwork by produceState(PlayerArtwork(), bitmap, dynamicArtworkTint) {
   value = if (dynamicArtworkTint && bitmap != null) withContext(Dispatchers.Default) {
@@ -847,11 +860,13 @@ import kotlinx.coroutines.withContext
         .padding(top = if (layout == PlayerTheme.Vinyl) hero * .56f else 120.dp, end = 14.dp).then(controls)) { sideButtons() }
     }
    }
-   if (layout == PlayerTheme.Video) {
-    VideoModeSurface(videoPlayer, videoLoading, videoFailure, p.title, p.artist,
-     (videoPlayer.duration.takeIf { it > 0 } ?: p.durationMs).coerceAtLeast(0L), videoProgress,
-     onPrevious, onNext, videoPlayer::seekTo)
-   }
+    if (layout == PlayerTheme.Video) {
+     VideoModeSurface(videoPlayer, videoLoading, videoBuffering, videoFailure, p.title, p.artist,
+      (videoPlayer.duration.takeIf { it > 0 } ?: p.durationMs).coerceAtLeast(0L), videoProgress,
+      onPrevious, onNext, videoPlayer::seekTo,
+      { videoLoading = true; videoFailure = null; videoPlayer.repeatMode = androidx.media3.common.Player.REPEAT_MODE_ONE;
+        videoPlayer.prepare() })
+    }
    // Curved seekbar above the artwork; its handler runs in the Initial pass
    // and only consumes gestures that start on the curve band itself.
    if (poster && curved) {
@@ -901,8 +916,8 @@ private fun Modifier.playerGlass(backdrop: LayerBackdrop, allowRefraction: Boole
 
 @Composable
 private fun VideoModeSurface(
-    player: androidx.media3.exoplayer.ExoPlayer, loading: Boolean, failure: String?, title: String, artist: String,
-    durationMs: Long, positionMs: Long, onPrevious: () -> Unit, onNext: () -> Unit, onSeek: (Long) -> Unit,
+    player: androidx.media3.exoplayer.ExoPlayer, loading: Boolean, buffering: Boolean, failure: String?, title: String, artist: String,
+    durationMs: Long, positionMs: Long, onPrevious: () -> Unit, onNext: () -> Unit, onSeek: (Long) -> Unit, onRetry: () -> Unit,
 ) {
     val videoHeight = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp * .67f
     var scrubbing by remember { mutableStateOf(false) }
@@ -917,11 +932,16 @@ private fun VideoModeSurface(
                 modifier = Modifier.fillMaxWidth().height(videoHeight).align(Alignment.TopCenter),
             )
         }
-        if (loading || failure != null || player.mediaItemCount == 0) {
+        if (loading || buffering || failure != null || player.mediaItemCount == 0) {
             Column(Modifier.align(Alignment.Center).padding(28.dp), horizontalAlignment=Alignment.CenterHorizontally,
                 verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                if (loading || failure == null) CircularProgressIndicator(color=Color(0xFFE3C57E))
-                Text(failure ?: "Loading music video…", color=Color.White, style=MaterialTheme.typography.bodyMedium)
+                if (loading || buffering || failure == null) CircularProgressIndicator(color=Color(0xFFE3C57E))
+                if (failure != null) {
+                    Text(failure, color=Color.White, style=MaterialTheme.typography.bodyMedium)
+                    Button(onRetry) { Text("Retry") }
+                } else {
+                    Text(failure ?: "Loading music video…", color=Color.White, style=MaterialTheme.typography.bodyMedium)
+                }
             }
         }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()

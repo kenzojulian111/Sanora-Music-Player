@@ -17,6 +17,7 @@ import android.os.PowerManager
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.sonora.data.LibraryDatabase
+import com.sonora.ui.lockscreen.VinylArtworkRenderer
 import com.sonora.ui.ArtworkLoader
 import java.io.ByteArrayOutputStream
 import androidx.core.net.toUri
@@ -42,10 +43,13 @@ class PlaybackService: MediaSessionService() {
   .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"sonora:AudioEngineWakeLock").apply {setReferenceCounted(false)} }
  private val dao by lazy { LibraryDatabase.get(applicationContext).library() }
  private var favorites=emptySet<String>()
- private val notificationArt = object:android.util.LruCache<String,ByteArray>(1024*1024) {
-  override fun sizeOf(key:String,value:ByteArray)=value.size
- }
- private var artworkJob:Job?=null
+  private val notificationArt = object:android.util.LruCache<String,ByteArray>(1024*1024) {
+   override fun sizeOf(key:String,value:ByteArray)=value.size
+  }
+  private val vinylArt = object:android.util.LruCache<String,ByteArray>(512*1024) {
+   override fun sizeOf(key:String,value:ByteArray)=value.size
+  }
+  private var artworkJob:Job?=null
  private fun buttons(player:Player):List<CommandButton> {
   val liked=player.currentMediaItem?.mediaId in favorites
   val repeat=when(player.repeatMode) {
@@ -250,10 +254,22 @@ class PlaybackService: MediaSessionService() {
        }
       } else t
       val key="${enriched.uri}:${enriched.modified}:${enriched.pictureOffset}:${enriched.pictureLength}:${enriched.artworkUri}"
-      notificationArt.get(key)?.let { return@withContext it }
+      val vinylEnabled = getSharedPreferences("sonora_playback_settings", MODE_PRIVATE).getBoolean("vinylLockscreen", true)
+      val artKey = if (vinylEnabled) "vinyl:$key" else key
+      (if (vinylEnabled) vinylArt.get(artKey) else notificationArt.get(artKey))?.let { return@withContext it }
       val image=ArtworkLoader.load(contentResolver,applicationContext,enriched,key,512) ?: return@withContext null
+      val outputBitmap = if (vinylEnabled) {
+        VinylArtworkRenderer.render(image)
+      } else image
       val out=ByteArrayOutputStream()
-      if(image.compress(android.graphics.Bitmap.CompressFormat.JPEG,88,out)) out.toByteArray().takeIf { it.size <= 384*1024 }?.also { notificationArt.put(key,it) } else null
+      var bytes: ByteArray? = null
+      if(outputBitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG,88,out)) {
+        bytes = out.toByteArray().takeIf { it.size <= 384*1024 }
+        bytes?.let { b ->
+          if (vinylEnabled) vinylArt.put(artKey, b) else notificationArt.put(artKey, b)
+        }
+      }
+      bytes
      }
      } catch (cancelled:CancellationException) { throw cancelled } catch (_:Exception) { null }
      if(bytes!=null && player.currentMediaItem?.mediaId==id) player.updateArtwork(id,bytes)

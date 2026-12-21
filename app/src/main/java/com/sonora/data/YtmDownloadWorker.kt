@@ -13,6 +13,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.work.CoroutineWorker
+import androidx.work.Configuration
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.Constraints
@@ -23,7 +24,10 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.sonora.data.DOWNLOAD_WORK_TAG
+import com.sonora.data.workDataForDownload
 import com.sonora.ytm.YtmStreamResolver
+import com.sonora.data.DOWNLOAD_WORK_TAG
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
@@ -62,10 +66,11 @@ class YtmDownloadWorker(context: Context, params: WorkerParameters) : CoroutineW
             val client = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS).build()
             val requestBuilder = Request.Builder().url(extracted.url).get()
             extracted.headers.forEach { (name, value) -> requestBuilder.header(name, value) }
+            var total = 0L
             client.newCall(requestBuilder.build()).execute().use { response ->
                 if (!response.isSuccessful) error("Audio server returned ${response.code}")
                 val body = response.body ?: error("Audio server returned an empty response")
-                val total = body.contentLength()
+                total = body.contentLength()
                 applicationContext.contentResolver.openOutputStream(outputUri, "w")?.use { rawOut ->
                     BufferedInputStream(body.byteStream()).use { input ->
                         BufferedOutputStream(rawOut).use { output ->
@@ -79,8 +84,20 @@ class YtmDownloadWorker(context: Context, params: WorkerParameters) : CoroutineW
                                 bytesWritten = copied
                                 if (total > 0) {
                                     val percent = (copied * 100 / total).toInt().coerceIn(0, 100)
-                                    setProgress(workDataOf(KEY_PROGRESS to percent, KEY_TITLE to title))
+                                    setProgress(workDataOf(
+                                        KEY_DOWNLOAD_STAGE to "DOWNLOADING",
+                                        KEY_DOWNLOAD_PROGRESS to percent,
+                                        KEY_DOWNLOAD_BYTES to copied,
+                                        KEY_DOWNLOAD_TOTAL to total,
+                                    ))
                                     if (percent % 5 == 0) setForeground(foregroundInfo("Downloading · $percent% · $title", true))
+                                } else {
+                                    setProgress(workDataOf(
+                                        KEY_DOWNLOAD_STAGE to "DOWNLOADING",
+                                        KEY_DOWNLOAD_PROGRESS to 0,
+                                        KEY_DOWNLOAD_BYTES to copied,
+                                        KEY_DOWNLOAD_TOTAL to 0,
+                                    ))
                                 }
                             }
                             output.flush()
@@ -97,6 +114,12 @@ class YtmDownloadWorker(context: Context, params: WorkerParameters) : CoroutineW
                 artworkUri?.toString(), folder = treeUri?.toString() ?: "Music/SONORA", fileSize = bytesWritten,
                 genre = inputData.getString(KEY_GENRE).orEmpty())
             LibraryDatabase.get(applicationContext).library().put(listOf(TrackEntity.from(track)))
+            setProgress(workDataOf(
+                KEY_DOWNLOAD_STAGE to "COMPLETED",
+                KEY_DOWNLOAD_PROGRESS to 100,
+                KEY_DOWNLOAD_BYTES to bytesWritten,
+                KEY_DOWNLOAD_TOTAL to total.coerceAtLeast(bytesWritten),
+            ))
             showComplete(title)
             Result.success(workDataOf(KEY_URI to outputUri.toString(), KEY_PROGRESS to 100))
         } catch (cancelled: CancellationException) {
@@ -214,6 +237,8 @@ class YtmDownloadWorker(context: Context, params: WorkerParameters) : CoroutineW
             val request = OneTimeWorkRequestBuilder<YtmDownloadWorker>()
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                .addTag(DOWNLOAD_WORK_TAG)
+                .addTag("video:$videoId")
                 .setInputData(Data.Builder()
                 .putString(KEY_VIDEO_ID, videoId).putString(KEY_TITLE, track.title).putString(KEY_ARTIST, track.artist)
                 .putString(KEY_ALBUM, track.album).putString(KEY_ARTWORK, track.artworkUri).putLong(KEY_DURATION, track.durationMs)
