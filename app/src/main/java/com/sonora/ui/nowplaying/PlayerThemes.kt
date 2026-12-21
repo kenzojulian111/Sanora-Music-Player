@@ -11,6 +11,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -112,17 +113,12 @@ internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, tra
     var pressStartNs by remember { mutableLongStateOf(0L) }
     var wasPressed by remember { mutableStateOf(false) }
     var impulsePrevId by remember { mutableStateOf(trackId) }
-    var impulseTarget by remember { mutableFloatStateOf(1f) }
     val brake by animateFloatAsState(
         targetValue = if (longPressed && !reduced) 0f else 1f,
         animationSpec = if (reduced) tween(0) else tween(180),
         label = "vinyl brake",
     )
-    val impulse by animateFloatAsState(
-        targetValue = impulseTarget,
-        animationSpec = tween(220),
-        label = "vinyl impulse",
-    )
+    val impulse = remember { Animatable(1f) }
     val vinylScale by animateFloatAsState(
         targetValue = if (pressed && !reduced) 0.975f else 1f,
         animationSpec = spring(dampingRatio = 0.55f, stiffness = 500f),
@@ -133,13 +129,13 @@ internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, tra
     // state only, not the reduced-effects gate. A visual brake/impulse layer
     // sits on top for touch interaction — it never touches :core-audio.
     val speed = animateFloatAsState(if (playing && !suspended) 1f else 0f,
-        tween(if (reduced) 0 else if (playing) 640 else 850), label = "platter speed")
+        spring(dampingRatio = if (reduced) 0f else if (playing) 0.72f else 0.55f, stiffness = if (reduced) 0f else 260f), label = "platter speed")
     val spinning by remember { derivedStateOf { speed.value > 0f } }
     LaunchedEffect(lifecycle, spinning, suspended) {
         if (spinning && !suspended) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var previous = withFrameNanos { it }
             while (true) withFrameNanos { now ->
-                angle = platterAngle(angle, now - previous, speed.value * brake * impulse)
+                angle = platterAngle(angle, now - previous, speed.value * brake * impulse.value)
                 previous = now
             }
         }
@@ -170,10 +166,12 @@ internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, tra
     LaunchedEffect(trackId, playing, suspended, reduced) {
         if (playing && !suspended && !reduced && impulsePrevId != trackId) {
             impulsePrevId = trackId
-            impulseTarget = 1.25f
             launch {
-                delay(260)
-                if (impulsePrevId == trackId) impulseTarget = 1f
+                impulse.animateTo(1.28f, tween(90, easing = FastOutLinearInEasing))
+                delay(420)
+                if (impulsePrevId == trackId) {
+                    impulse.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 180f))
+                }
             }
         }
     }

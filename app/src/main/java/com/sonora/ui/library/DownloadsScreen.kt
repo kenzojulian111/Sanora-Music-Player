@@ -6,6 +6,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -25,6 +30,7 @@ import com.sonora.data.Track
 import com.sonora.player.LibraryState
 import com.sonora.ui.*
 import com.sonora.ui.LocalDockClearance
+import com.sonora.ui.theme.LocalReducedEffects
 
 @Composable
 fun DownloadsScreen(
@@ -113,6 +119,7 @@ fun DownloadsScreen(
 
 @Composable
 private fun DownloadRow(download: DownloadState, track: Track?, onCancel: (String) -> Unit, onRetry: (String) -> Unit) {
+    val reduced = LocalReducedEffects.current
     val stage = download.stage
     val percent = when (val s = stage) {
         is DownloadStage.Downloading -> s.percent
@@ -180,8 +187,13 @@ private fun DownloadRow(download: DownloadState, track: Track?, onCancel: (Strin
                 }
             }
             if (!isIndeterminate && totalBytes > 0) {
+                val animatedProgress by animateFloatAsState(
+                    targetValue = percent / 100f,
+                    animationSpec = if (reduced) tween(0) else spring(dampingRatio = 0.7f, stiffness = 300f),
+                    label = "download progress",
+                )
                 LinearProgressIndicator(
-                    progress = percent / 100f,
+                    progress = { animatedProgress },
                     color = Color(0xFFE3C57E),
                     modifier = Modifier.width(120.dp).height(4.dp),
                 )

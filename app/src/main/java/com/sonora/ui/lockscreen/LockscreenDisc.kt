@@ -20,7 +20,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.Animatable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -47,6 +51,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -301,18 +307,37 @@ private fun LockDisc(
     palette: LockscreenPalette,
     artist: String,
     album: String,
+    trackId: String? = null,
     modifier: Modifier = Modifier,
 ) {
     // The record turns while playing; everything with text stays upright.
     var angle by remember { mutableFloatStateOf(0f) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val reduced = LocalReducedEffects.current
+    val speed = animateFloatAsState(if (playing) 1f else 0f,
+        spring(dampingRatio = if (reduced) 0f else 0.72f, stiffness = if (reduced) 0f else 260f), label = "lockscreen platter speed")
+    val impulse = remember { Animatable(1f) }
+    var impulsePrevId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(playing, lifecycle, reduced, trackId) {
+        if (impulsePrevId != trackId) {
+            if (playing && !reduced) {
+                launch {
+                    impulse.animateTo(1.28f, tween(90, easing = FastOutLinearInEasing))
+                    delay(420)
+                    impulse.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 180f))
+                }
+            }
+            impulsePrevId = trackId
+        }
+    }
     LaunchedEffect(playing, lifecycle, reduced) {
         if (!playing || reduced) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var previous = withFrameNanos { it }
             while (true) withFrameNanos { now ->
-                angle = (angle + (now - previous) / 1_000_000_000f * 30f) % 360f
+                val dt = (now - previous) / 1_000_000_000f
+                val step = 30f * dt * speed.value * impulse.value
+                angle = (angle + step) % 360f
                 previous = now
             }
         }
