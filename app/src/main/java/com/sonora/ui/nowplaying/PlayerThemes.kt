@@ -98,8 +98,8 @@ internal fun PlayerCover(cover: Bitmap?, modifier: Modifier) {
     }
 }
 
-internal fun platterAngle(angle: Float, elapsedNs: Long, speed: Float): Float =
-    (angle + elapsedNs.coerceIn(0L, 50_000_000L) * 45f / 1_000_000_000f * speed) % 360f
+internal fun platterAngle(angle: Float, elapsedNs: Long, speed: Float): Float = 
+    (angle + elapsedNs.coerceIn(0L, 50_000_000L) * 30f / 1_000_000_000f * speed) % 360f
 
 @Composable
 internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, trackId: String? = null, suspended: Boolean = false, wide: Boolean = false, tint: Color = Color.Transparent, progress: () -> Float = { 0f }, onPlayPause: () -> Unit = {}) {

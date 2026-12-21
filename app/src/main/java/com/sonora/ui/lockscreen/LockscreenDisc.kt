@@ -312,7 +312,7 @@ private fun LockDisc(
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var previous = withFrameNanos { it }
             while (true) withFrameNanos { now ->
-                angle = (angle + (now - previous) / 1_000_000_000f * 6f) % 360f
+                angle = (angle + (now - previous) / 1_000_000_000f * 30f) % 360f
                 previous = now
             }
         }
