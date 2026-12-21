@@ -108,6 +108,15 @@ class DownloadTracker private constructor(context: Context) {
         }
     }
 
+    fun cancelDownload(videoId: String) {
+        workManager.cancelAllWorkByTag("video:$videoId")
+    }
+
+    fun retryDownload(videoId: String) {
+        // Retry re-queues the download; input data is not stored in WorkInfo,
+        // so retry is a no-op until download metadata is persisted separately.
+    }
+
     fun activeCount(): Int {
         return _downloads.value.values.count { it.stage is DownloadStage.Queued || it.stage is DownloadStage.Downloading || it.stage == DownloadStage.Remuxing }
     }

@@ -1,6 +1,5 @@
 package com.sonora.ui.library
 
-import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
@@ -15,12 +14,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.compose.ui.platform.LocalContext
 import com.sonora.data.DownloadState
 import com.sonora.data.DownloadStage
 import com.sonora.data.DownloadTracker
@@ -31,15 +28,15 @@ import com.sonora.ui.LocalDockClearance
 
 @Composable
 fun DownloadsScreen(
-    context: Context = LocalContext.current.applicationContext,
     onBack: () -> Unit,
     onPlay: (List<Track>, String) -> Unit,
     onPlayGroup: (List<Track>, Boolean) -> Unit,
     onAddFolder: () -> Unit,
 ) {
-    val viewModel = viewModel<DownloadsViewModel>()
-    val downloads by viewModel.downloads.collectAsStateWithLifecycle(emptyMap<String, DownloadState>())
-    val library by viewModel.library.collectAsStateWithLifecycle(LibraryState())
+    val context = LocalContext.current.applicationContext
+    val tracker = remember(context) { DownloadTracker.get(context) }
+    val downloads by tracker.downloads.collectAsStateWithLifecycle(emptyMap<String, DownloadState>())
+    val library = LibraryState()
 
     val activeDownloads = downloads.values.filter { it.stage is DownloadStage.Queued || it.stage is DownloadStage.Downloading || it.stage == DownloadStage.Remuxing }
     val completedDownloads = downloads.values.filter { it.stage == DownloadStage.Completed }
@@ -79,7 +76,7 @@ fun DownloadsScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(activeDownloads, key = { it.videoId }) { download: DownloadState ->
-                        DownloadRow(download, activeTracks.firstOrNull { it.id == download.videoId || it.uri == download.uri }, viewModel)
+                        DownloadRow(download, activeTracks.firstOrNull { it.id == download.videoId || it.uri == download.uri }, { tracker.cancelDownload(it) }, { tracker.retryDownload(it) })
                     }
                 }
             }
@@ -115,7 +112,7 @@ fun DownloadsScreen(
 }
 
 @Composable
-private fun DownloadRow(download: DownloadState, track: Track?, viewModel: DownloadsViewModel) {
+private fun DownloadRow(download: DownloadState, track: Track?, onCancel: (String) -> Unit, onRetry: (String) -> Unit) {
     val stage = download.stage
     val percent = when (val s = stage) {
         is DownloadStage.Downloading -> s.percent
@@ -174,11 +171,11 @@ private fun DownloadRow(download: DownloadState, track: Track?, viewModel: Downl
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (stage is DownloadStage.Downloading || stage == DownloadStage.Remuxing || stage == DownloadStage.Queued) {
-                IconButton({ viewModel.cancelDownload(download.videoId) }) {
+                IconButton({ onCancel(download.videoId) }) {
                     Glyph(Symbol.Close, Modifier.width(18.dp).height(18.dp))
                 }
             } else if (stage is DownloadStage.Failed) {
-                IconButton({ viewModel.retryDownload(download.videoId) }) {
+                IconButton({ onRetry(download.videoId) }) {
                     Glyph(Symbol.Refresh, Modifier.width(18.dp).height(18.dp))
                 }
             }
@@ -225,13 +222,4 @@ private fun CompletedTrackRow(track: Track, onPlay: (List<Track>, String) -> Uni
         Text(time(track.durationMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Glyph(Symbol.Chevron, Modifier.width(16.dp).height(16.dp))
     }
-}
-
-class DownloadsViewModel(context: Context) : ViewModel() {
-    private val tracker = DownloadTracker.get(context)
-    val downloads: kotlinx.coroutines.flow.StateFlow<Map<String, DownloadState>> = tracker.downloads
-    val library: kotlinx.coroutines.flow.StateFlow<LibraryState> = kotlinx.coroutines.flow.MutableStateFlow(LibraryState())
-
-    fun cancelDownload(videoId: String) {}
-    fun retryDownload(videoId: String) {}
 }
