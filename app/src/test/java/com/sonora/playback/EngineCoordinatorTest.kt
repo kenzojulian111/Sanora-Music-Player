@@ -288,7 +288,7 @@ class EngineCoordinatorTest {
             val changes = mutableListOf<Boolean>()
             backgroundScope.launch { coordinator.needsWake.collect { changes += it } }
             runCurrent()
-            assertEquals(listOf(false), changes)
+            assertEquals(listOf(true), changes)
             fun render() {
                 engine.playbackState.value = EngineState.Playing
                 runCurrent()
@@ -306,7 +306,7 @@ class EngineCoordinatorTest {
             render()
             coordinator.stop()
             runCurrent()
-            assertEquals(listOf(false, true, false, true, false, true, false), changes)
+            assertEquals(listOf(true, false, true, false, true, false), changes)
         }
         for (error in listOf(false, true)) {
             val last = FrameEngine()

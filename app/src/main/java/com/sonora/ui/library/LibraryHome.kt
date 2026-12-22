@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -27,6 +28,10 @@ import com.sonora.data.DownloadStage
 import com.sonora.data.DownloadTracker
 import com.sonora.player.LibraryState
 import com.sonora.ui.*
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.Image
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -149,31 +154,37 @@ fun LibraryHome(
             Column(Modifier.padding(horizontal = 24.dp)) {
                 Text("On your device", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(12.dp))
-                listOf(3 to "Local folders", 5 to "Downloads", 0 to "All tracks", 1 to "Albums", 2 to "Artists", 4 to "CUE albums").forEach { (section, label) ->
+                listOf(3 to "Local folders", 5 to "Downloads", 0 to "All tracks", 1 to "Albums", 2 to "Artists", 4 to "CUE albums").forEachIndexed { index, (section, label) ->
                     val isDownloads = section == 5
-                    Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).clickable { onSection(section) },
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        CompositionLocalProvider(LocalContentColor provides if (section == 5) Color(0xFFE3C57E) else MaterialTheme.colorScheme.primary) {
-                            Glyph(when (section) { 3 -> Symbol.Folder; 5 -> Symbol.Download; 1 -> Symbol.Album; 4 -> Symbol.Queue; 2 -> Symbol.Person; else -> Symbol.Library })
-                        }
-                        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
-                        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) {
-                            if (isDownloads && downloadActive) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("${downloadProgress.toInt()}%", style = MaterialTheme.typography.labelLarge, color = Color(0xFFE3C57E))
-                                    Text("· ${counts[section]}", style = MaterialTheme.typography.labelLarge)
+                    AnimatedVisibility(
+                        visible = true,
+                        enter = expandVertically(animationSpec = tween(300, delayMillis = index * 50))
+                            + fadeIn(animationSpec = tween(200, delayMillis = index * 50))
+                    ) {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).clickable { onSection(section) },
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            CompositionLocalProvider(LocalContentColor provides if (section == 5) Color(0xFFE3C57E) else MaterialTheme.colorScheme.primary) {
+                                Glyph(when (section) { 3 -> Symbol.Folder; 5 -> Symbol.Download; 1 -> Symbol.Album; 4 -> Symbol.Queue; 2 -> Symbol.Person; else -> Symbol.Library })
+                            }
+                            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
+                            CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) {
+                                if (isDownloads && downloadActive) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("${downloadProgress.toInt()}%", style = MaterialTheme.typography.labelLarge, color = Color(0xFFE3C57E))
+                                        Text("· ${counts[section]}", style = MaterialTheme.typography.labelLarge)
+                                        Glyph(Symbol.Chevron, Modifier.size(16.dp))
+                                    }
+                                } else {
+                                    Text(counts[section].toString(), style = MaterialTheme.typography.labelLarge)
                                     Glyph(Symbol.Chevron, Modifier.size(16.dp))
                                 }
-                            } else {
-                                Text(counts[section].toString(), style = MaterialTheme.typography.labelLarge)
-                                Glyph(Symbol.Chevron, Modifier.size(16.dp))
                             }
                         }
-                    }
-                    if (isDownloads && downloadActive) {
-                        Box(Modifier.fillMaxWidth().padding(start = 40.dp).height(2.dp).background(Color(0xFFE3C57E)))
-                    } else if (section != 4) {
-                        HorizontalDivider(Modifier.padding(start = 40.dp), thickness = .5.dp, color = Color.White.copy(alpha = .12f))
+                        if (isDownloads && downloadActive) {
+                            Box(Modifier.fillMaxWidth().padding(start = 40.dp).height(2.dp).background(Color(0xFFE3C57E)))
+                        } else if (section != 4) {
+                            HorizontalDivider(Modifier.padding(start = 40.dp), thickness = .5.dp, color = Color.White.copy(alpha = .12f))
+                        }
                     }
                 }
             }

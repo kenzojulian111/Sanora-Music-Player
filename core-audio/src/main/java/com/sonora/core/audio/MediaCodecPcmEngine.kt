@@ -81,6 +81,7 @@ class MediaCodecPcmEngine(context: Context) : SonoraPlaybackEngine, FrameSeekabl
     fun setNextMimeType(mimeType: String?) { nextMimeType = mimeType }
 
     private var remoteSource: RangeHttpMediaDataSource? = null
+private var localFd: android.content.res.AssetFileDescriptor? = null
     private var currentUri: Uri? = null
     private val decodeGeneration = AtomicLong(0)
     @Volatile private var decodeFailed = false
@@ -240,6 +241,14 @@ class MediaCodecPcmEngine(context: Context) : SonoraPlaybackEngine, FrameSeekabl
                 }
                 ex.setDataSource(rangeSource)
                 remoteSource = rangeSource
+            } else if (uri.scheme == "content") {
+                // String-path setDataSource cannot open content providers
+                // (MediaStore/SAF-download URIs); feed the extractor the
+                // provider FD and keep it alive in localFd until release.
+                val fd = requireNotNull(appContext.contentResolver.openAssetFileDescriptor(uri, "r")) { "Cannot open $uri" }
+                localFd = fd
+                if (fd.length > 0) ex.setDataSource(fd.fileDescriptor, fd.startOffset, fd.length)
+                else ex.setDataSource(fd.fileDescriptor)
             } else if (streamHeaders.isNotEmpty()) ex.setDataSource(url, streamHeaders) else ex.setDataSource(url)
             mark("data-source")
             var trackIndex = -1
@@ -280,7 +289,10 @@ class MediaCodecPcmEngine(context: Context) : SonoraPlaybackEngine, FrameSeekabl
             runCatching { dec?.stop() }
             runCatching { dec?.release() }
             runCatching { ex.release() }
-            if (remoteSource != null) remoteSource = null
+            runCatching { remoteSource?.close() }
+            remoteSource = null
+            runCatching { localFd?.close() }
+            localFd = null
             throw e
         }
     }
@@ -741,14 +753,17 @@ class MediaCodecPcmEngine(context: Context) : SonoraPlaybackEngine, FrameSeekabl
             if (thread.isAlive) {
                 val zombieCodec = codec
                 val zombieExtractor = extractor
+                val zombieFd = localFd
                 codec = null
                 extractor = null
+                localFd = null
                 Log.w(TAG, "Decode thread alive after ${joinTimeoutMs}ms; deferring codec/extractor release")
                 Thread({
                     runCatching { thread.join() }
                     runCatching { zombieCodec?.stop() }
                     runCatching { zombieCodec?.release() }
                     runCatching { zombieExtractor?.release() }
+                    runCatching { zombieFd?.close() }
                 }, "SonoraPcmReaper").start()
                 return
             }
@@ -758,5 +773,7 @@ class MediaCodecPcmEngine(context: Context) : SonoraPlaybackEngine, FrameSeekabl
         codec = null
         runCatching { extractor?.release() }
         extractor = null
+        runCatching { localFd?.close() }
+        localFd = null
     }
 }

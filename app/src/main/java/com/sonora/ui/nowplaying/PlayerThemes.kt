@@ -100,7 +100,7 @@ internal fun PlayerCover(cover: Bitmap?, modifier: Modifier) {
 }
 
 internal fun platterAngle(angle: Float, elapsedNs: Long, speed: Float): Float = 
-    (angle + elapsedNs.coerceIn(0L, 50_000_000L) * 30f / 1_000_000_000f * speed) % 360f
+    (angle + elapsedNs.coerceIn(0L, 50_000_000L) * 45f / 1_000_000_000f * speed) % 360f
 
 @Composable
 internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, trackId: String? = null, suspended: Boolean = false, wide: Boolean = false, tint: Color = Color.Transparent, progress: () -> Float = { 0f }, onPlayPause: () -> Unit = {}) {
@@ -129,7 +129,7 @@ internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, tra
     // state only, not the reduced-effects gate. A visual brake/impulse layer
     // sits on top for touch interaction — it never touches :core-audio.
     val speed = animateFloatAsState(if (playing && !suspended) 1f else 0f,
-        spring(dampingRatio = if (reduced) 0f else if (playing) 0.72f else 0.55f, stiffness = if (reduced) 0f else 260f), label = "platter speed")
+        if (reduced) tween(0) else spring(dampingRatio = if (playing) 0.72f else 0.55f, stiffness = 260f), label = "platter speed")
     val spinning by remember { derivedStateOf { speed.value > 0f } }
     LaunchedEffect(lifecycle, spinning, suspended) {
         if (spinning && !suspended) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {

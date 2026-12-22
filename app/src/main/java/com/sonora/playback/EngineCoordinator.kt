@@ -30,6 +30,9 @@ object PlaybackRuntime {
     /** Attached USB audio-class devices with parsed UAC descriptors (permission-dependent). */
     val usbAudio = MutableStateFlow<List<com.sonora.core.audio.usb.UsbAudioDeviceInfo>>(emptyList())
     var usbRouteManager: com.sonora.core.audio.usb.UsbAudioRouteManager? = null
+    /** Set by the UI while the Video layout is active: physical media buttons
+     *  route to the video player instead of toggling the (paused) core engine. */
+    @Volatile var videoTransport: ((Int) -> Unit)? = null
     private var serviceEngine=java.lang.ref.WeakReference<EngineCoordinator>(null)
     var coordinator:EngineCoordinator?
         get()=serviceEngine.get()
@@ -76,7 +79,7 @@ class EngineCoordinator(
     private val mutableState = MutableStateFlow(EngineState.Idle)
     val playbackState = mutableState.asStateFlow()
     internal val needsWake = combine(playbackRequested, playbackState, transientLoss) { requested, state, suppressed ->
-        requested && !suppressed && (state == EngineState.Playing || state == EngineState.Draining)
+        requested && !suppressed && (state == EngineState.Playing || state == EngineState.Draining || state == EngineState.Prepared)
     }.distinctUntilChanged()
     val state = playbackState
     private val mutableProgress = MutableStateFlow(PlaybackProgress())
@@ -176,12 +179,12 @@ class EngineCoordinator(
         }
     }
 
-    private suspend fun openLocked(uri: Uri, forceMedia3: Boolean, trackMime: String? = currentMime, restore: Checkpoint? = null): Result<SourceStreamInfo> {
+    private suspend fun openLocked(uri: Uri, forceMedia3: Boolean, trackMime: String? = currentMime, restore: Checkpoint? = null, resetRetryFlags: Boolean = true): Result<SourceStreamInfo> {
         // Stop can interrupt a suspended provider or player open without cancelling the session's queue loop.
         return try {
             coroutineScope {
                 preparing = coroutineContext.job
-                prepareLocked(uri, forceMedia3, trackMime, restore)
+                prepareLocked(uri, forceMedia3, trackMime, restore, resetRetryFlags)
             }
         } catch (e: CancellationException) {
             currentCoroutineContext().ensureActive()
@@ -197,7 +200,7 @@ class EngineCoordinator(
         }
     }
 
-    private suspend fun prepareLocked(uri: Uri, forceMedia3: Boolean, trackMime: String?, restore: Checkpoint?): Result<SourceStreamInfo> {
+    private suspend fun prepareLocked(uri: Uri, forceMedia3: Boolean, trackMime: String?, restore: Checkpoint?, resetRetryFlags: Boolean = true): Result<SourceStreamInfo> {
         val startedAt = System.nanoTime()
         var phaseAt = startedAt
         fun mark(name: String) {
@@ -208,9 +211,14 @@ class EngineCoordinator(
         try {
             disposeLocked()
             mark("dispose")
-            nativeFallbackTried = false
-            bridgeFallbackTried = false
-            media3RetryTried = false
+            // Retry/reopen of the SAME track must preserve the tried flags,
+            // otherwise a track that fails at play time loops forever:
+            // error -> retry sets flag -> reopen resets it -> error -> ...
+            if (resetRetryFlags) {
+                nativeFallbackTried = false
+                bridgeFallbackTried = false
+                media3RetryTried = false
+            }
             mutableState.value = EngineState.Prepared
             mutableProgress.value = restore?.head ?: PlaybackProgress()
             mutableError.value = null
@@ -679,7 +687,7 @@ class EngineCoordinator(
      * and the user had to press play again.
      */
     private suspend fun retryOpenLocked(retryUri: Uri) {
-        val reopened = openLocked(retryUri, forceMedia3 = true, trackMime = currentMime)
+        val reopened = openLocked(retryUri, forceMedia3 = true, trackMime = currentMime, resetRetryFlags = false)
         if (reopened.isSuccess && playbackRequested.value) engine?.play()
     }
 
@@ -710,7 +718,7 @@ class EngineCoordinator(
         }
         // Keep the paused head across cancellation, even if the replacement has already opened at zero.
         val restore = requireNotNull(checkpoint)
-        val result = openLocked(restore.uri, forceFallback, restore = restore)
+        val result = openLocked(restore.uri, forceFallback, restore = restore, resetRetryFlags = false)
         checkpoint = null
         if (result.isSuccess && generation == version && canPlay &&
             state.value != EngineState.Error && state.value != EngineState.Stopped) engine?.play()

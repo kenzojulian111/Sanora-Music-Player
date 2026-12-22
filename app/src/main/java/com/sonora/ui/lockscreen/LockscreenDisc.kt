@@ -315,7 +315,7 @@ private fun LockDisc(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val reduced = LocalReducedEffects.current
     val speed = animateFloatAsState(if (playing) 1f else 0f,
-        spring(dampingRatio = if (reduced) 0f else 0.72f, stiffness = if (reduced) 0f else 260f), label = "lockscreen platter speed")
+        if (reduced) tween(0) else spring(dampingRatio = 0.72f, stiffness = 260f), label = "lockscreen platter speed")
     val impulse = remember { Animatable(1f) }
     var impulsePrevId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(playing, lifecycle, reduced, trackId) {
@@ -331,12 +331,12 @@ private fun LockDisc(
         }
     }
     LaunchedEffect(playing, lifecycle, reduced) {
-        if (!playing || reduced) return@LaunchedEffect
+        if (!playing) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var previous = withFrameNanos { it }
             while (true) withFrameNanos { now ->
                 val dt = (now - previous) / 1_000_000_000f
-                val step = 30f * dt * speed.value * impulse.value
+                val step = 45f * dt * speed.value * impulse.value
                 angle = (angle + step) % 360f
                 previous = now
             }

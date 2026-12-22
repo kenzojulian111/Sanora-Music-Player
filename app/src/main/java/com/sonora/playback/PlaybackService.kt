@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import androidx.media3.session.*
 import android.os.Bundle
 import android.os.PowerManager
+import android.view.KeyEvent
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.sonora.data.LibraryDatabase
@@ -287,56 +288,79 @@ class PlaybackService: MediaSessionService() {
   updateOutputs()
   audio.registerAudioDeviceCallback(routes,Handler(Looper.getMainLooper()))
  }
- override fun onStartCommand(intent: Intent?,flags: Int,startId: Int): Int {
-  val result=super.onStartCommand(intent,flags,startId)
-  if(com.sonora.BuildConfig.DEBUG && intent?.action=="SONORA_LAB") {
-   scope.launch {
-    try {
-    val p=session!!.player
-    when(intent.getStringExtra("labCommand")) {
-     "SCAN" -> com.sonora.data.FlacLibraryScanner(this@PlaybackService).scan(false,forceFull=true) { message ->
-      android.util.Log.i("SonoraLabScan",message)
+  override fun onStartCommand(intent: Intent?,flags: Int,startId: Int): Int {
+   val result=super.onStartCommand(intent,flags,startId)
+   intent?.let {
+    if(it.action==MediaButtonReceiver.ACTION_MEDIA_BUTTON) {
+     val videoHandler = PlaybackRuntime.videoTransport
+     if (videoHandler != null) {
+      videoHandler(it.getIntExtra(MediaButtonReceiver.EXTRA_KEY_CODE,0))
+     } else session?.player?.let { p ->
+      when(it.getIntExtra(MediaButtonReceiver.EXTRA_KEY_CODE,0)) {
+       KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> if(p.isPlaying) p.pause() else p.play()
+       KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> p.pause()
+       KeyEvent.KEYCODE_MEDIA_NEXT -> p.seekToNextMediaItem()
+       KeyEvent.KEYCODE_MEDIA_PREVIOUS -> p.seekToPreviousMediaItem()
+       KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> if(p.currentPosition>0) p.seekTo(p.currentPosition+10_000L)
+       KeyEvent.KEYCODE_MEDIA_REWIND -> if(p.currentPosition>0) p.seekTo((p.currentPosition-10_000L).coerceAtLeast(0L))
+      }
      }
-     "OPEN_URI" -> {
-      val uri=requireNotNull(intent.getStringExtra("trackUri")).toUri()
-      require(uri.scheme=="content") {"Only library content URIs are accepted"}
-      facade?.setForceMedia3(intent.getBooleanExtra("forceMedia3",false))
-      val item=androidx.media3.common.MediaItem.Builder().setMediaId("qa:$uri").setUri(uri)
-       .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(intent.getStringExtra("title") ?: "QA library track")
-        .setArtworkUri(intent.getStringExtra("artworkUri")?.toUri()).build()).build()
-      p.setMediaItem(item);p.prepare();p.play()
-     }
-     "OPEN" -> {
-      val names=intent.getStringExtra("fixtures").orEmpty().split(',')
-      require(names.all {it.matches(Regex("test-[a-zA-Z0-9.-]+"))})
-      val media=names.map {name -> androidx.media3.common.MediaItem.Builder().setMediaId("fixture:$name").setUri(android.net.Uri.fromFile(java.io.File(filesDir,name))).setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(name).setArtist("SONORA test fixture").setAlbumTitle("Engine validation").setArtworkUri(intent.getStringExtra("artworkUri")?.toUri()).build()).build()}
-      facade?.setForceMedia3(intent.getBooleanExtra("forceMedia3",false))
-      p.setMediaItems(media);p.prepare();p.play()
-     }
-     "PAUSE" -> p.pause()
-     "RESUME" -> p.play()
-     "SEEK" -> p.seekTo(intent.getLongExtra("positionMs",0))
-     "NEXT" -> p.seekToNextMediaItem()
-     "BACKEND" -> coordinator.switchBackend(if(intent.getBooleanExtra("direct",false)) com.sonora.core.audio.OutputBackend.DirectPcm else com.sonora.core.audio.OutputBackend.AAudio)
-     "PERFORMANCE" -> coordinator.selectLowLatency(intent.getBooleanExtra("lowLatency",false))
-     "FALLBACK" -> PlaybackRuntime.selectFallback(intent.getBooleanExtra("enabled",true))
-     "NOISY" -> {noisy.onReceive(this@PlaybackService,Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY));delay(50)}
-     "FOCUS_TRANSIENT" -> scope.launch(Dispatchers.Main.immediate) {focusListener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);delay(250);focusListener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)}
-     "STOP" -> p.stop()
-     "REPEAT" -> p.repeatMode=nextRepeat(p.repeatMode)
-     "SHUFFLE" -> p.shuffleModeEnabled=!p.shuffleModeEnabled
-     "STATUS" -> android.util.Log.i("SonoraLab","cover=${p.mediaMetadata.artworkData?.size} shuffle=${p.shuffleModeEnabled} repeat=${p.repeatMode}")
     }
-    delay(400)
-    android.util.Log.i("SonoraLab","state=${coordinator.state.value} progress=${coordinator.progress.value} signal=${coordinator.diagnostics.value}")
-    } catch(cancelled: CancellationException) {throw cancelled} catch(error: Exception) {
-     android.util.Log.w("SonoraLab","Diagnostic command failed",error)
+    if(com.sonora.BuildConfig.DEBUG && it.action=="SONORA_LAB") {
+     scope.launch {
+      try {
+      val p=session!!.player
+      when(it.getStringExtra("labCommand")) {
+       "SCAN" -> com.sonora.data.FlacLibraryScanner(this@PlaybackService).scan(false,forceFull=true) { message ->
+        android.util.Log.i("SonoraLabScan",message)
+       }
+       "OPEN_URI" -> {
+        val uri=requireNotNull(it.getStringExtra("trackUri")).toUri()
+        require(uri.scheme=="content") {"Only library content URIs are accepted"}
+        facade?.setForceMedia3(it.getBooleanExtra("forceMedia3",false))
+        val item=androidx.media3.common.MediaItem.Builder().setMediaId("qa:$uri").setUri(uri)
+         .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(it.getStringExtra("title") ?: "QA library track")
+          .setArtworkUri(it.getStringExtra("artworkUri")?.toUri()).build()).build()
+        p.setMediaItem(item);p.prepare();p.play()
+       }
+       "OPEN" -> {
+        val names=it.getStringExtra("fixtures").orEmpty().split(',')
+        require(names.all {it.matches(Regex("test-[a-zA-Z0-9.-]+"))})
+        val media=names.map {name -> androidx.media3.common.MediaItem.Builder().setMediaId("fixture:$name").setUri(android.net.Uri.fromFile(java.io.File(filesDir,name))).setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(name).setArtist("SONORA test fixture").setAlbumTitle("Engine validation").setArtworkUri(it.getStringExtra("artworkUri")?.toUri()).build()).build()}
+        facade?.setForceMedia3(it.getBooleanExtra("forceMedia3",false))
+        p.setMediaItems(media);p.prepare();p.play()
+       }
+       "PAUSE" -> p.pause()
+       "RESUME" -> p.play()
+       "SEEK" -> p.seekTo(it.getLongExtra("positionMs",0))
+       "NEXT" -> p.seekToNextMediaItem()
+       "BACKEND" -> coordinator.switchBackend(if(it.getBooleanExtra("direct",false)) com.sonora.core.audio.OutputBackend.DirectPcm else com.sonora.core.audio.OutputBackend.AAudio)
+       "PERFORMANCE" -> coordinator.selectLowLatency(it.getBooleanExtra("lowLatency",false))
+       "FALLBACK" -> PlaybackRuntime.selectFallback(it.getBooleanExtra("enabled",true))
+       "NOISY" -> {noisy.onReceive(this@PlaybackService,Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY));delay(50)}
+       "FOCUS_TRANSIENT" -> scope.launch(Dispatchers.Main.immediate) {focusListener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);delay(250);focusListener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)}
+       "STOP" -> p.stop()
+       "REPEAT" -> p.repeatMode=nextRepeat(p.repeatMode)
+       "SHUFFLE" -> p.shuffleModeEnabled=!p.shuffleModeEnabled
+       "STATUS" -> android.util.Log.i("SonoraLab","cover=${p.mediaMetadata.artworkData?.size} shuffle=${p.shuffleModeEnabled} repeat=${p.repeatMode}")
+      }
+      delay(400)
+      android.util.Log.i("SonoraLab","state=${coordinator.state.value} progress=${coordinator.progress.value} signal=${coordinator.diagnostics.value}")
+     } catch(cancelled: CancellationException) {throw cancelled} catch(error: Exception) {
+      android.util.Log.w("SonoraLab","Diagnostic command failed",error)
+     }
     }
    }
+   }
+   return result
   }
-  return result
- }
  override fun onGetSession(controllerInfo: MediaSession.ControllerInfo)=session
+ override fun onTaskRemoved(rootIntent: Intent?) {
+  // Swiping the app from Recents intentionally keeps an actively playing
+  // session alive (standard music-app behaviour); a paused/idle service
+  // stops itself instead of lingering as a zombie foreground service.
+  if (session?.player?.isPlaying != true) stopSelf()
+ }
  override fun onDestroy() {
   unregisterReceiver(noisy);unregisterReceiver(screenOn);audio.unregisterAudioDeviceCallback(routes)
   abandonFocus()
