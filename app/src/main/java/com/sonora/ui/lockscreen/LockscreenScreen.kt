@@ -193,6 +193,26 @@ internal fun LockscreenScreen(
 
 @Composable
 private fun LockscreenBackdrop(palette: LockscreenPalette, cover: Bitmap?, poster: Boolean = false, flat: Boolean = false) {
+    if (flat && cover != null) {
+        // Live blurred-artwork backdrop with a soft dark readability scrim
+        // (Black 25%–38% vertical gradient) so the Liquid Glass buttons
+        // genuinely refract the artwork glow behind them.
+        val wash = remember(cover) { cover.scale(6, 6) }
+        Box(Modifier.fillMaxSize()) {
+            Image(wash.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
+                alpha = if (palette.light) 0.22f else 0.34f)
+            Box(Modifier.fillMaxSize().background(
+                Brush.verticalGradient(
+                    listOf(
+                        Color.Black.copy(alpha = 0.30f),
+                        Color.Black.copy(alpha = 0.20f),
+                        Color.Black.copy(alpha = 0.38f),
+                    ),
+                    startY = 0f, endY = 1f,
+                )))
+        }
+        return
+    }
     if (flat) {
         Box(Modifier.fillMaxSize().background(palette.top))
         return

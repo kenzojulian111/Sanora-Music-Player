@@ -769,10 +769,10 @@ import kotlinx.coroutines.withContext
        },leadingIcon={Glyph(Symbol.Download)})
       }
      }
-     RailAction(Symbol.Star,if(liked) "Remove from liked music" else "Like track",onFavorite,if(liked) Color(0xFFE3C57E) else white,size=42.dp)
-     RailAction(Symbol.Previous,"Previous track",onPrevious,size=42.dp)
-     RailAction(if(p.playing) Symbol.Pause else Symbol.Play,if(p.playing) "Pause playback" else "Start playback",onToggle,size=42.dp)
-     RailAction(Symbol.Next,"Next track",onNext,size=42.dp)
+      RailAction(Symbol.Star,if(liked) "Remove from liked music" else "Like track",onFavorite,if(liked) Color(0xFFE3C57E) else white,size=42.dp)
+      RailAction(Symbol.Previous,"Previous track",onPrevious,size=42.dp)
+      RailAction(if(p.playing) Symbol.Pause else Symbol.Play,if(p.playing) "Pause playback" else "Start playback",onToggle,size=42.dp,iconSize=23.dp)
+      RailAction(Symbol.Next,"Next track",onNext,size=42.dp)
     }
    }
    val panel: @Composable () -> Unit = {
@@ -892,6 +892,38 @@ import kotlinx.coroutines.withContext
    }
    }
     val sideButtons: @Composable () -> Unit = {
+     BoxWithConstraints(Modifier.fillMaxWidth()) {
+      // One straight horizontal row of 6 single-layer Liquid Glass circles,
+      // responsively sized so nothing clips on narrow right panes.
+      val paneW = maxWidth
+      val gap = (paneW * 0.025f).coerceIn(6.dp, 12.dp)
+      val buttonSize = ((paneW - gap * 5) / 6f).coerceIn(34.dp, 42.dp)
+      val iconSize = buttonSize * 0.48f
+      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(gap)) {
+       RailAction(Symbol.Album, "Player layout", { styles = true }, size = buttonSize, iconSize = iconSize)
+       Box {
+        RailAction(Symbol.More, "Track options", { moreActions = true }, size = buttonSize, iconSize = iconSize)
+        DropdownMenu(expanded=moreActions,onDismissRequest={moreActions=false},containerColor=Color(0xD8141418)) {
+         DropdownMenuItem(text={Text("Player style")},onClick={moreActions=false;styles=true},leadingIcon={Glyph(Symbol.Palette)})
+         DropdownMenuItem(text={Text("Add to playlist")},onClick={moreActions=false;onMore()},leadingIcon={Glyph(Symbol.Plus)})
+         if (track?.uri?.startsWith("ytm://") == true) DropdownMenuItem(text={Text("Download for offline")},onClick={
+          moreActions=false; com.sonora.data.YtmDownloadWorker.enqueue(context, track)
+          android.widget.Toast.makeText(context, "Download queued", android.widget.Toast.LENGTH_SHORT).show()
+         },leadingIcon={Glyph(Symbol.Download)})
+        }
+       }
+       RailAction(Symbol.Star, if (liked) "Remove from liked music" else "Like track", onFavorite,
+                  if (liked) Color(0xFFE3C57E) else white, size = buttonSize, iconSize = iconSize, liked = liked)
+       RailAction(Symbol.Previous, "Previous track", onPrevious, size = buttonSize, iconSize = iconSize)
+       RailAction(if (p.playing) Symbol.Pause else Symbol.Play, if (p.playing) "Pause playback" else "Start playback", onToggle, size = buttonSize, iconSize = iconSize)
+       RailAction(Symbol.Next, "Next track", onNext, size = buttonSize, iconSize = iconSize)
+      }
+     }
+    }
+
+    /** Portrait / narrow rail: original vertical column, untouched by the landscape change. */
+    val railButtons: @Composable () -> Unit = {
      Column(horizontalAlignment=Alignment.CenterHorizontally, verticalArrangement=Arrangement.spacedBy(8.dp)) {
       RailAction(Symbol.Album, "Player layout", { styles = true }, size = 42.dp)
       Box {
@@ -930,8 +962,8 @@ import kotlinx.coroutines.withContext
        cover()
        Box(Modifier.fillMaxWidth().offset(y=if (poster) (-28).dp else 0.dp)) { panel() }
       }
-       if (rail && !poster) Box(Modifier.align(Alignment.TopEnd)
-        .padding(top = if (layout == PlayerTheme.Vinyl) hero * .56f else 120.dp, end = 14.dp).then(controls)) { sideButtons() }
+        if (rail && !poster) Box(Modifier.align(Alignment.TopEnd)
+        .padding(top = 12.dp, end = 14.dp).then(controls)) { railButtons() }
     }
    }
     if (layout == PlayerTheme.Video) {
@@ -1061,6 +1093,7 @@ private fun RailAction(
     onClick: () -> Unit,
     tint: Color = Color.White,
     size: Dp = 42.dp,
+    iconSize: Dp = 20.dp,
     liked: Boolean = false,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -1141,9 +1174,9 @@ private fun RailAction(
         contentAlignment = Alignment.Center,
     ) {
         CompositionLocalProvider(LocalContentColor provides tint) {
-            AnimatedContent(
-                targetState = symbol,
-                modifier = Modifier.size(if (symbol == Symbol.Play || symbol == Symbol.Pause) 23.dp else 20.dp),
+                AnimatedContent(
+                    targetState = symbol,
+                    modifier = Modifier.size(iconSize),
                 transitionSpec = {
                     if (reduced) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
                     else (fadeIn(tween(140)) + scaleIn(tween(140), initialScale = 0.72f)) togetherWith

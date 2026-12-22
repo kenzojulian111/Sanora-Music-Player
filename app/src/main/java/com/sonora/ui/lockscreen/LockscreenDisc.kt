@@ -5,6 +5,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -61,8 +63,11 @@ import com.sonora.ui.CoverBitmap
 import com.sonora.ui.Glyph
 import com.sonora.ui.Symbol
 import com.sonora.ui.components.liquidGlass
+import com.sonora.ui.components.PictureDisc
 import com.sonora.ui.panelEasing
 import com.sonora.ui.theme.LocalReducedEffects
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 
 /**
  * The reference lockscreen: track heading on top, a vertical control rail on
@@ -87,23 +92,21 @@ internal fun DiscLockscreen(
     var liked by remember { mutableStateOf(false) }
     var lyricsOpen by remember { mutableStateOf(false) }
     val reduced = LocalReducedEffects.current
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        // The record intentionally fills the right side, matching the
-        // reference's oversized crop.
-        val disc = minOf(maxWidth * 1.1f, maxHeight * .62f)
-        LockDisc(
-            cover = cover,
-            playing = playback.playing,
-            progress = progress,
-            palette = palette,
-            artist = playback.artist,
-            album = playback.album,
-            modifier = Modifier.size(disc)
-                .align(Alignment.CenterEnd)
-                // Let the record bleed past the right edge while keeping its
-                // artwork face visible beside the control rail.
-                .offset(x = disc * .33f, y = 0.dp),
-        )
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            // The record intentionally fills the right side, matching the
+            // reference's oversized crop.
+            val disc = minOf(maxWidth * 1.1f, maxHeight * .62f)
+            PictureDisc(
+                cover = cover,
+                playing = playback.playing,
+                progress = progress,
+                diameterDp = disc,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    // Let the record bleed past the right edge while keeping its
+                    // artwork face visible beside the control rail.
+                    .offset(x = disc * .33f, y = 0.dp),
+            )
         Column(
             Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars)
                 .padding(horizontal = 30.dp, vertical = 16.dp),
@@ -435,42 +438,68 @@ private fun ControlRail(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(30.dp),
     ) {
-        RailButton(Symbol.Repeat, when (repeatMode) {
-            1 -> "Repeat queue on"
-            2 -> "Repeat one on"
-            else -> "Repeat off"
-        }, palette.accent, onRepeat)
-        RailButton(Symbol.Next, "Next track", palette.accent, onNext)
-        RailButton(if (playing) Symbol.Pause else Symbol.Play, if (playing) "Pause" else "Play", palette.accent, onToggle)
-        RailButton(Symbol.Previous, "Previous track", palette.accent, onPrevious)
-        RailFavorite(liked, palette.accent, onFavorite)
+        LiquidGlassCircleButton(Symbol.Repeat, "Repeat", palette.accent, repeatMode != 0, onRepeat)
+        LiquidGlassCircleButton(Symbol.Next, "Next track", Color.White, false, onNext)
+        LiquidGlassCircleButton(if (playing) Symbol.Pause else Symbol.Play, if (playing) "Pause" else "Play", Color.White, false, onToggle)
+        LiquidGlassCircleButton(Symbol.Previous, "Previous track", Color.White, false, onPrevious)
+        LiquidGlassCircleButton(Symbol.Star, "Favorite", Color(0xFFE3C57E), liked, onFavorite)
     }
 }
 
+/** Single-layer Liquid Glass circle reused from NowPlaying Vinyl mode's rail. */
 @Composable
-private fun RailButton(symbol: Symbol, label: String, tint: Color, onClick: () -> Unit) {
+private fun LiquidGlassCircleButton(
+    symbol: Symbol,
+    label: String,
+    tint: Color,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val reduced = LocalReducedEffects.current
+    val haptic = LocalHapticFeedback.current
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed && !reduced) 0.88f else 1f,
+        animationSpec = if (reduced) tween(0) else spring(dampingRatio = 0.65f, stiffness = 620f), label = "lock glass press")
+    val reboundScale by animateFloatAsState(
+        targetValue = if (pressed && !reduced) 1.04f else 1f,
+        animationSpec = if (reduced) tween(0) else spring(dampingRatio = 0.55f, stiffness = 460f), label = "lock glass rebound")
+    val fillAlpha by animateFloatAsState(
+        targetValue = if (pressed && !reduced) 0.28f else 0.12f,
+        animationSpec = if (reduced) tween(0) else spring(dampingRatio = 0.65f, stiffness = 620f), label = "lock glass fill")
+    LaunchedEffect(pressed) {
+        if (pressed && !reduced) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
     Box(
-        Modifier.size(54.dp)
-            .liquidGlass(CircleShape, Color.White.copy(alpha = .13f))
-            .clickable(onClickLabel = label, onClick = onClick)
+        Modifier
+            .size(54.dp)
+            .graphicsLayer { scaleX = pressScale * reboundScale; scaleY = pressScale * reboundScale }
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.16f * fillAlpha), Color.White.copy(alpha = 0.08f * fillAlpha)),
+                    startY = 0f, endY = 54f,
+                ),
+                CircleShape,
+            )
+            .border(
+                0.75.dp,
+                Brush.verticalGradient(
+                    listOf(Color.White.copy(0.42f), Color.White.copy(0.12f), Color.White.copy(0.26f)),
+                ),
+                CircleShape,
+            )
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
-        CompositionLocalProvider(LocalContentColor provides tint) { Glyph(symbol, Modifier.size(27.dp)) }
+        // Default inactive icons are crisp #FFFFFF (fixes the nearly-invisible
+        // black ★ on a dark charcoal circle). Active Favorite repeats in
+        // Champagne Gold #E3C57E.
+        CompositionLocalProvider(LocalContentColor provides if (active) Color(0xFFE3C57E) else Color.White) {
+            Glyph(symbol, Modifier.size(27.dp))
+        }
     }
-}
-
-/** Favorite state uses the same star and brand accent across every screen. */
-@Composable
-private fun RailFavorite(liked: Boolean, tint: Color, onClick: () -> Unit) {
-    val label = if (liked) "Remove favorite" else "Favorite"
-    Box(
-        Modifier.size(54.dp)
-            .liquidGlass(CircleShape, Color.White.copy(alpha = .13f))
-            .clickable(onClickLabel = label, onClick = onClick)
-            .semantics { contentDescription = label; stateDescription = if (liked) "Active" else "Inactive" },
-        contentAlignment = Alignment.Center,
-    ) { Glyph(Symbol.Star, Modifier.size(27.dp),) }
 }
 
 @Composable
