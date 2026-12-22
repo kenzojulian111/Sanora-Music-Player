@@ -539,11 +539,11 @@ import kotlinx.coroutines.withContext
       translationY = (1f - alpha) * 12.dp.toPx()
     }
     val density = LocalDensity.current
-    val seamPath = remember(maxWidth, maxHeight) {
-        val wPx = with(density) { maxWidth.toPx() }
+    val artSeamPath = remember(pane, maxHeight, wide) {
+        val wPx = with(density) { (if (wide) pane else maxWidth).toPx() }
         val hPx = with(density) { maxHeight.toPx() }
-        val leftY = hPx * 0.47f
-        val rightY = hPx * 0.39f
+        val leftY = if (wide) hPx * 0.86f else hPx * 0.47f
+        val rightY = if (wide) hPx * 0.72f else hPx * 0.39f
         val rise = leftY - rightY
         androidx.compose.ui.graphics.Path().apply {
             moveTo(0f, leftY)
@@ -587,10 +587,12 @@ import kotlinx.coroutines.withContext
        val density = LocalDensity.current
        val wPx = with(density) { pane.toPx() }
        val hPx = with(density) { availableHeight.toPx() }
-       val leftY = hPx * 0.47f
-       val rightY = hPx * 0.39f
+       val leftYFrac = if (wide) 0.86f else 0.47f
+       val rightYFrac = if (wide) 0.72f else 0.39f
+       val leftY = hPx * leftYFrac
+       val rightY = hPx * rightYFrac
        val rise = leftY - rightY
-        val leftYDp = availableHeight * 0.47f
+        val leftYDp = availableHeight * leftYFrac
         val artHeightDp = leftYDp + 12.dp
         val washHeightDp = leftYDp + 120.dp
         val washHeightPx = leftY + 120f * density.density
@@ -609,40 +611,35 @@ import kotlinx.coroutines.withContext
         close()
        }
 
-       // Layer 1: Under-curve blur bleed (blurred ONLY here).
-       // Extends from y=0 down to leftY+120dp so its rectangular bottom bound
-       // is fully dissolved long before it ends: no horizontal edge anywhere.
-       // Mask alpha stays very low (pure artwork color only, no dark tint) so
-       // dark-bottom covers never turn the band beneath the curve black.
-       // At rightY alpha <= 0.20f, fading cleanly to 0f within ~48dp below curve.
-       artwork.wash?.let { wash ->
-        val rYFrac = rightY / washHeightPx
-        val fadeBelowCurve = (leftY + 72f * density.density) / washHeightPx
-        Image(wash.asImageBitmap(), null,
-         Modifier.align(Alignment.TopStart).fillMaxWidth().height(washHeightDp)
-          .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-          .drawWithCache {
-           val bleed = androidx.compose.ui.graphics.Path().apply {
-            addRect(androidx.compose.ui.geometry.Rect(0f, 0f, wPx, washHeightPx))
-           }
-           val brush = Brush.verticalGradient(
-            0f to Color.Black.copy(alpha = 0.85f),
-            rYFrac to Color.Black.copy(alpha = 0.80f),
-            fadeBelowCurve to Color.Transparent,
-            1f to Color.Transparent,
-            startY = 0f, endY = washHeightPx)
-           onDrawWithContent {
-            drawContent()
-            drawPath(bleed, brush, blendMode = BlendMode.DstIn)
-           }
-          },
-         contentScale = ContentScale.Crop,
-         colorFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.35f) }))
+       // Subtle uniform curve-parallel shadow ribbon directly behind seamClip so
+       // every column x has the exact same soft depth into the unified backdrop.
+       Canvas(Modifier.align(Alignment.TopStart).fillMaxWidth().height(artHeightDp)) {
+        val ribbon = androidx.compose.ui.graphics.Path().apply {
+         moveTo(0f, leftY)
+         cubicTo(wPx * 0.35f, leftY - rise * 0.04f, wPx * 0.72f, leftY - rise * 0.22f, wPx, rightY)
+        }
+        val steps = listOf(16.dp to 0.03f, 11.dp to 0.04f, 7.dp to 0.05f, 3.dp to 0.06f)
+        for ((widthDp, alpha) in steps) {
+         drawPath(ribbon, Color.Black.copy(alpha = alpha), style = androidx.compose.ui.graphics.drawscope.Stroke(widthDp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
+        }
        }
 
        // Layer 2: Sharp cover artwork (ZERO BLUR), clipped strictly by seamClip.
+       // In landscape, feather the right edge softly into the unified full-screen backdrop.
        PlayerCover(bitmap, Modifier.align(Alignment.TopStart).fillMaxWidth().height(artHeightDp)
-        .drawWithCache { onDrawWithContent { clipPath(seamClip) { this@onDrawWithContent.drawContent() } } }
+        .then(if (wide) Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen } else Modifier)
+        .drawWithCache {
+         val rightFade = if (wide) Brush.horizontalGradient(
+          0f to Color.Black,
+          0.86f to Color.Black,
+          1f to Color.Transparent,
+          startX = 0f, endX = wPx
+         ) else null
+         onDrawWithContent {
+          clipPath(seamClip) { this@onDrawWithContent.drawContent() }
+          if (rightFade != null) drawRect(rightFade, blendMode = BlendMode.DstIn)
+         }
+        }
         .semantics { contentDescription = "Now Playing artwork"; stateDescription = layout.name })
 
        // Layer 3: Very subtle bottom inner edge feather inside seamClip.
@@ -946,24 +943,32 @@ import kotlinx.coroutines.withContext
     }
     if (wide) {
      Box(Modifier.fillMaxSize()) {
+     if (poster && curved) {
+      val fraction by remember(p.durationMs, positionMs) { derivedStateOf { if (p.durationMs > 0) (positionMs().toFloat() / p.durationMs).coerceIn(0f, 1f) else 0f } }
+      PosterCurvedSeekbar(fraction, p.durationMs, positionMs, onSeek, Modifier.width(pane).fillMaxHeight().align(Alignment.TopStart), artSeamPath)
+     }
      Row(Modifier.fillMaxSize()) {
      cover()
        Column(Modifier.weight(1f).fillMaxHeight().padding(end=if(rail) 72.dp else 0.dp).then(if (layout == PlayerTheme.Vinyl) Modifier.topChromeInsets().padding(top=52.dp) else Modifier.topChromeInsets()).verticalScroll(scroll), verticalArrangement=Arrangement.Center) { panel() }
     }
-      if (rail && !poster) Box(Modifier.align(Alignment.TopEnd)
-       .padding(top = if (layout == PlayerTheme.Vinyl) hero * .56f else 120.dp, end = 14.dp).then(controls)) { sideButtons() }
+      if (rail && !poster) Box(Modifier.align(Alignment.CenterEnd)
+       .padding(end = 14.dp).then(controls)) { railButtons() }
      }
    } else {
     if (poster && !curved) Box(Modifier.matchParentSize().then(if (reducedMotion) Modifier else Modifier.dockedCover(motion, null)).semantics { contentDescription = "Now Playing artwork"; stateDescription = layout.name }) {
      PlayerCover(bitmap, Modifier.matchParentSize())
     }
+     if (poster && curved) {
+      val fraction by remember(p.durationMs, positionMs) { derivedStateOf { if (p.durationMs > 0) (positionMs().toFloat() / p.durationMs).coerceIn(0f, 1f) else 0f } }
+      PosterCurvedSeekbar(fraction, p.durationMs, positionMs, onSeek, Modifier.fillMaxSize(), artSeamPath)
+     }
      Box(Modifier.fillMaxSize().verticalScroll(scroll)) {
       Column {
        cover()
        Box(Modifier.fillMaxWidth().offset(y=if (poster) (-28).dp else 0.dp)) { panel() }
       }
         if (rail && !poster) Box(Modifier.align(Alignment.TopEnd)
-        .padding(top = 12.dp, end = 14.dp).then(controls)) { railButtons() }
+        .padding(top = if (layout == PlayerTheme.Vinyl) (hero - 120.dp).coerceAtLeast(120.dp) else 12.dp, end = 14.dp).then(controls)) { railButtons() }
     }
    }
     if (layout == PlayerTheme.Video) {
@@ -976,10 +981,9 @@ import kotlinx.coroutines.withContext
     }
    // Curved seekbar above the artwork; its handler runs in the Initial pass
    // and only consumes gestures that start on the curve band itself.
-   if (poster && curved) {
-    val fraction = if (p.durationMs > 0) (positionMs().toFloat() / p.durationMs).coerceIn(0f, 1f) else 0f
-    PosterCurvedSeekbar(fraction, p.durationMs, positionMs, onSeek, Modifier.fillMaxSize(), seamPath)
-   }
+   // (Curved seekbar is drawn under the panel — see the wide/portrait
+   // branches above — so its full-height hit canvas can never swallow
+   // taps destined for Lyrics / Queue / Signal controls.)
     Column(Modifier.width(if (wide && layout == PlayerTheme.Vinyl) maxWidth - pane else pane).align(if (wide && layout == PlayerTheme.Vinyl) Alignment.TopEnd else Alignment.TopStart).then(controls)
      .then(dragHandle),horizontalAlignment=Alignment.CenterHorizontally) {
      Box(Modifier.fillMaxWidth().statusBarsPadding().height(24.dp),contentAlignment=Alignment.Center) {
@@ -1225,36 +1229,30 @@ private fun PosterCurvedSeekbar(
     BoxWithConstraints(modifier.semantics { contentDescription = "Curved playback position" }) {
         val wPx = with(density) { maxWidth.toPx() }
         val hPx = with(density) { maxHeight.toPx() }
-        val leftY = hPx * 0.47f
-        val rightY = hPx * 0.39f
-        val bandH = maxHeight * 0.60f
-        val hitBandH = maxHeight * 0.46f
+        val bandH = maxHeight
+        val hitBandH = maxHeight
         val measure = androidx.compose.ui.graphics.PathMeasure().apply { setPath(seamPath, false) }
         val pathLength = measure.length
-        val rise = leftY - rightY
 
-        // Evaluate the cubic seamPath to find the exact curve Y at a given X.
-        // Binary-search t where x(t) = targetX, then return y(t).
-        // P0=(0,leftY), P1=(w*0.35, leftY-rise*0.04), P2=(w*0.72, leftY-rise*0.22), P3=(w,rightY).
-        fun cubicYAtX(targetX: Float): Float {
-            val x1 = wPx * 0.35f; val y1 = leftY - rise * 0.04f
-            val x2 = wPx * 0.72f; val y2 = leftY - rise * 0.22f
-            var lo = 0f; var hi = 1f
+        // Sample the actual Y coordinate directly from the active seamPath using
+        // PathMeasure (binary search along arc length where pos.x == targetX).
+        fun curveYAtX(targetX: Float): Float {
+            if (pathLength <= 0f) return 0f
+            var lo = 0f; var hi = pathLength
             for (i in 0..16) {
-                val t = (lo + hi) / 2
-                val omt = 1f - t; val omt2 = omt * omt; val t2 = t * t
-                val x = omt2 * omt * 0f + 3f * omt2 * t * x1 + 3f * omt * t2 * x2 + t2 * t * wPx
-                if (x < targetX) lo = t else hi = t
+                val mid = (lo + hi) * 0.5f
+                val pos = measure.getPosition(mid)
+                if (pos.x < targetX) lo = mid else hi = mid
             }
-            val t = (lo + hi) / 2
-            val omt = 1f - t; val omt2 = omt * omt; val t2 = t * t
-            return omt2 * omt * leftY + 3f * omt2 * t * y1 + 3f * omt * t2 * y2 + t2 * t * rightY
+            return measure.getPosition((lo + hi) * 0.5f).y
         }
 
         val leftAnchorX = 16f * density.density
-        val rightAnchorX = wPx - 16f * density.density
-        val leftCurveY = cubicYAtX(leftAnchorX)
-        val rightCurveY = cubicYAtX(rightAnchorX)
+        val rightAnchorX = (wPx - 12f * density.density).coerceAtLeast(leftAnchorX)
+        val leftCurveY = curveYAtX(leftAnchorX)
+        val rightCurveY = curveYAtX(rightAnchorX)
+        val bottomSafePx = 12f * density.density
+        val maxLabelYPx = (hPx - 24f * density.density - bottomSafePx).coerceAtLeast(0f)
 
         // Visual layer: no pointerInput, so drawing never blocks taps.
         Canvas(Modifier.fillMaxWidth().height(bandH)) {
@@ -1268,11 +1266,17 @@ private fun PosterCurvedSeekbar(
         // Hit layer: queries the exact same cubic seamPath (not a linear formula).
         if (interactive) Canvas(Modifier.fillMaxWidth().height(hitBandH).pointerInput(durationMs, maxWidth, maxHeight) {
             val slop = viewConfiguration.touchSlop
+            val bandPx = with(density) { 22.dp.toPx() }
+            // Initial pass: judge the down position first. Taps far from the
+            // curve are left unconsumed so the panel underneath (Lyrics /
+            // Queue / Signal) receives them; only curve scrubbing consumes.
             awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                val startY = down.position.y
-                val curveY = cubicYAtX(down.position.x)
-                if (kotlin.math.abs(startY - curveY) <= with(density) { 22.dp.toPx() } && durationMs > 0) {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val curveY = curveYAtX(down.position.x)
+                if (kotlin.math.abs(down.position.y - curveY) > bandPx || durationMs <= 0) {
+                    while (awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed && it.id == down.id }) Unit
+                } else {
+                    down.consume()
                     onSeek((down.position.x / wPx.coerceAtLeast(1f) * durationMs).toLong().coerceIn(0L, durationMs))
                     var horizontalDrag = false
                     while (true) {
@@ -1292,23 +1296,20 @@ private fun PosterCurvedSeekbar(
             }
         }) {}
 
-        // Left elapsed timestamp: bottom edge strictly 8dp above seamPath at left anchor.
-        var leftTextHeight by remember { mutableFloatStateOf(0f) }
+        // Left elapsed timestamp: top edge strictly 8dp below seamPath at left anchor.
         Text(time(position()),
             Modifier
                 .padding(start = 16.dp)
-                .onSizeChanged { leftTextHeight = it.height.toFloat() }
-                .offset(y = ((leftCurveY - 8f * density.density - leftTextHeight) / density.density).dp),            color = Color.White.copy(.95f),
+                .offset(y = ((leftCurveY + 8f * density.density).coerceAtMost(maxLabelYPx) / density.density).dp),
+            color = Color.White.copy(.95f),
             style = MaterialTheme.typography.labelMedium.copy(shadow = Shadow(Color.Black.copy(alpha = .7f), Offset(0f, 2f), 8f)))
 
-        // Right remaining timestamp: bottom edge strictly 8dp above seamPath at right anchor.
-        var rightTextHeight by remember { mutableFloatStateOf(0f) }
+        // Right remaining timestamp: top edge strictly 8dp below seamPath at right anchor.
         Text("-" + time((durationMs - position()).coerceAtLeast(0L)),
             Modifier
                 .align(Alignment.TopEnd)
-                .padding(end = 16.dp)
-                .onSizeChanged { rightTextHeight = it.height.toFloat() }
-                .offset(y = ((rightCurveY - 8f * density.density - rightTextHeight) / density.density).dp),
+                .padding(end = 12.dp)
+                .offset(y = ((rightCurveY + 8f * density.density).coerceAtMost(maxLabelYPx) / density.density).dp),
             color = Color.White.copy(.95f),
             style = MaterialTheme.typography.labelMedium.copy(shadow = Shadow(Color.Black.copy(alpha = .7f), Offset(0f, 2f), 8f)))
     }
