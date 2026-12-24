@@ -366,14 +366,14 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
        failed?.source==source && source.id in stored -> "Refresh failed. Saved lyrics available."
        failed?.source==source -> "Could not load lyrics. Tap to retry."
        changed && query.isNotEmpty() -> "Search this title"
-       source == LyricsSource.Unison && !available -> "Requires an artist ┬╖ Saved lyrics only"
+       source == LyricsSource.Unison && !available -> "Requires an artist · Saved lyrics only"
        selected -> when {
-        lyrics.hasTrueWordSync -> "Current provider ┬╖ Word sync"
-        lyrics.synced -> "Current provider ┬╖ Line sync"
-        else -> "Current provider ┬╖ Plain text"
+        lyrics.hasTrueWordSync -> "Current provider · Word sync"
+        lyrics.synced -> "Current provider · Line sync"
+        else -> "Current provider · Plain text"
        }
        !available -> "Lyrics not found"
-       source.id in stored || source==LyricsSource.Local -> "Lyrics found ┬╖ Tap to use"
+       source.id in stored || source==LyricsSource.Local -> "Lyrics found · Tap to use"
        else -> "Tap to fetch"
       },style=MaterialTheme.typography.bodySmall,color=Color.White.copy(alpha=.72f))
      }
@@ -514,7 +514,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
     }
    }
    val cover: @Composable () -> Unit = {
-    // Artwork breath (spec ┬º8.2): full size playing, eased down paused.
+    // Artwork breath (spec §8.2): full size playing, eased down paused.
     val breathScale by animateFloatAsState(if (reducedMotion || p.playing) 1f else .89f,
      com.sonora.ui.theme.SonoraMotion.springFluid<Float>(), label = "artwork breath")
     if (curved) Box(Modifier.width(pane).height(hero)) {
@@ -690,7 +690,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
     val format=if(source!=null && source.sampleRate>0) buildList {
       add(source.mimeType?.substringAfter('/')?.uppercase() ?: "Audio");source.bitsPerSample?.let {add("$it-bit")};add(rateLabel(source.sampleRate) + if (source.sampleRate % 1000 == 0) ".0 kHz" else " kHz")
      track?.bitrate?.let {add("$it kbps")};add(when(source.channels) {1->"Mono";2->"Stereo";else->"${source.channels}ch"})
-    }.joinToString(" ┬╖ ") else track?.formatLabel() ?: "Format unavailable"
+    }.joinToString(" · ") else track?.formatLabel() ?: "Format unavailable"
     val specs: @Composable () -> Unit = {
      if(showTechnicalSpecs) Text(format,Modifier.fillMaxWidth().padding(end=if (rail && !poster) 68.dp else 0.dp).clickable { section=2 }.padding(vertical=4.dp),
      style=MaterialTheme.typography.labelSmall,color=white.copy(alpha=.62f), textAlign=if(poster) TextAlign.Start else TextAlign.Center,maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -698,7 +698,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
      val replayGain: @Composable () -> Unit = {
       if(showReplayGainInfo) {
        val gain=track?.let {listOfNotNull(it.replayGainTrack?.let {value -> "Track $value"},it.replayGainAlbum?.let {value -> "Album $value"})}.orEmpty()
-       if(gain.isNotEmpty()) Text("ReplayGain tags ┬╖ ${gain.joinToString(" ┬╖ ")}",style=MaterialTheme.typography.labelSmall,color=muted)
+       if(gain.isNotEmpty()) Text("ReplayGain tags · ${gain.joinToString(" · ")}",style=MaterialTheme.typography.labelSmall,color=muted)
       }
      }
      val metadata: @Composable () -> Unit = {
@@ -801,7 +801,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
       }
       Box(Modifier.weight(1f), contentAlignment=Alignment.Center) { SymbolButton(Symbol.Queue,"Up Next queue",{section=3}) }
      }
-     val outputLabel = if (signal.activeDevice() != null) signal.outputName() else "ΓÇó Output unverified"
+     val outputLabel = if (signal.activeDevice() != null) signal.outputName() else "• Output unverified"
      Text(outputLabel, Modifier.align(Alignment.CenterHorizontally).clickable { section=4 }.padding(horizontal=8.dp),
       style=MaterialTheme.typography.labelSmall, color=muted, maxLines=1, overflow=TextOverflow.Ellipsis)
     }

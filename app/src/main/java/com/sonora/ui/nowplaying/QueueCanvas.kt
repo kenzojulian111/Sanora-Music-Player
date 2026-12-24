@@ -298,7 +298,7 @@ internal fun QueueCanvas(
    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
     Text("Queue",style=MaterialTheme.typography.titleLarge.copy(fontWeight=FontWeight.Bold),color=white)
     val currentIsLocal = p.queue.getOrNull(p.queueIndex)?.uri?.let { !it.startsWith("ytm:") && !it.startsWith("addon:") } == true
-    val nextFrom = if (p.shuffle && currentIsLocal) "Next from: Local ┬╖ " +
+    val nextFrom = if (p.shuffle && currentIsLocal) "Next from: Local · " +
         if (offlineShuffleMode == OfflineShuffleMode.BY_GENRE) "Genre shuffle" else "Random shuffle"
         else "Next from: " + p.album.ifBlank {"Local queue"}
     Text(if (selecting) "Choose a track to play next" else nextFrom,
@@ -370,10 +370,14 @@ internal fun QueueCanvas(
        drawRect(edgeMask, blendMode = BlendMode.DstIn)
       }
      }.then(viewport).nestedScroll(scrollControl),
-    contentPadding=PaddingValues(top=anchor,bottom=if(data.synced) fullHeight-anchor else 84.dp),
+    // Symmetric padding: with top == bottom == anchor, the focused row can
+    // actually reach the viewport centre. The previous bottom value
+    // (fullHeight - anchor) collapsed to 0 when pinned, stranding the
+    // active line near the top instead of the middle.
+    contentPadding=PaddingValues(top=anchor,bottom=if(data.synced) anchor else 84.dp),
     verticalArrangement=Arrangement.spacedBy(10.dp)) {
     if (lyrics.isEmpty()) item { Text("No lyrics here. Choose a lyrics provider.",style=MaterialTheme.typography.bodyMedium,color=muted) }
-    if(showReadings) item { Text("$mode ┬╖ Suggested readings. Hold a word to edit.",color=muted,style=MaterialTheme.typography.labelSmall) }
+    if(showReadings) item { Text("$mode · Suggested readings. Hold a word to edit.",color=muted,style=MaterialTheme.typography.labelSmall) }
      itemsIndexed(lyrics) { index, line ->
      val itemIndex = firstLyricItem + index
      if(showReadings && index==activeLine) {

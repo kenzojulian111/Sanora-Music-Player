@@ -102,7 +102,7 @@ import androidx.compose.foundation.horizontalScroll
 import kotlinx.coroutines.withContext
 
 
-/** True frosted circle (spec ┬º5.4): translucent fill + vertical rim gradient. */
+/** True frosted circle (spec §5.4): translucent fill + vertical rim gradient. */
 internal fun Modifier.frostedCircle(fill: Color = Color.White.copy(alpha = .14f)): Modifier =
     background(fill, CircleShape).border(0.75.dp,
         Brush.verticalGradient(listOf(Color.White.copy(alpha = .35f), Color.White.copy(alpha = .08f))), CircleShape)
