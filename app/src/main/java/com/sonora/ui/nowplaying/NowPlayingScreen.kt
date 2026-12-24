@@ -1,4 +1,4 @@
-package com.sonora.ui.nowplaying
+﻿package com.sonora.ui.nowplaying
 
 import android.content.Context
 import androidx.compose.ui.draw.blur
@@ -238,7 +238,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
    revision++; editing=null
   } }
   AlertDialog(onDismissRequest={editing=null},title={Text(entry.token)},text={OutlinedTextField(kana,{kana=it.take(80)},label={Text("Kana for this song")})},
-   confirmButton={TextButton({save(false)}, enabled=kana.isNotBlank() && kana.all {it in 'ぁ'..'ゖ'||it in 'ァ'..'ヶ'||it=='ー'}) { Text("Save") }},
+   confirmButton={TextButton({save(false)}, enabled=kana.isNotBlank() && kana.all {it in 'ぁ'..'ん'||it in 'ァ'..'ン'||it=='ー'||it.code in 0x4E00..0x9FFF}) { Text("Save") }},
    dismissButton={TextButton({if(entry.kana.isEmpty()) editing=null else save(true)}) { Text(if(entry.kana.isEmpty()) "Cancel" else "Reset") }})
  }
  var providers by remember(p.currentId) { mutableStateOf(false) }
@@ -335,7 +335,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
     Column(Modifier.weight(1f).padding(start=12.dp)) {
      Text("Search by title",style=MaterialTheme.typography.titleMedium,color=Color.White)
      Text(when {
-      busy && request?.source == null -> "Searching providers…"
+      busy && request?.source == null -> "Searching providersΓÇª"
       failed != null && failed?.source == null -> "No lyrics found. Edit the title and try again."
       else -> "Search online again, even if lyrics are saved."
      },style=MaterialTheme.typography.bodySmall,color=Color.White.copy(alpha=.72f))
@@ -366,14 +366,14 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
        failed?.source==source && source.id in stored -> "Refresh failed. Saved lyrics available."
        failed?.source==source -> "Could not load lyrics. Tap to retry."
        changed && query.isNotEmpty() -> "Search this title"
-       source == LyricsSource.Unison && !available -> "Requires an artist · Saved lyrics only"
+       source == LyricsSource.Unison && !available -> "Requires an artist ┬╖ Saved lyrics only"
        selected -> when {
-        lyrics.hasTrueWordSync -> "Current provider · Word sync"
-        lyrics.synced -> "Current provider · Line sync"
-        else -> "Current provider · Plain text"
+        lyrics.hasTrueWordSync -> "Current provider ┬╖ Word sync"
+        lyrics.synced -> "Current provider ┬╖ Line sync"
+        else -> "Current provider ┬╖ Plain text"
        }
        !available -> "Lyrics not found"
-       source.id in stored || source==LyricsSource.Local -> "Lyrics found · Tap to use"
+       source.id in stored || source==LyricsSource.Local -> "Lyrics found ┬╖ Tap to use"
        else -> "Tap to fetch"
       },style=MaterialTheme.typography.bodySmall,color=Color.White.copy(alpha=.72f))
      }
@@ -514,7 +514,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
     }
    }
    val cover: @Composable () -> Unit = {
-    // Artwork breath (spec §8.2): full size playing, eased down paused.
+    // Artwork breath (spec ┬º8.2): full size playing, eased down paused.
     val breathScale by animateFloatAsState(if (reducedMotion || p.playing) 1f else .89f,
      com.sonora.ui.theme.SonoraMotion.springFluid<Float>(), label = "artwork breath")
     if (curved) Box(Modifier.width(pane).height(hero)) {
@@ -690,7 +690,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
     val format=if(source!=null && source.sampleRate>0) buildList {
       add(source.mimeType?.substringAfter('/')?.uppercase() ?: "Audio");source.bitsPerSample?.let {add("$it-bit")};add(rateLabel(source.sampleRate) + if (source.sampleRate % 1000 == 0) ".0 kHz" else " kHz")
      track?.bitrate?.let {add("$it kbps")};add(when(source.channels) {1->"Mono";2->"Stereo";else->"${source.channels}ch"})
-    }.joinToString(" · ") else track?.formatLabel() ?: "Format unavailable"
+    }.joinToString(" ┬╖ ") else track?.formatLabel() ?: "Format unavailable"
     val specs: @Composable () -> Unit = {
      if(showTechnicalSpecs) Text(format,Modifier.fillMaxWidth().padding(end=if (rail && !poster) 68.dp else 0.dp).clickable { section=2 }.padding(vertical=4.dp),
      style=MaterialTheme.typography.labelSmall,color=white.copy(alpha=.62f), textAlign=if(poster) TextAlign.Start else TextAlign.Center,maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -698,7 +698,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
      val replayGain: @Composable () -> Unit = {
       if(showReplayGainInfo) {
        val gain=track?.let {listOfNotNull(it.replayGainTrack?.let {value -> "Track $value"},it.replayGainAlbum?.let {value -> "Album $value"})}.orEmpty()
-       if(gain.isNotEmpty()) Text("ReplayGain tags · ${gain.joinToString(" · ")}",style=MaterialTheme.typography.labelSmall,color=muted)
+       if(gain.isNotEmpty()) Text("ReplayGain tags ┬╖ ${gain.joinToString(" ┬╖ ")}",style=MaterialTheme.typography.labelSmall,color=muted)
       }
      }
      val metadata: @Composable () -> Unit = {
@@ -801,7 +801,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
       }
       Box(Modifier.weight(1f), contentAlignment=Alignment.Center) { SymbolButton(Symbol.Queue,"Up Next queue",{section=3}) }
      }
-     val outputLabel = if (signal.activeDevice() != null) signal.outputName() else "• Output unverified"
+     val outputLabel = if (signal.activeDevice() != null) signal.outputName() else "ΓÇó Output unverified"
      Text(outputLabel, Modifier.align(Alignment.CenterHorizontally).clickable { section=4 }.padding(horizontal=8.dp),
       style=MaterialTheme.typography.labelSmall, color=muted, maxLines=1, overflow=TextOverflow.Ellipsis)
     }
@@ -893,133 +893,6 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
 
 
 
-@Composable
-private fun RailAction(
-    symbol: Symbol,
-    description: String,
-    onClick: () -> Unit,
-    tint: Color = Color.White,
-    size: Dp = 42.dp,
-    iconSize: Dp = 20.dp,
-    liked: Boolean = false,
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val reduced = LocalReducedEffects.current
-    val density = LocalDensity.current
-    val haptic = LocalHapticFeedback.current
-
-    val pressTarget = if (pressed && !reduced) 0.88f else 1f
-    val reboundTarget = if (pressed && !reduced) 1.04f else 1f
-    val skip = rememberSkipMotion(symbol)
-    val pressScale by animateFloatAsState(
-        targetValue = pressTarget,
-        animationSpec = if (reduced) tween(0) else MotionTokens.GlassPress,
-        label = "rail press",
-    )
-    val reboundScale by animateFloatAsState(
-        targetValue = reboundTarget,
-        animationSpec = if (reduced) tween(0) else MotionTokens.GlassRebound,
-        label = "rail rebound",
-    )
-
-    val burstAnim = remember { Animatable(1f) }
-    LaunchedEffect(liked) {
-        if (liked && !reduced) {
-            burstAnim.animateTo(1.28f, spring(dampingRatio = 0.5f, stiffness = 500f))
-            delay(150)
-            burstAnim.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = 500f))
-        }
-    }
-
-    LaunchedEffect(pressed) {
-        if (pressed && !reduced) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        }
-    }
-
-    Box(
-        Modifier
-            .size(size)
-            .graphicsLayer {
-                scaleX = pressScale * reboundScale * burstAnim.value
-                scaleY = scaleX
-            }
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.16f),
-                        Color.White.copy(alpha = 0.08f),
-                    ),
-                    startY = 0f, endY = size.value * density.density,
-                ),
-                CircleShape,
-            )
-            .border(
-                0.75.dp,
-                Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.42f),
-                        Color.White.copy(alpha = 0.12f),
-                        Color.White.copy(alpha = 0.26f),
-                    ),
-                ),
-                CircleShape,
-            )
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = { skip?.tap(); onClick() },
-            )
-            .semantics { contentDescription = description },
-        contentAlignment = Alignment.Center,
-    ) {
-        CompositionLocalProvider(LocalContentColor provides tint) {
-            if (symbol == Symbol.Play || symbol == Symbol.Pause || skip != null) {
-                TransportGlyph(symbol, Modifier.size(iconSize), skip?.progress)
-            } else AnimatedContent(
-                targetState = symbol,
-                modifier = Modifier.size(iconSize),
-                transitionSpec = {
-                    if (reduced) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-                    else (fadeIn(tween(140)) + scaleIn(tween(140), initialScale = 0.72f)) togetherWith
-                        (fadeOut(tween(110)) + scaleOut(tween(110), targetScale = 1.04f))
-                },
-                label = "rail symbol",
-            ) { sym ->
-                Glyph(sym)
-            }
-        }
-    }
-}
-
-@Composable
-private fun PlayerGlassCircleButton(
-    onClick: () -> Unit,
-    description: String,
-    tint: Color,
-    content: @Composable () -> Unit,
-) {
-    Box(
-        Modifier.size(44.dp).frostedCircle()
-            .clickable(onClick = onClick)
-            .semantics { contentDescription = description },
-        contentAlignment = Alignment.Center,
-    ) {
-        CompositionLocalProvider(LocalContentColor provides tint, content = content)
-    }
-}
-
-@Composable
-private fun OutputRingGlyph() {
-    Canvas(Modifier.size(24.dp)) {
-        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(1.8.dp.toPx())
-        drawCircle(Color.White.copy(alpha = .88f), size.minDimension * .40f, style = stroke)
-        drawCircle(Color.White.copy(alpha = .76f), size.minDimension * .23f, style = stroke)
-        drawCircle(Color.White, size.minDimension * .075f)
-    }
-}
-
 // Fade the sharp image into the sampled cover, then the sampled cover into the player backdrop.
 private fun Modifier.featherArtwork(outer: Boolean, strength: () -> Float = { 1f }) =
  if (outer) drawWithCache {
@@ -1077,558 +950,3 @@ private fun Modifier.dockedCover(motion: PlayerSheetMotion, scroll: ScrollState?
  if (masked) compositingStrategy = CompositingStrategy.Offscreen
 }
 
-private data class QueueRowEntry(val key: String, val track: Track)
-
-@Composable
-private fun QueueCanvas(
- p: PlaybackState,track: Track?,queueTracks: List<Track>,liked: Boolean,onFavorite: ()->Unit,onMore: ()->Unit,trackMenu: @Composable () -> Unit,
- onSeek: (Long)->Unit,onToggle: ()->Unit,onPrevious: ()->Unit,onNext: ()->Unit,onShuffle: ()->Unit,onRepeat: ()->Unit,
- onQueue: (Int)->Unit,onMoveQueue: (Int,Int)->Unit,autoPlay: Boolean,onAutoPlay: (Boolean)->Unit,
- onLyrics: ()->Unit,onCloseQueue: ()->Unit,white: Color,muted: Color,headerDrag: Modifier,
- lyrics: List<LyricLine>?,activeLine: Int,positionMs: () -> Long,onInnerListAtTop:(Boolean)->Unit,outputName: String,
- data: OfflineLyrics,mode:String,onRomaji: ()->Unit,onEdit:(String)->Unit,onProviders: ()->Unit,autoHideSuspended: Boolean,offlineShuffleMode: OfflineShuffleMode,
-) {
- val firstUpcoming = remember(p.queue, p.currentId, p.queueIndex) { p.firstUpcoming }
- val upcoming = if (lyrics == null) remember(p.queue, firstUpcoming) { p.queue.drop(firstUpcoming) } else emptyList()
- val baseEntries=remember(upcoming,p.entryKeys,firstUpcoming) {
-  val occurrences=mutableMapOf<String,Int>()
-  upcoming.mapIndexed { offset,item ->
-   val occurrence=occurrences[item.id] ?: 0
-   occurrences[item.id]=occurrence+1
-   QueueRowEntry(p.entryKeys.getOrNull(firstUpcoming + offset) ?: item.id + ":" + occurrence,item)
-  }
- }
- var preview by remember(baseEntries, firstUpcoming, p.currentId) { mutableStateOf<List<QueueRowEntry>?>(null) }
- val queueEntries = preview ?: baseEntries
- val localTracks = if (lyrics == null) remember(queueTracks) { queueTracks.associateBy { it.id } } else emptyMap()
- val listState=key(p.currentId, firstUpcoming, lyrics) { rememberLazyListState() }
- LaunchedEffect(listState) {
-  // An empty or non-scrolling list shouldn't hand touches to the player.
-  snapshotFlow { !listState.canScrollBackward && listState.canScrollForward }.collect(onInnerListAtTop)
- }
- var selecting by remember(baseEntries, firstUpcoming) { mutableStateOf(false) }
- var dockVisible by remember(listState) { mutableStateOf(true) }
- val interaction = listState.interactionSource
- val manuallyScrolling by interaction.collectIsDraggedAsState()
- var following by remember(listState) { mutableStateOf(true) }
- var focused by remember(listState) { mutableStateOf(false) }
- var touching by remember(listState) { mutableStateOf(false) }
- var touched by remember(listState) { mutableIntStateOf(0) }
- // Frame-rate adaptation must not turn an in-flight lyric glide into a jump.
- val reduced = LocalPersistentLyricsControls.current
- val lyricsFrameClock = if (lyrics?.getOrNull(activeLine)?.hasTrueWordSync == true) {
-  rememberLyricsFrameClock(p.currentId, positionMs, p.playing && !p.buffering)
- } else null
- val manualScrollActive = manuallyScrolling || (!following && listState.isScrollInProgress)
- LaunchedEffect(touched, autoHideSuspended, touching, manuallyScrolling, manualScrollActive, reduced, lyrics) {
-  // Playback-follow scroll is programmatic and must not keep the footer awake;
-  // only a user browse drag/fling suspends this idle timer.
-  if (lyrics != null && !focused && !autoHideSuspended && !touching &&
-   !manualScrollActive && !reduced) {
-   kotlinx.coroutines.delay(3_000)
-   if (!touching && !manualScrollActive && !autoHideSuspended) {
-    focused = true
-   }
-  }
- }
- fun showControls() {
-  touched++
-  focused=false
-  dockVisible=true
- }
- val romanized = if (mode!="Original") data.romanized else emptyMap()
- val density = LocalDensity.current
- val scrollControl = remember(listState, density) {
-  object : NestedScrollConnection {
-   var travel = 0f
-   override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-    if (source != NestedScrollSource.UserInput) return Offset.Zero
-     if (consumed.y != 0f) {
-      following = false
-      if (focused) showControls()
-     }
-    val delta = consumed.y + available.y.coerceAtLeast(0f)
-    if (travel * delta < 0f) travel = 0f
-    travel += delta
-    if (kotlin.math.abs(travel) > 12f * density.density || delta > 0f && !listState.canScrollBackward) {
-     if (lyrics == null) dockVisible = travel > 0f else {
-      dockVisible = true
-      if (focused) showControls()
-     }
-     travel = 0f
-    }
-    return Offset.Zero
-   }
-  }
- }
- LaunchedEffect(listState) {
-  // A bigger viewport can itself reach the start of a short list. Only a gesture should reveal the dock.
-  snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
-   if (!scrolling) scrollControl.travel = 0f
-  }
- }
- val stagger = remember(listState) { LyricsStagger() }
- LaunchedEffect(listState) {
-  snapshotFlow { listState.isScrollInProgress to following }.collectLatest { (scrolling, isFollowing) ->
-   if (!scrolling && !isFollowing && data.synced) {
-    kotlinx.coroutines.delay(2500)
-    if (!listState.isScrollInProgress && !following) following = true
-   }
-  }
- }
- val latestOnMove by rememberUpdatedState(onMoveQueue)
-
- var heldKey by remember(baseEntries,listState) {mutableStateOf<String?>(null)}
- var heldCenter by remember {mutableFloatStateOf(0f)}
- var heldIndex by remember {mutableIntStateOf(-1)}
- fun settleDrag(delta: Float) {
-  val info = listState.layoutInfo
-  val rows = info.visibleItemsInfo
-  val held = rows.firstOrNull { it.key == heldKey } ?: return
-  val half = held.size / 2f
-  heldCenter = (heldCenter + delta).coerceIn(half, (info.viewportEndOffset - half).coerceAtLeast(half))
-  if (held.index != heldIndex) return
-  val target = rows.firstOrNull { heldCenter >= it.offset && heldCenter < it.offset + it.size } ?: return
-  if (target.index == heldIndex || target.index !in baseEntries.indices) return
-  if (target.index == listState.firstVisibleItemIndex && listState.canScrollBackward) return
-  preview = preview?.toMutableList()?.apply { add(target.index, removeAt(heldIndex)) }
-  heldIndex = target.index
- }
- LaunchedEffect(heldKey, listState) {
-  if (heldKey == null) return@LaunchedEffect
-  val edge = 72f * density.density
-  fun speed(): Float {
-   val height = listState.layoutInfo.viewportEndOffset
-   return when {
-    heldCenter < edge && listState.canScrollBackward -> heldCenter - edge
-    heldCenter > height - edge && listState.canScrollForward -> heldCenter + edge - height
-    else -> 0f
-   }
-  }
-  snapshotFlow { speed() != 0f }.collect { scrolling ->
-   if (scrolling) {
-    var last = withFrameNanos { it }
-    while (heldKey != null && speed() != 0f) {
-     val now = withFrameNanos { it }
-     if (listState.scrollBy(speed() * 14f * ((now-last)/1e9f).coerceAtMost(.04f)) == 0f) break
-     settleDrag(0f)
-     last = now
-    }
-   }
-  }
- }
- val watchTouches = if (lyrics == null) Modifier else Modifier.then(
-  if (focused) Modifier.semantics { onClick("Show lyrics controls") { showControls();true } } else Modifier
- ).pointerInput(listState) {
-  awaitEachGesture {
-   val down = awaitFirstDown(requireUnconsumed=false, pass=PointerEventPass.Initial)
-   showControls()
-   touching=true
-   try {
-    while (awaitPointerEvent(PointerEventPass.Final).changes.any { it.pressed }) Unit
-   } finally {
-    touching=false
-    touched++
-   }
-  }
- }
-  var lyricsHeight by remember { mutableIntStateOf(0) }
-  Column(Modifier.fillMaxSize().then(watchTouches).topChromeInsets().navigationBarsPadding().padding(horizontal=20.dp).padding(bottom=12.dp)
-   .onSizeChanged { if (lyrics != null) lyricsHeight = it.height - with(density) { 24.dp.roundToPx() } }) {
-  Box(Modifier.fillMaxWidth().height(24.dp).then(headerDrag).semantics {
-   contentDescription = "Drag player down"
-  },contentAlignment=Alignment.Center) {
-   Box(Modifier.size(36.dp,4.dp).background(white.copy(alpha=.45f),CircleShape))
-  }
-  val focusTransition = androidx.compose.animation.core.updateTransition(focused, label="lyrics focus")
-  focusTransition.AnimatedVisibility(visible = { !it || lyrics != null },
-   enter=expandVertically(tween(320, easing=androidx.compose.animation.core.FastOutSlowInEasing), expandFrom=Alignment.Top) + fadeIn(tween(260)),
-   exit=shrinkVertically(tween(320, easing=androidx.compose.animation.core.FastOutSlowInEasing), shrinkTowards=Alignment.Top) + fadeOut(tween(260)),
-  ) {
-  Column {
-  Row(Modifier.fillMaxWidth().then(headerDrag).clickable(onClickLabel="Show playback controls") { showControls();following=true }.padding(bottom=17.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(11.dp)) {
-   CoverArt(track,Modifier.size(46.dp),cornerRadius=11.dp, pixels=128)
-   Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-     var queueTitleOverflow by remember(p.title) { mutableStateOf(false) }
-     Text(p.title,Modifier.then(if(queueTitleOverflow) Modifier.textRightEdgeFade() else Modifier),maxLines=1,
-      overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall.copy(fontWeight=FontWeight.Bold),color=white,
-      onTextLayout={queueTitleOverflow=it.didOverflowWidth})
-    Text(p.artist,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall,color=muted)
-   }
-   AnimatedVisibility(
-    visible = !focused,
-    enter = fadeIn(tween(160)) + scaleIn(tween(160), initialScale = .92f),
-    exit = fadeOut(tween(130)) + scaleOut(tween(130), targetScale = .92f),
-   ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-     Surface(shape=CircleShape,color=Color.Transparent,modifier=Modifier.frostedCircle()) {CompositionLocalProvider(LocalContentColor provides if(liked) Color(0xFFE3C57E) else white) {SymbolButton(Symbol.Star,"Favorite current track",onFavorite)}}
-     Box {
-      Surface(shape=CircleShape,color=Color.Transparent,modifier=Modifier.frostedCircle()) {SymbolButton(Symbol.More,"Track options",onMore)}
-      trackMenu()
-     }
-    }
-   }
-  }
-  if (lyrics == null) Row(Modifier.fillMaxWidth().padding(bottom=4.dp),verticalAlignment=Alignment.CenterVertically) {
-   Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-    Text("Queue",style=MaterialTheme.typography.titleLarge.copy(fontWeight=FontWeight.Bold),color=white)
-    val currentIsLocal = p.queue.getOrNull(p.queueIndex)?.uri?.let { !it.startsWith("ytm:") && !it.startsWith("addon:") } == true
-    val nextFrom = if (p.shuffle && currentIsLocal) "Next from: Local · " +
-        if (offlineShuffleMode == OfflineShuffleMode.BY_GENRE) "Genre shuffle" else "Random shuffle"
-        else "Next from: " + p.album.ifBlank {"Local queue"}
-    Text(if (selecting) "Choose a track to play next" else nextFrom,
-        style=MaterialTheme.typography.bodySmall,color=muted,maxLines=1,overflow=TextOverflow.Ellipsis)
-   }
-   if (upcoming.size > 1) {
-    TextButton({ selecting = !selecting }) { Text(if (selecting) "Cancel" else "Select", color=white) }
-   }
-   // No Done button: dismiss via drag handle, Back, or the Queue icon.
-  }
-  }
-  }
-  if (lyrics != null) BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-   // Keep a tapped line in focus while the audio position catches up to the optimistic seek.
-   var tappedFocus by remember(p.currentId, lyrics) { mutableIntStateOf(-1) }
-   var tapFocusAt by remember(p.currentId, lyrics) { mutableLongStateOf(0L) }
-   LaunchedEffect(tappedFocus, tapFocusAt) {
-    if (tappedFocus >= 0) {
-     kotlinx.coroutines.delay(420)
-     tappedFocus = -1
-    }
-   }
-   val focusedIndex = if (tappedFocus >= 0) tappedFocus else activeLine
-   val showReadings = mode != "Original"
-   val firstLyricItem = if (showReadings) 1 else 0 // The reading hint is a separate list item.
-   var editRowHeight by remember(listState, mode, activeLine) { mutableIntStateOf(0) }
-   LaunchedEffect(listState, following, focusedIndex, activeLine, mode, reduced) {
-    if (!following || !data.synced || focusedIndex !in lyrics.indices) return@LaunchedEffect
-    val itemIndex = firstLyricItem + focusedIndex
-    val gap = lyrics.getOrNull(focusedIndex + 1)?.let { it.timeMs - lyrics[focusedIndex].timeMs } ?: 1000L
-    if (listState.layoutInfo.visibleItemsInfo.none { it.index == itemIndex }) listState.scrollToItem(itemIndex)
-    // Center the measured lyric and its reading together. The edit chips above them
-    // are part of the same list item and can appear after tokenization completes.
-    snapshotFlow {
-     val info = listState.layoutInfo
-     val row = info.visibleItemsInfo.firstOrNull { it.index == itemIndex } ?: return@snapshotFlow null
-     val toolsHeight = if (focusedIndex == activeLine) editRowHeight else 0
-     (info.viewportStartOffset + info.viewportEndOffset - row.size - toolsHeight) / 2
-    }.collectLatest { offset ->
-     if (offset == null) return@collectLatest
-     if (reduced) listState.scrollToItem(itemIndex, -offset)
-     else stagger.follow(listState, itemIndex, (gap * .75).toInt().coerceIn(150, 580), offset)
-    }
-   }
-   // During focus changes keep the same measured rows and move their reading anchor.
-   val pinned = data.synced && lyricsHeight > 0
-   val fullHeight = if (pinned) with(density) { lyricsHeight.toDp() } else maxHeight
-   val anchor = if(data.synced) fullHeight / 2 else 24.dp
-   val viewport = if (!pinned) Modifier else Modifier.layout { measurable, constraints ->
-    val height = maxOf(lyricsHeight, constraints.maxHeight)
-    val child = measurable.measure(constraints.copy(minHeight=height, maxHeight=height))
-    layout(child.width, constraints.maxHeight) {
-      child.placeRelative(0, (constraints.maxHeight - height) / 2)
-    }
-   }
-   // Fade at the visible edges, before the taller pinned list is placed behind the controls.
-   LazyColumn(state=listState, modifier=Modifier.fillMaxSize()
-     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-     .drawWithCache {
-      val topF = (40.dp.toPx() / size.height.coerceAtLeast(1f)).coerceAtMost(.25f)
-      val botF = (88.dp.toPx() / size.height.coerceAtLeast(1f)).coerceAtMost(.4f)
-      val edgeMask = Brush.verticalGradient(
-       0f to Color.Transparent, topF to Color.Black,
-       (1f - botF) to Color.Black, 1f to Color.Transparent,
-       startY = 0f, endY = size.height,
-      )
-      onDrawWithContent {
-       drawContent()
-       drawRect(edgeMask, blendMode = BlendMode.DstIn)
-      }
-     }.then(viewport).nestedScroll(scrollControl),
-    contentPadding=PaddingValues(top=anchor,bottom=if(data.synced) fullHeight-anchor else 84.dp),
-    verticalArrangement=Arrangement.spacedBy(10.dp)) {
-    if (lyrics.isEmpty()) item { Text("No lyrics here. Choose a lyrics provider.",style=MaterialTheme.typography.bodyMedium,color=muted) }
-    if(showReadings) item { Text("$mode · Suggested readings. Hold a word to edit.",color=muted,style=MaterialTheme.typography.labelSmall) }
-     itemsIndexed(lyrics) { index, line ->
-     val itemIndex = firstLyricItem + index
-     if(showReadings && index==activeLine) {
-      val words by produceState(emptyList<String>(),line.text) { value=withContext(Dispatchers.Default) { JapaneseRomajiConverter.tokens(line.text).distinct() } }
-      Row(Modifier.onSizeChanged { editRowHeight = it.height }.horizontalScroll(rememberScrollState())) {
-       words.forEach { word -> Text(word, Modifier.combinedClickable(onClick={onEdit(word)},onLongClick={onEdit(word)}).padding(10.dp),color=muted) }
-      }
-     }
-       SyncedLine(line, lyrics.getOrNull(index+1)?.timeMs, romanized[index], data.synced, index==activeLine,
-        index==focusedIndex, positionMs, lyricsFrameClock, { stagger.lagOf(itemIndex) },
-        listState, itemIndex, index==focusedIndex, browsing = manuallyScrolling || !following) {
-       tappedFocus = index
-       tapFocusAt = android.os.SystemClock.uptimeMillis()
-      lyricsFrameClock?.seek(line.timeMs.coerceIn(0,p.durationMs.coerceAtLeast(0)))
-      onSeek(line.timeMs.coerceIn(0,p.durationMs.coerceAtLeast(0)))
-      following=true
-     }
-    }
-   }
-   androidx.compose.animation.AnimatedVisibility(!focused, Modifier.align(Alignment.BottomCenter),
-    enter=slideInVertically(tween(320, easing=androidx.compose.animation.core.FastOutSlowInEasing)) { it } + fadeIn(tween(280)),
-    exit=slideOutVertically(tween(320, easing=androidx.compose.animation.core.FastOutSlowInEasing)) { it } + fadeOut(tween(280)),
-   ) {
-    val glass = Modifier.frostedCircle(fill = Color.White.copy(alpha = .12f))
-    Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.SpaceBetween, verticalAlignment=Alignment.CenterVertically) {
-     IconButton(onProviders,glass.semantics { contentDescription="Lyrics provider" },
-      colors=IconButtonDefaults.iconButtonColors(contentColor=Color.White)) { Glyph(Symbol.Globe) }
-     if (!following && data.synced) TextButton({following=true;showControls()},glass) {
-      Text("Follow lyrics",color=Color.White)
-     }
-     IconButton(onRomaji,glass.semantics {
-      contentDescription="Japanese reading mode"
-      stateDescription=mode
-     }) { Text("\u6587A",color=Color.White.copy(alpha=if(mode!="Original") 1f else .72f),fontWeight=FontWeight.Bold) }
-    }
-   }
-  } else if(upcoming.isEmpty()) {
-   Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {Text("Your queue is empty.",style=MaterialTheme.typography.bodyMedium,color=muted)}
-   } else LazyColumn(state=listState,modifier=Modifier.weight(1f).fillMaxWidth().nestedScroll(scrollControl).queueEdgeFade(showTop = listState.canScrollBackward),contentPadding=PaddingValues(vertical=12.dp)) {
-   itemsIndexed(queueEntries,key={_,entry -> entry.key}) {index,entry ->
-    val item=entry.track
-    val localTrack=localTracks[item.id] ?: item
-    val held=heldKey==entry.key
-    val lift = animateFloatAsState(if (held) 1f else 0f, tween(if (held) 80 else 160), label="queue lift")
-    Row(
-     Modifier.fillMaxWidth().heightIn(min=60.dp)
-      .animateItem(fadeInSpec=null,fadeOutSpec=null,placementSpec=if(held) null else spring(.84f, 460f))
-      .graphicsLayer {translationY=if(held) listState.layoutInfo.visibleItemsInfo.firstOrNull {it.key==entry.key}?.let {heldCenter-it.offset-it.size/2f} ?: 0f else 0f
-       scaleX=1f + .016f * lift.value;scaleY=scaleX;shadowElevation=8.dp.toPx()*lift.value}
-      .then(if(held) Modifier.zIndex(1f).background(Color(0xFF34343A), RoundedCornerShape(12.dp)) else Modifier)
-      .clickable(enabled=heldKey==null) {
-       if (selecting) {
-        if (index > 0) latestOnMove(firstUpcoming+index, firstUpcoming)
-        selecting = false
-       } else onQueue(firstUpcoming+index)
-      }.padding(vertical=6.dp),
-     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(11.dp),
-    ) {
-     CoverArt(localTrack,Modifier.size(44.dp),cornerRadius=10.dp, pixels=128)
-     Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-      Text(item.title,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall,color=white)
-      Text(item.artist,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall,color=muted)
-     }
-    if (selecting) Glyph(Symbol.Plus) else Box(
-     Modifier.size(48.dp).semantics {
-      contentDescription="Drag to reorder " + item.title
-      customActions = buildList {
-       if (index > 0) add(CustomAccessibilityAction("Move up") { latestOnMove(firstUpcoming+index, firstUpcoming+index-1); true })
-       if (index < queueEntries.lastIndex) add(CustomAccessibilityAction("Move down") { latestOnMove(firstUpcoming+index, firstUpcoming+index+1); true })
-      }
-     }.pointerInput(entry.key,baseEntries,listState) {
-      detectDragGestures(
-       onDragStart={
-        listState.layoutInfo.visibleItemsInfo.firstOrNull {it.key==entry.key}?.let {info ->
-         preview=baseEntries;heldKey=entry.key;heldIndex=info.index;heldCenter=info.offset+info.size/2f
-        }
-       },
-       onDragEnd={
-        val from=baseEntries.indexOfFirst {it.key==entry.key}
-        if(heldKey==entry.key && from>=0 && heldIndex in baseEntries.indices && heldIndex!=from) {
-         latestOnMove(firstUpcoming+from,firstUpcoming+heldIndex)
-        }
-        preview=null;heldKey=null;heldIndex=-1
-       },
-       onDragCancel={preview=null;heldKey=null;heldIndex=-1},
-       onDrag={change,amount ->
-        change.consume()
-        if(heldKey==entry.key) settleDrag(amount.y)
-       },
-      )
-     },
-     contentAlignment=Alignment.Center,
-    ) {
-     Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
-      repeat(2) { Box(Modifier.size(17.dp,2.dp).background(Color.White.copy(alpha = if (held) .55f else .40f), CircleShape)) }
-     }
-    }
-    }
-   }
-  }
-  // The weighted list already slides the dock as its height changes.
-  AnimatedVisibility(dockVisible && !focused,
-   enter = expandVertically(if (lyrics == null) spring(.92f, 520f) else tween(330, easing=androidx.compose.animation.core.FastOutSlowInEasing), expandFrom = Alignment.Top) + fadeIn(tween(if(lyrics == null) 150 else 280)),
-   exit = shrinkVertically(if (lyrics == null) spring(1f, 820f) else tween(330, easing=androidx.compose.animation.core.FastOutSlowInEasing), shrinkTowards = Alignment.Bottom) + fadeOut(tween(if(lyrics == null) 160 else 280)),
-  ) {
-   Column(Modifier.fillMaxWidth().pointerInput(focused) {
-    if (focused) awaitEachGesture {
-     awaitFirstDown(requireUnconsumed=false).consume()
-     do {
-      val event = awaitPointerEvent()
-      event.changes.forEach { it.consume() }
-     } while (event.changes.any { it.pressed })
-    }
-   }.padding(top=6.dp)) {
-   if (lyrics == null && data.lines.isNotEmpty()) {
-    Text("♪ " + (data.lines.getOrNull(activeLine)?.text ?: "Lyrics"),Modifier.fillMaxWidth().padding(vertical = 12.dp).clickable(onClick=onLyrics),maxLines=1,overflow=TextOverflow.Ellipsis,color=muted)
-   }
-   if (lyrics != null) Text("Lyrics by "+data.source.label, Modifier.align(Alignment.CenterHorizontally).clickable(onClick=onProviders), style=MaterialTheme.typography.labelSmall, color=muted, maxLines=1, overflow=TextOverflow.Ellipsis)
-   PlayerProgress(p.currentId, p.durationMs, positionMs, onSeek)
-   Row(Modifier.fillMaxWidth().padding(vertical=2.dp),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically) {
-    SkipButton(Symbol.Previous, onPrevious, 29.dp, Modifier.size(52.dp))
-    IconButton(onToggle,Modifier.size(66.dp).semantics { contentDescription=if(p.playing) "Pause playback" else "Start playback" }) {Glyph(if(p.playing) Symbol.Pause else Symbol.Play,Modifier.size(40.dp))}
-    SkipButton(Symbol.Next, onNext, 29.dp, Modifier.size(52.dp))
-   }
-   HardwareVolume()
-     Column(Modifier.fillMaxWidth(), verticalArrangement=Arrangement.spacedBy(12.dp)) {
-      Row(Modifier.fillMaxWidth().height(44.dp),verticalAlignment=Alignment.CenterVertically) {
-       PlayerSectionButton(Symbol.Lyrics,"Toggle lyrics",lyrics != null,onLyrics,white)
-       Row(Modifier.weight(1f).padding(horizontal=20.dp).height(44.dp).frostedDeck(),verticalAlignment=Alignment.CenterVertically) {
-        PlayerDeckButton(Symbol.Shuffle,"Toggle shuffle",p.shuffle,onShuffle,Modifier.weight(1f).fillMaxHeight(),white)
-        Box(Modifier.width(.5.dp).height(24.dp).background(Color.White.copy(alpha=.18f)))
-        Box(Modifier.weight(1f).fillMaxHeight()) {
-         PlayerDeckButton(Symbol.Repeat,"Repeat mode "+p.repeatMode,p.repeatMode>0,onRepeat,Modifier.fillMaxSize(),white)
-         if (p.repeatMode == 1) Text("1",Modifier.align(Alignment.Center).offset(y=5.dp),fontSize=8.sp,color=white)
-        }
-        Box(Modifier.width(.5.dp).height(24.dp).background(Color.White.copy(alpha=.18f)))
-        PlayerDeckButton(null,if(autoPlay) "Autoplay on" else "Turn autoplay on",autoPlay,{onAutoPlay(!autoPlay)},Modifier.weight(1f).fillMaxHeight(),white)
-       }
-       PlayerSectionButton(Symbol.Queue,"Toggle queue",lyrics == null,onCloseQueue,white)
-      }
-      Text(outputName,Modifier.align(Alignment.CenterHorizontally),style=MaterialTheme.typography.labelSmall.copy(fontSize=12.sp),color=muted.copy(alpha=.56f), maxLines=1, overflow=TextOverflow.Ellipsis)
-     }
-  }
-  }
- }
-}
-
-/** True frosted circle (spec §5.4): translucent fill + vertical rim gradient. */
-private fun Modifier.frostedCircle(fill: Color = Color.White.copy(alpha = .14f)): Modifier =
-    background(fill, CircleShape).border(0.75.dp,
-        Brush.verticalGradient(listOf(Color.White.copy(alpha = .35f), Color.White.copy(alpha = .08f))), CircleShape)
-
-@Composable
-private fun Modifier.frostedDeck(shape: RoundedCornerShape = RoundedCornerShape(999.dp)): Modifier =
-    shadow(8.dp,shape,clip=false).clip(shape).background(Color.White.copy(alpha=.14f))
-        .border(.75.dp, Brush.verticalGradient(listOf(Color.White.copy(.35f),Color.White.copy(.10f),Color.White.copy(.22f))),shape)
-
-@Composable
-private fun PlayerSectionButton(symbol: Symbol,label: String,active: Boolean,onClick: ()->Unit,tint: Color) {
-    val shape=RoundedCornerShape(10.dp)
-    val button = if (active) Modifier.size(44.dp).clip(shape)
-        .background(Color.White.copy(.24f),shape)
-        .border(.75.dp,Brush.verticalGradient(listOf(Color.White.copy(.36f),Color.White.copy(.10f),Color.White.copy(.22f))),shape)
-        else Modifier.size(44.dp)
-    Box(button.clickable(onClick=onClick).semantics { contentDescription=label },contentAlignment=Alignment.Center) {
-        CompositionLocalProvider(LocalContentColor provides if(active) Color.White else tint.copy(alpha=.78f)) { Glyph(symbol,Modifier.size(22.dp)) }
-    }
-}
-
-@Composable
-private fun PlayerDeckButton(symbol: Symbol?,label: String,active: Boolean,onClick: ()->Unit,modifier: Modifier,tint: Color) {
-    val shape=RoundedCornerShape(10.dp)
-    val infinity = symbol == null
-    // Active fill is flush to the slot edges; the capsule's own clip shapes it.
-    Box(modifier
-        .background(if (active) Color(0xFFE3C57E).copy(.22f) else Color.Transparent)
-        .clickable(onClick=onClick).semantics { contentDescription=label },contentAlignment=Alignment.Center) {
-        CompositionLocalProvider(LocalContentColor provides if(active) Color(0xFFE3C57E) else tint) {
-            if(infinity) InfinityGlyph(Modifier.size(20.dp)) else PlayerDeckGlyph(requireNotNull(symbol),Modifier.size(20.dp))
-        }
-    }
-}
-
-@Composable
-private fun InfinityGlyph(modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val path=androidx.compose.ui.graphics.Path().apply {
-            moveTo(size.width*.08f,size.height*.5f)
-            cubicTo(size.width*.22f,size.height*.12f,size.width*.36f,size.height*.12f,size.width*.5f,size.height*.5f)
-            cubicTo(size.width*.64f,size.height*.88f,size.width*.78f,size.height*.88f,size.width*.92f,size.height*.5f)
-            cubicTo(size.width*.78f,size.height*.12f,size.width*.64f,size.height*.12f,size.width*.5f,size.height*.5f)
-            cubicTo(size.width*.36f,size.height*.88f,size.width*.22f,size.height*.88f,size.width*.08f,size.height*.5f)
-        }
-        drawPath(path,Color.White,style=androidx.compose.ui.graphics.drawscope.Stroke(
-            width=1.8.dp.toPx(),cap=androidx.compose.ui.graphics.StrokeCap.Round,join=androidx.compose.ui.graphics.StrokeJoin.Round))
-    }
-}
-
-@Composable
-private fun PlayerDeckGlyph(symbol: Symbol, modifier: Modifier = Modifier) {
-    val color=LocalContentColor.current
-    Canvas(modifier) {
-        val w=size.width; val h=size.height
-        val stroke=androidx.compose.ui.graphics.drawscope.Stroke(1.8.dp.toPx(),
-            cap=androidx.compose.ui.graphics.StrokeCap.Round,join=androidx.compose.ui.graphics.StrokeJoin.Round)
-        val p=androidx.compose.ui.graphics.Path()
-        if(symbol==Symbol.Shuffle) {
-            p.moveTo(w*.12f,h*.28f);p.cubicTo(w*.38f,h*.28f,w*.6f,h*.72f,w*.88f,h*.72f)
-            p.moveTo(w*.12f,h*.72f);p.cubicTo(w*.38f,h*.72f,w*.6f,h*.28f,w*.88f,h*.28f)
-            drawPath(p,color,style=stroke)
-            drawLine(color,Offset(w*.72f,h*.56f),Offset(w*.88f,h*.72f),stroke.width,cap=stroke.cap)
-            drawLine(color,Offset(w*.88f,h*.72f),Offset(w*.72f,h*.88f),stroke.width,cap=stroke.cap)
-            drawLine(color,Offset(w*.72f,h*.12f),Offset(w*.88f,h*.28f),stroke.width,cap=stroke.cap)
-            drawLine(color,Offset(w*.88f,h*.28f),Offset(w*.72f,h*.44f),stroke.width,cap=stroke.cap)
-        } else {
-            p.moveTo(w*.2f,h*.36f);p.lineTo(w*.78f,h*.36f);p.lineTo(w*.78f,h*.2f)
-            p.moveTo(w*.78f,h*.36f);p.lineTo(w*.92f,h*.5f);p.lineTo(w*.78f,h*.64f)
-            p.moveTo(w*.8f,h*.64f);p.lineTo(w*.22f,h*.64f);p.lineTo(w*.22f,h*.8f)
-            p.moveTo(w*.22f,h*.64f);p.lineTo(w*.08f,h*.5f);p.lineTo(w*.22f,h*.36f)
-            drawPath(p,color,style=stroke)
-        }
-    }
-}
-
-/** Queue list edge fade: subtle 18dp top (scrolled) + 48dp bottom DstIn mask, no solid overlays. */
-private fun Modifier.queueEdgeFade(showTop: Boolean) = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
-  val top = androidx.compose.ui.geometry.Size(size.width, 18.dp.toPx())
-  val bottom = androidx.compose.ui.geometry.Size(size.width, 48.dp.toPx())
-  val start = Offset(0f, size.height - bottom.height)
-  val fadeIn = Brush.verticalGradient(listOf(Color.Transparent, Color.Black), startY = 0f, endY = top.height)
-  val fadeOut = Brush.verticalGradient(listOf(Color.Black, Color.Transparent), startY = start.y, endY = size.height)
-  onDrawWithContent {
-   drawContent()
-    if (showTop) drawRect(fadeIn, size = top, blendMode = BlendMode.DstIn)
-   drawRect(fadeOut, topLeft = start, size = bottom, blendMode = BlendMode.DstIn)
-  }
-}
-
-private fun Modifier.fadeEdges() = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
-  val top = androidx.compose.ui.geometry.Size(size.width, size.height * .035f)
-  val bottom = androidx.compose.ui.geometry.Size(size.width, size.height * .04f)
-  val start = Offset(0f, size.height - bottom.height)
-  val fadeIn = Brush.verticalGradient(listOf(Color.Transparent, Color.Black))
-  val fadeOut = Brush.verticalGradient(listOf(Color.Black, Color.Transparent), startY=start.y, endY=size.height)
-  onDrawWithContent {
-   drawContent()
-   drawRect(fadeIn, size=top, blendMode=BlendMode.DstIn)
-   drawRect(fadeOut, topLeft=start, size=bottom, blendMode=BlendMode.DstIn)
-  }
-}
-
-@Composable
-private fun LyricsTimingControls(timing: LyricsTiming, spanMs: Long, update: (LyricsTiming) -> Unit) {
- Column(Modifier.fillMaxWidth().background(Color.White.copy(alpha=.07f), RoundedCornerShape(18.dp)).padding(12.dp)) {
-  Row(verticalAlignment=Alignment.CenterVertically) {
-   Text("Lyrics timing", Modifier.weight(1f), color=Color.White, style=MaterialTheme.typography.titleMedium)
-   TextButton(onClick={ update(LyricsTiming()) }) { Text("Reset", color=Color.White) }
-  }
-  TimingSteps("Delay", timing.delayMs.toLong(), timing, update, timing::stepDelay)
-  if (spanMs > 0) TimingSteps("Duration", timing.durationChangeMs(spanMs), timing, update) {
-   timing.stepDuration(it, spanMs)
-  }
-  Text("Positive delay shows lyrics later. Increase duration if lyrics gradually run ahead.",style=MaterialTheme.typography.bodySmall,color=Color.White.copy(alpha=.72f))
- }
-}
-
-@Composable
-private fun TimingSteps(label: String, valueMs: Long, timing: LyricsTiming, update: (LyricsTiming) -> Unit, step: (Int) -> LyricsTiming) {
- Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
-  Column(Modifier.weight(1f)) {
-   Text(label, color=Color.White, style=MaterialTheme.typography.labelLarge)
-   Text("%+.1f s".format(valueMs / 1000.0), color=Color.White, style=MaterialTheme.typography.bodyMedium)
-  }
-  for (direction in listOf(-1, 1)) {
-   val delta = "%+.1f s".format(direction * LyricsTiming.STEP_MS / 1000.0)
-   TextButton(onClick={ update(step(direction)) }, enabled=step(direction) != timing,
-    modifier=Modifier.semantics { contentDescription = label + " " + delta },
-    colors=ButtonDefaults.textButtonColors(contentColor=Color.White)) {
-    Text(delta)
-   }
-  }
- }
-}
