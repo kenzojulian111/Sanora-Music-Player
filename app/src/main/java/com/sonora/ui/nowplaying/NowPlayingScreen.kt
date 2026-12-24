@@ -393,7 +393,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
  val active by remember(lines, lyrics.synced, positionMs) {
   derivedStateOf(structuralEqualityPolicy()) { if (lyrics.synced) LrcParser.activeIndex(lines, positionMs()) else -1 }
  }
- val white=Color(0xFFF9F8FC);val muted=white.copy(alpha=if (theme == PlayerTheme.Vinyl) .84f else .65f)
+ val white=Color(0xFFF9F8FC);val muted=white.copy(alpha=if (theme == PlayerTheme.Vinyl || theme == PlayerTheme.Cassette) .84f else .65f)
  val reducedMotion = com.sonora.ui.theme.LocalReducedEffects.current
  val reducedLyricsMotion = LocalPersistentLyricsControls.current
  val dismiss = motion::close
@@ -460,14 +460,15 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
    BoxWithConstraints(Modifier.fillMaxSize().playerSheetGestures(motion) { !scroll.canScrollBackward }.navigationBarsPadding()
     .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))) {
    val wide = maxWidth > maxHeight && maxWidth >= 540.dp
-   val wideVinyl = wide && layout == PlayerTheme.Vinyl
+   val wideVinyl = wide && (layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette)
+   val cassette = layout == PlayerTheme.Cassette && !wide
    val poster = layout == PlayerTheme.Poster
    val rail = layout != PlayerTheme.Default && maxWidth >= 300.dp
    val widePoster = wide && poster
    val wideDefault = wide && layout == PlayerTheme.Default
    val curved = poster && (rail || wide)
-   val pane = if (wide) minOf(maxWidth * (if (layout == PlayerTheme.Vinyl) .52f else .46f), maxWidth - 320.dp) else maxWidth
-   val hero = if (wide) maxHeight else if (poster) maxHeight * .49f else if (layout == PlayerTheme.Vinyl) minOf(maxWidth * 1.28f, maxHeight * .63f) else (maxHeight - 416.dp).coerceIn(220.dp, maxOf(220.dp, maxWidth * 1.16f))
+   val pane = if (wide) minOf(maxWidth * (if (layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette) .52f else .46f), maxWidth - 320.dp) else maxWidth
+   val hero = if (wide) maxHeight else if (poster) maxHeight * .49f else if (layout == PlayerTheme.Cassette) maxHeight * .52f else if (layout == PlayerTheme.Vinyl) minOf(maxWidth * 1.28f, maxHeight * .63f) else (maxHeight - 416.dp).coerceIn(220.dp, maxOf(220.dp, maxWidth * 1.16f))
    val availableHeight = maxHeight
    val deck = if (wide) 0.dp else maxHeight - hero
    val side = maxOf(hero, pane)
@@ -517,6 +518,14 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
     // Artwork breath (spec §8.2): full size playing, eased down paused.
     val breathScale by animateFloatAsState(if (reducedMotion || p.playing) 1f else .89f,
      com.sonora.ui.theme.SonoraMotion.springFluid<Float>(), label = "artwork breath")
+    // Hi-Res badge follows the same rule as the library cards, with live
+    // source diagnostics as fallback for streamed tracks whose local Track
+    // row has no sample rate / bit depth recorded.
+    val hiResNow = track?.let {
+      com.sonora.ui.isHiResFlac(it.mimeType, it.bitDepth, it.sampleRate)
+    } == true || signal.source?.let {
+      com.sonora.ui.isHiResFlac(it.mimeType, it.bitsPerSample, it.sampleRate)
+    } == true
     if (curved) Box(Modifier.width(pane).height(hero)) {
      val seamClip = remember(artSeamPath) {
       androidx.compose.ui.graphics.Path().apply {
@@ -548,6 +557,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
        .semantics { contentDescription = "Now Playing artwork"; stateDescription = layout.name },
        alignment = if (wide) Alignment.TopCenter else Alignment.Center)
      }
+     if (hiResNow) HiResMark(Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 56.dp).then(controls))
      // Keep drawing and hit testing in artwork coordinates, above the sharp cover.
      PosterCurvedSeekbar(p.currentId, p.durationMs, positionMs, onSeek, Modifier.matchParentSize().then(controls), artSeamPath, wide)
      } else if (poster) Spacer(Modifier.width(pane).height(hero)) else Box(Modifier.width(pane).height(hero)) {
@@ -564,12 +574,12 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
         .then(if (layout == PlayerTheme.Default) Modifier.featherArtwork(outer=false) {
          if (reducedMotion) 1f else playerFade(motion.progress, .08f, .55f)
         } else Modifier)) {
-      if (layout == PlayerTheme.Vinyl) {
+      if (layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette) {
        val clearance = if (wide) Modifier else Modifier.statusBarsPadding()
         VinylDeck(bitmap, p.playing, Modifier.fillMaxSize().then(clearance), p.currentId, p.buffering || styles || section != 0, wide,
           if (dynamicArtworkTint) androidx.compose.ui.graphics.lerp(palette.container,palette.accent,.32f).copy(alpha=.07f) else Color.Transparent,
           progress = { if (p.durationMs > 0) positionMs().toFloat() / p.durationMs else 0f },
-          onPlayPause = { onToggle() })
+          onPlayPause = { onToggle() }, cassette = layout == PlayerTheme.Cassette)
       } else
       // Keep the image square while the visible crop morphs from the dock into the hero.
       PlayerCover(bitmap, Modifier.matchParentSize().wrapContentSize(unbounded = true).size(side).graphicsLayer {
@@ -583,6 +593,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
       // The shared PlayerBackdrop owns readability scrims. Keeping a second
       // top gradient on the sharp cover creates the dark band/seam reported
       // above bright artwork.
+      if (hiResNow) HiResMark(Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 56.dp).then(controls))
      }
     }
    }
@@ -684,7 +695,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
     val panelSize = if (widePoster) Modifier.fillMaxHeight().verticalScroll(scroll)
      else Modifier.heightIn(min=deck.coerceAtLeast(0.dp))
     Column(Modifier.fillMaxWidth().then(panelSize).then(controls)
-     .padding(horizontal=if (poster) 20.dp else if (wide || layout == PlayerTheme.Vinyl) 16.dp else 28.dp)
+     .padding(horizontal=if (poster) 20.dp else if (wide || layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette) 16.dp else 28.dp)
      .padding(bottom=if (widePoster) 2.dp else 8.dp),verticalArrangement=Arrangement.SpaceBetween) {
     val source=signal.source
     val format=if(source!=null && source.sampleRate>0) buildList {
@@ -714,12 +725,12 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
         var titleOverflow by remember(title) { mutableStateOf(false) }
          Text(title, Modifier.then(if(titleOverflow) Modifier.textRightEdgeFade() else Modifier).posterLine(reveal, false).basicMarquee(),
           style=if (poster && !wide) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleLarge, fontWeight=FontWeight.Bold,
-            fontSize=if (poster) 21.sp else if (wideVinyl || layout == PlayerTheme.Vinyl) 22.sp else 20.sp,
+            fontSize=if (poster) 21.sp else if (wideVinyl || layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette) 22.sp else 20.sp,
            maxLines=1, color=white,
           onTextLayout={ titleOverflow=it.didOverflowWidth })
         Text(artist, Modifier.posterLine(reveal, true).basicMarquee(initialDelayMillis=2400), style=MaterialTheme.typography.titleMedium,
-        fontSize=if (layout == PlayerTheme.Vinyl || poster) 14.sp else 18.sp, fontWeight=FontWeight.Medium, maxLines=1, color=muted)
-        if (poster || layout == PlayerTheme.Vinyl) {
+        fontSize=if (layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette || poster) 14.sp else 18.sp, fontWeight=FontWeight.Medium, maxLines=1, color=muted)
+        if (poster || layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette) {
          Text(playingFrom, Modifier.padding(top=2.dp),
           style=MaterialTheme.typography.labelMedium, color=muted.copy(alpha=.78f), maxLines=1, overflow=TextOverflow.Ellipsis)
         }
@@ -764,7 +775,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
       metadata()
      }
      if (!widePoster) Column {
-      if(!curved && (lines.isNotEmpty() || (rail && layout == PlayerTheme.Vinyl))) {
+      if(!curved && (lines.isNotEmpty() || (rail && (layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette)))) {
          Row(Modifier.fillMaxWidth().padding(end=if (rail && !poster) 68.dp else 0.dp).clickable { section=1 }
         .padding(vertical=if (wide) 6.dp else 10.dp), verticalAlignment=Alignment.CenterVertically,
         horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -791,7 +802,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
      IconButton(onToggle,Modifier.size(72.dp).semantics {contentDescription=if(p.playing) "Pause playback" else "Start playback"}) {Glyph(if(p.playing) Symbol.Pause else Symbol.Play,Modifier.size(48.dp))}
      SkipButton(Symbol.Next, onNext, 34.dp, Modifier.size(58.dp))
     }
-     if (layout != PlayerTheme.Vinyl) Box { HardwareVolume(compact=widePoster) }
+     if (layout != PlayerTheme.Vinyl && layout != PlayerTheme.Cassette) Box { HardwareVolume(compact=widePoster) }
     Column(Modifier.fillMaxWidth().padding(bottom=if (widePoster) 0.dp else 12.dp),
      verticalArrangement=Arrangement.spacedBy(if (widePoster) 0.dp else 10.dp)) {
      Row(Modifier.fillMaxWidth().padding(top=if (wide) 0.dp else 4.dp),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically) {
@@ -830,7 +841,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
      cover()
        if (widePoster) {
         Box(Modifier.weight(1f).fillMaxHeight().safeDrawingPadding()) { panel() }
-       } else Column(Modifier.weight(1f).fillMaxHeight().padding(end=if(rail) 72.dp else 0.dp).then(if (layout == PlayerTheme.Vinyl) Modifier.topChromeInsets().padding(top=52.dp) else Modifier.topChromeInsets()).verticalScroll(scroll), verticalArrangement=Arrangement.Center) { panel() }
+       } else Column(Modifier.weight(1f).fillMaxHeight().padding(end=if(rail) 72.dp else 0.dp).then(if (layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette) Modifier.topChromeInsets().padding(top=52.dp) else Modifier.topChromeInsets()).verticalScroll(scroll), verticalArrangement=Arrangement.Center) { panel() }
     }
       if (rail && !poster) Box(Modifier.align(Alignment.CenterEnd)
        .padding(end = 14.dp).then(controls)) { railButtons() }
@@ -845,7 +856,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
        Box(Modifier.fillMaxWidth().offset(y=if (poster) (-28).dp else 0.dp)) { panel() }
       }
         if (rail && !poster) Box(Modifier.align(Alignment.TopEnd)
-        .padding(top = if (layout == PlayerTheme.Vinyl) (hero - 120.dp).coerceAtLeast(120.dp) else 12.dp, end = 14.dp).then(controls)) { railButtons() }
+        .padding(top = if (layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette) (hero - 120.dp).coerceAtLeast(120.dp) else 12.dp, end = 14.dp).then(controls)) { railButtons() }
     }
    }
     if (layout == PlayerTheme.Video && theme == PlayerTheme.Video) {
@@ -853,7 +864,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
       key(session) { VideoModeSurface(session, p.title, p.artist, p.durationMs, onPrevious, onNext) }
      }
     }
-    Column(Modifier.width(if (wide && layout == PlayerTheme.Vinyl) maxWidth - pane else pane).align(if (wide && layout == PlayerTheme.Vinyl) Alignment.TopEnd else Alignment.TopStart).then(controls),
+    Column(Modifier.width(if (wide && (layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette)) maxWidth - pane else pane).align(if (wide && layout == PlayerTheme.Vinyl) Alignment.TopEnd else Alignment.TopStart).then(controls),
      horizontalAlignment=Alignment.CenterHorizontally) {
      Box(Modifier.fillMaxWidth().statusBarsPadding().height(24.dp),contentAlignment=Alignment.Center) {
       Box(Modifier.width(36.dp).height(4.dp).clip(CircleShape).background(white.copy(alpha=.28f)))

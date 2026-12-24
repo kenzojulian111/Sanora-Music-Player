@@ -21,6 +21,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.pager.*
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.sonora.ui.Glyph
@@ -46,6 +47,7 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.semantics.Role
@@ -60,11 +62,10 @@ import com.sonora.ui.components.dockGlass
 import com.sonora.ui.components.backdrop.backdrops.rememberLayerBackdrop
 import com.sonora.ui.components.backdrop.backdrops.layerBackdrop
 import com.sonora.ui.theme.LocalReducedEffects
+import com.sonora.ui.theme.MotionTokens
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 
-private val discCache = android.util.LruCache<DiscTexture, ImageBitmap>(2)
-
-private data class DiscTexture(val edge: Int, val density: Float, val tint: Color) {
+private data class DiscTexture(val edge: Int, val density: Float) {
     fun render(): ImageBitmap {
         val disc = ImageBitmap(edge, edge)
         val bounds = androidx.compose.ui.geometry.Size(edge.toFloat(), edge.toFloat())
@@ -72,18 +73,16 @@ private data class DiscTexture(val edge: Int, val density: Float, val tint: Colo
             // The artwork is the rotating disc face. Cache only the subtle,
             // stationary groove/specular overlay so it never masks the cover.
             drawGrooves()
-            if (tint.alpha > 0f) drawCircle(tint.copy(alpha = tint.alpha * .12f))
             drawCircle(Color.Black.copy(alpha = .22f), style = androidx.compose.ui.graphics.drawscope.Stroke(edge * .009f))
             drawCircle(Color.White.copy(alpha = .20f), style = androidx.compose.ui.graphics.drawscope.Stroke(edge * .0025f))
         }
         disc.prepareToDraw()
-        discCache.put(this, disc)
         return disc
     }
 }
 
 @Composable
-internal fun PlayerCover(cover: Bitmap?, modifier: Modifier) {
+internal fun PlayerCover(cover: Bitmap?, modifier: Modifier, alignment: Alignment = Alignment.Center) {
     val reduced = LocalReducedEffects.current
     AnimatedContent(
         targetState = cover,
@@ -95,7 +94,7 @@ internal fun PlayerCover(cover: Bitmap?, modifier: Modifier) {
         },
         label = "artwork track transition",
     ) { artwork ->
-        CoverBitmap(artwork, Modifier.fillMaxSize(), 0.dp)
+        CoverBitmap(artwork, Modifier.fillMaxSize(), 0.dp, alignment)
     }
 }
 
@@ -103,7 +102,7 @@ internal fun platterAngle(angle: Float, elapsedNs: Long, speed: Float): Float =
     (angle + elapsedNs.coerceIn(0L, 50_000_000L) * 45f / 1_000_000_000f * speed) % 360f
 
 @Composable
-internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, trackId: String? = null, suspended: Boolean = false, wide: Boolean = false, tint: Color = Color.Transparent, progress: () -> Float = { 0f }, onPlayPause: () -> Unit = {}) {
+internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, trackId: String? = null, suspended: Boolean = false, wide: Boolean = false, tint: Color = Color.Transparent, progress: () -> Float = { 0f }, onPlayPause: () -> Unit = {}, cassette: Boolean = false) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val reduced = LocalReducedEffects.current
     val haptic = LocalHapticFeedback.current
@@ -124,18 +123,18 @@ internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, tra
         animationSpec = spring(dampingRatio = 0.55f, stiffness = 500f),
         label = "vinyl tap dip",
     )
-    var angle by rememberSaveable { mutableFloatStateOf(0f) }
+    val angleState = rememberSaveable { mutableFloatStateOf(0f) }
     // Platter spin is the Vinyl layout's core motion: it follows playback
     // state only, not the reduced-effects gate. A visual brake/impulse layer
     // sits on top for touch interaction — it never touches :core-audio.
     val speed = animateFloatAsState(if (playing && !suspended) 1f else 0f,
-        if (reduced) tween(0) else spring(dampingRatio = if (playing) 0.72f else 0.55f, stiffness = 260f), label = "platter speed")
-    val spinning by remember { derivedStateOf { speed.value > 0f } }
+        if (reduced) tween(0) else if (playing) MotionTokens.PlatterStart else MotionTokens.PlatterStop, label = "platter speed")
+    val spinning by remember { derivedStateOf(structuralEqualityPolicy()) { speed.value > 0f && brake > 0f } }
     LaunchedEffect(lifecycle, spinning, suspended) {
         if (spinning && !suspended) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var previous = withFrameNanos { it }
             while (true) withFrameNanos { now ->
-                angle = platterAngle(angle, now - previous, speed.value * brake * impulse.value)
+                angleState.floatValue = platterAngle(angleState.floatValue, now - previous, speed.value * brake * impulse.value)
                 previous = now
             }
         }
@@ -170,7 +169,7 @@ internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, tra
                 impulse.animateTo(1.28f, tween(90, easing = FastOutLinearInEasing))
                 delay(420)
                 if (impulsePrevId == trackId) {
-                    impulse.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 180f))
+                    impulse.animateTo(1f, MotionTokens.PlatterImpulse)
                 }
             }
         }
@@ -197,51 +196,190 @@ internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, tra
     }
     BoxWithConstraints(modifier.clipToBounds()) {
         val span = minOf(maxWidth, maxHeight)
-        val diameter = minOf(maxHeight * .997f, maxWidth * if (wide) 1.02f else 1.22f)
-        val centerX = if (wide) maxWidth * .245f else maxWidth * .17f
+        // Cassette geometry (portrait only; wide keeps the single deck):
+        // shell window with a large supply reel lower-left and a smaller
+        // take-up reel upper-right carrying the artwork label. All pieces
+        // share the one draw-phase rotation state above; tape-path radii
+        // are derived from progress() in the draw phase, never composition.
+        val diameter = if (cassette && !wide) minOf(maxHeight * .62f, maxWidth * 1.08f)
+            else minOf(maxHeight * .997f, maxWidth * if (wide) 1.02f else 1.22f)
+        val centerX = if (wide) maxWidth * .245f else if (cassette) maxWidth * .26f else maxWidth * .17f
+        val centerY = if (cassette && !wide) maxHeight * .72f else maxHeight * .5f
         val pivotX = if (wide) .925f else .9f
         Box(Modifier.fillMaxSize()) {
-            Box(Modifier.align(Alignment.Center).absoluteOffset(x = centerX - this@BoxWithConstraints.maxWidth / 2)
+            if (cassette && !wide) {
+                val u = this@BoxWithConstraints.maxWidth * .55f
+                // Fractions only here; resolved to pixels inside the Canvas
+                // draw scope below (maxWidth/maxHeight are not in scope there).
+                val supplyF = Offset(.26f, .72f)
+                val takeupF = Offset(.88f, .20f)
+                val guideF = Offset(.52f, .46f)
+                // Shell + window + tape path: static, drawn once per layout.
+                Canvas(Modifier.matchParentSize()) {
+                    val shell = Path().apply {
+                        moveTo(size.width * .02f, size.height * .34f)
+                        lineTo(size.width * .98f, size.height * .02f)
+                        lineTo(size.width * .98f, size.height * .66f)
+                        lineTo(size.width * .02f, size.height * .98f)
+                        close()
+                    }
+                    drawPath(shell, Color(0xFF15171D).copy(alpha = .92f))
+                    drawPath(shell, Color.White.copy(alpha = .16f), style = Stroke(1.dp.toPx()))
+                    val window = Path().apply {
+                        moveTo(size.width * .10f, size.height * .30f)
+                        lineTo(size.width * .90f, size.height * .06f)
+                        lineTo(size.width * .90f, size.height * .58f)
+                        lineTo(size.width * .10f, size.height * .82f)
+                        close()
+                    }
+                    drawPath(window, Color.Black.copy(alpha = .38f))
+                    drawPath(window, Color.White.copy(alpha = .10f), style = Stroke(1.dp.toPx()))
+                    // Tape path (supply -> guide -> take-up); radii animate
+                    // with progress in the draw phase via the reel layers.
+                    fun at(f: Offset) = Offset(size.width * f.x, size.height * f.y)
+                    val supply = at(supplyF); val guide = at(guideF); val takeup = at(takeupF)
+                    val tape = Path().apply {
+                        moveTo(supply.x + 14.dp.toPx(), supply.y - 6.dp.toPx())
+                        lineTo(guide.x - 10.dp.toPx(), guide.y + 4.dp.toPx())
+                        lineTo(takeup.x - 12.dp.toPx(), takeup.y + 18.dp.toPx())
+                    }
+                    drawPath(tape, Color(0xFF7A4A21), style = Stroke(3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    drawCircle(Color(0xFF2A2E36), 7.dp.toPx(), guide)
+                    drawCircle(Color.White.copy(alpha = .35f), 2.dp.toPx(), guide + Offset(-2.dp.toPx(), -2.dp.toPx()))
+                }
+                // Take-up reel (upper right) + artwork label, rotating.
+                Box(Modifier.align(Alignment.TopEnd).absoluteOffset(x = -this@BoxWithConstraints.maxWidth * .10f, y = this@BoxWithConstraints.maxHeight * .04f)
+                    .requiredSize(u).testTag("cassette-takeup")
+                    .graphicsLayer { shape = CircleShape; scaleX = vinylScale; scaleY = vinylScale },
+                    contentAlignment = Alignment.Center) {
+                    val density2 = LocalDensity.current
+                    val texture2 = remember(u, density2.density) {
+                        DiscTexture(with(density2) { u.roundToPx().coerceIn(1, 1024) }, density2.density)
+                    }
+                    val disc2 by produceState<ImageBitmap?>(null, texture2) {
+                        value = withContext(Dispatchers.Default) { texture2.render() }
+                    }
+                    Canvas(Modifier.fillMaxSize()) {
+                        // Thin brown tape pack ring around the hub; the hub
+                        // and artwork label carry the visual weight (reference).
+                        val p = if (reduced) .5f else progress().coerceIn(0f, 1f)
+                        val packR = size.minDimension * (.34f + .10f * p)
+                        for (k in 0..7) {
+                            val r = packR - k * 1.6.dp.toPx()
+                            drawCircle(Color(0xFF9A7448).copy(alpha = .85f - k * .07f), r, center, style = Stroke(1.dp.toPx()))
+                        }
+                    }
+                    // Rotating take-up hub: brushed-metal reel with six
+                    // spokes. The artwork label sits inside it (reference).
+                    Canvas(Modifier.matchParentSize().graphicsLayer { rotationZ = angleState.floatValue }) {
+                        val c = center
+                        val r = size.minDimension * .36f
+                        drawCircle(
+                            Brush.sweepGradient(
+                                listOf(Color(0xFFF4F7FA), Color(0xFF9AA2AE), Color(0xFFD6DCE5), Color(0xFF6E7682), Color(0xFFF4F7FA)),
+                                center = c,
+                            ), r, c)
+                        drawCircle(Color(0xFF565E6A).copy(alpha = .55f), r * .86f, c, style = Stroke(1.dp.toPx()))
+                        for (i in 0 until 6) {
+                            val a = (i * 60f) * (Math.PI / 180f).toFloat()
+                            val inner = c + Offset(kotlin.math.cos(a) * r * .30f, kotlin.math.sin(a) * r * .30f)
+                            val outer = c + Offset(kotlin.math.cos(a) * r * .92f, kotlin.math.sin(a) * r * .92f)
+                            drawLine(Color(0xFF2B3038), inner, outer, strokeWidth = r * .09f, cap = StrokeCap.Round)
+                        }
+                        drawCircle(Color(0xFFE8ECF3), r * .30f, c)
+                        drawCircle(Color.Black, r * .12f, c)
+                    }
+                    PlayerCover(cover, Modifier.fillMaxSize(.52f).graphicsLayer {
+                        rotationZ = angleState.floatValue
+                        shape = CircleShape
+                        clip = true
+                    })
+                    Spacer(Modifier.matchParentSize()
+                        .graphicsLayer { alpha = 0.55f + 0.45f * brake }
+                        .drawWithCache {
+                            val bounds2 = IntSize(size.width.toInt(), size.height.toInt())
+                            val sheen2 = Brush.sweepGradient(
+                                listOf(Color.White.copy(alpha = .10f), Color.Transparent, Color.Black.copy(alpha = .16f), Color.Transparent),
+                                center = Offset(size.width / 2f, size.height / 2f),
+                            )
+                            onDrawBehind {
+                                disc2?.let { drawImage(it, dstSize = bounds2) }
+                                drawCircle(sheen2)
+                            }
+                        })
+                    Canvas(Modifier.size(14.dp)) {
+                        drawCircle(Color(0xFFD9DEE7), size.minDimension * .5f)
+                        drawCircle(Color.Black, size.minDimension * .22f)
+                    }
+                }
+                // Supply reel (lower left, the main disc below): pack shrink
+                // is drawn by the overlay spacer under the main disc.
+            }
+            Box(Modifier.align(Alignment.Center).absoluteOffset(x = centerX - this@BoxWithConstraints.maxWidth / 2, y = centerY - this@BoxWithConstraints.maxHeight / 2)
                 .requiredSize(diameter).testTag("vinyl-disc")
                 .graphicsLayer { shadowElevation = 8.dp.toPx(); shape = CircleShape; scaleX = vinylScale; scaleY = vinylScale }
                 .clickable(interactionSource = interactionSource, indication = null, onClick = { }),
                 contentAlignment = Alignment.Center) {
                 val density = LocalDensity.current
-                val texture = DiscTexture(with(density) { diameter.roundToPx().coerceIn(1, 1024) }, density.density, tint)
-                val disc by produceState(discCache.get(texture), texture) {
-                    value = discCache.get(texture) ?: withContext(Dispatchers.Default) { texture.render() }
+                val texture = remember(diameter, density.density) {
+                    DiscTexture(with(density) { diameter.roundToPx().coerceIn(1, 1024) }, density.density)
                 }
-                Canvas(Modifier.matchParentSize()) {
-                    val image = disc
-                    if (image != null) drawImage(image, dstSize = IntSize(size.width.toInt(), size.height.toInt()))
-                    else drawCircle(Color(0xFF111113))
+                val disc by produceState<ImageBitmap?>(null, texture) {
+                    value = withContext(Dispatchers.Default) { texture.render() }
                 }
-                PlayerCover(cover, Modifier.fillMaxSize().graphicsLayer {
-                    rotationZ = angle
+                if (!cassette) PlayerCover(cover, Modifier.fillMaxSize().graphicsLayer {
+                    rotationZ = angleState.floatValue
                     shape = CircleShape
                     clip = true
-                })
-                Canvas(Modifier.matchParentSize().graphicsLayer { alpha = 0.55f + 0.45f * brake }) {
-                    val image = disc
-                    if (image != null) drawImage(image, dstSize = IntSize(size.width.toInt(), size.height.toInt()))
-                    // Fine stationary rainbow sheen over the moving artwork.
+                }) else Canvas(Modifier.fillMaxSize()) {
+                    // Supply reel: brushed-metal hub with spokes; the brown
+                    // tape pack is a thin ring that shrinks with progress
+                    // (reference: big metal reel, tape only at the rim).
+                    val p = if (reduced) .5f else progress().coerceIn(0f, 1f)
+                    val r = size.minDimension * .48f
                     drawCircle(
-                        Brush.linearGradient(
+                        Brush.sweepGradient(
+                            listOf(Color(0xFFF4F7FA), Color(0xFF9AA2AE), Color(0xFFD6DCE5), Color(0xFF6E7682), Color(0xFFF4F7FA)),
+                            center = center,
+                        ), r, center)
+                    for (i in 0 until 6) {
+                        val a = (i * 60f) * (Math.PI / 180f).toFloat()
+                        val inner = center + Offset(kotlin.math.cos(a) * r * .18f, kotlin.math.sin(a) * r * .18f)
+                        val outer = center + Offset(kotlin.math.cos(a) * r * .92f, kotlin.math.sin(a) * r * .92f)
+                        drawLine(Color(0xFF2B3038), inner, outer, strokeWidth = r * .07f, cap = StrokeCap.Round)
+                    }
+                    val packR = r * (.97f - .22f * p)
+                    for (k in 0..9) {
+                        val rr = packR - k * 1.8.dp.toPx()
+                        if (rr > r * .55f) drawCircle(Color(0xFF9A7448).copy(alpha = .9f - k * .06f), rr, center, style = Stroke(1.dp.toPx()))
+                    }
+                    drawCircle(Color(0xFFE8ECF3), r * .16f, center)
+                    drawCircle(Color.Black, r * .07f, center)
+                }
+                Spacer(Modifier.matchParentSize()
+                    .graphicsLayer { alpha = 0.55f + 0.45f * brake }
+                    .drawWithCache {
+                        val bounds = IntSize(size.width.toInt(), size.height.toInt())
+                        val sheen = Brush.linearGradient(
                             0f to Color(0xFF7CE6FF).copy(alpha = .055f),
                             .34f to Color.Transparent,
                             .68f to Color(0xFFE3C57E).copy(alpha = .045f),
                             1f to Color(0xFFB68BFF).copy(alpha = .055f),
                             start = Offset(size.width * .08f, size.height * .12f),
                             end = Offset(size.width * .92f, size.height * .88f),
-                        ),
-                    )
-                }
+                        )
+                        onDrawBehind {
+                            disc?.let { drawImage(it, dstSize = bounds) }
+                            if (tint.alpha > 0f) drawCircle(tint.copy(alpha = tint.alpha * .12f))
+                            drawCircle(sheen)
+                        }
+                    })
                 Canvas(Modifier.size(4.dp).testTag("vinyl-spindle")) {
                     drawCircle(Color.LightGray, size.width * .5f)
                     drawCircle(Color.Black, size.width * .3f)
                 }
             }
-            Canvas(Modifier.fillMaxSize().graphicsLayer {
+            if (!cassette) Canvas(Modifier.fillMaxSize().graphicsLayer {
                 transformOrigin = TransformOrigin(pivotX, .13f)
                 val groove = if (reduced) 0f else progress().coerceIn(0f, 1f)
                 rotationZ = arm.value + 6f * groove * (1f - lift.value)
@@ -293,10 +431,11 @@ internal fun PlayerThemeSheet(applied: PlayerTheme, cover: Bitmap?, title: Strin
                         .border(2.dp, if (index == pager.currentPage) Color.White else Color.Transparent, shape)) {
                         CoverBitmap(cover, Modifier.fillMaxWidth().fillMaxHeight(if (theme == PlayerTheme.Default) .65f else 1f), 0.dp)
                         Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(
-                            Color.Black.copy(if (theme == PlayerTheme.Vinyl) .32f else .04f),
+                            Color.Black.copy(if (theme == PlayerTheme.Vinyl || theme == PlayerTheme.Cassette) .32f else .04f),
                             Color.Transparent, Color.Black.copy(.62f),
                         ))))
                         if (theme == PlayerTheme.Vinyl) VinylDeck(cover, true, Modifier.fillMaxWidth().height(height * .58f), suspended = true)
+                        if (theme == PlayerTheme.Cassette) VinylDeck(cover, true, Modifier.fillMaxWidth().height(height * .58f), suspended = true, cassette = true)
                         if (theme == PlayerTheme.Video) Column(Modifier.align(Alignment.Center), horizontalAlignment=Alignment.CenterHorizontally) {
                             Text("VIDEO", color=Color.White, style=MaterialTheme.typography.titleLarge)
                             Text(if (videoAvailable == false) "No music video available" else "Music video", color=Color.White.copy(.72f), style=MaterialTheme.typography.labelSmall)
