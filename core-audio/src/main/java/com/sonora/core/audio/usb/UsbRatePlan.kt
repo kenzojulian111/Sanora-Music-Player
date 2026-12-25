@@ -50,13 +50,8 @@ object UsbRatePlan {
             if (terminal.direction != UsbAudioTerminal.Direction.INPUT || terminal.type != 0x0101) continue
             for (format in stream.formats) {
                 if (format.formatType != 1 || format.channels != 2 || !format.accepts(rateHz)) continue
-                val pcm = when (format.subslotSize) {
-                    2 -> format.bitResolution == 16
-                    3 -> format.bitResolution == 24
-                    4 -> format.bitResolution == 24 || format.bitResolution == 32
-                    else -> false
-                }
-                if (pcm && fits(info.speed, stream, format, rateHz)) return UsbRateChoice(stream, format, rateHz)
+                if (UsbPcmFormat.from(format) == null) continue
+                if (fits(info.speed, stream, format, rateHz)) return UsbRateChoice(stream, format, rateHz)
             }
         }
         return null

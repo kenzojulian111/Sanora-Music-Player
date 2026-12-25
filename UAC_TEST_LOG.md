@@ -26,6 +26,7 @@ Hasil berlaku untuk worktree `feat/direct-usb-uac` di commit awal `b63cb1505eaaf
 | U4 | 2026-12-25 | AB13X (001F:0B21) | 1.0 | Stop manual | 8 × 8 | 25.140 s | — | PASS | 3143/3143 URB, unreaped 0, USB FD 0 → 0. |
 | U4 | 2026-12-25 | AB13X (001F:0B21) | 1.0 | Cabut saat nada | — | — | — | PASS | Konfirmasi manual pengguna, tidak ada Copy Report terpisah. |
 | U5 | 2026-12-25 | Fixture FS/HS | 1.0 | 44,1–192 kHz, 2/3/4 byte | 16.000 paket per kasus valid | Sintetis | Drift 0 | PASS unit/native | Uji fisik multi-rate menunggu DAC kedua di U14. |
+| U6 | 2026-12-25 | Fixture PCM | 1.0 | S16LE, S24_3LE, 24-in-32, S32LE | 24 sweep native | 1 s per sweep | — | PASS unit/native | Verifikasi fisik 24/32 bit menunggu DAC kedua di U14. |
 
 ## Keputusan U1 dan persiapan U2 · 25 Desember 2026
 
@@ -120,6 +121,10 @@ Checkpoint kode U3 `bf0853d25131481172da0bc979e9f2272cde7a45`. Hasil dari lapora
 Pada 576 kombinasi kecepatan, interval, rate dan ukuran subslot, 102 lolos batas kapasitas. Total 1.632.000 paket tanpa drift, termasuk pola FS 9 × 44 + 1 × 45. Pengujian mencakup penolakan rate di luar descriptor dan 30 pergantian sintetis dengan fade, drain, alt 0, SET/GET, alt aktif dan fade masuk. Urutan ini belum diuji pada perangkat multi-rate. Raw menjelaskan batas tunggal AB13X 48000 Hz.
 
 `./gradlew.bat testDebugUnitTest assembleDebug` lulus (134 core + 259 app). MSVC dan executable arm64 Android lulus tanpa mengakses DAC. Pemeriksaan diff lulus.
+
+## U6 — Format PCM
+
+Tes byte-exact mencakup batas negatif dan positif, nol, endian, saturasi, nilai non-finite, serta sweep sintetis −35 dB dengan ramp 20 ms. Pada UAC 24-in-32, 24 bit valid rata kiri dengan byte rendah nol (`00 LL MM HH`). Sebutan ALSA S24_LE untuk data rata kanan perlu dibedakan dari susunan di kabel. Pemetaan descriptor diuji pada 204 kombinasi. Keempat format lulus MSVC dan executable arm64 Android. Build debug dan 397 tes JVM lulus (138 core + 259 app), diff bersih. Tidak ada suara dikirim.
 
 ## Catatan reproduksi U1
 

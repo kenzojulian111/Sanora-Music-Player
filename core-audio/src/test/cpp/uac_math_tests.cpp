@@ -1,12 +1,15 @@
 #include "feedback.h"
 #include "packet_sizer.h"
 #include "../../main/cpp/usb_packet_plan.h"
+#include "../../main/cpp/usb_pcm_format.h"
 #include "../../main/cpp/usb_tone_queue.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 
 namespace {
 
@@ -91,6 +94,105 @@ void testPacketGuards() {
     auto multi = PacketPlan::create(hs, 1, 0x1400, 192000, 4, {192000});
     check(multi && multi->capacityBytes == 3072 && multi->nextBytes() == 192 &&
           !PacketPlan::create(hs, 2, 0x1400, 192000, 4, {192000}), "HS high-bandwidth transaction bits");
+}
+
+using sonora::uac::PcmFormat;
+using WireSample = std::array<uint8_t, 4>;
+
+struct PcmVector {
+    int bytes, bits;
+    WireSample minimum, maximum, minusOne, plusOne, pattern;
+};
+
+constexpr PcmVector pcmVectors[] = {
+    {2, 16, {0, 0x80}, {0xff, 0x7f}, {0xff, 0xff}, {1, 0}, {0x34, 0x12}},
+    {3, 24, {0, 0, 0x80}, {0xff, 0xff, 0x7f}, {0xff, 0xff, 0xff}, {1, 0, 0}, {0x56, 0x34, 0x12}},
+    {4, 24, {0, 0, 0, 0x80}, {0, 0xff, 0xff, 0x7f}, {0, 0xff, 0xff, 0xff}, {0, 1, 0, 0}, {0, 0x56, 0x34, 0x12}},
+    {4, 32, {0, 0, 0, 0x80}, {0xff, 0xff, 0xff, 0x7f}, {0xff, 0xff, 0xff, 0xff}, {1, 0, 0, 0}, {0x78, 0x56, 0x34, 0x12}},
+};
+
+void testPcmBytes() {
+    check(!PcmFormat::create(0, 0) && !PcmFormat::create(2, 24) && !PcmFormat::create(3, 16) &&
+          !PcmFormat::create(3, 32) && !PcmFormat::create(4, 20), "unsupported subslot/resolution");
+    for (const auto& v : pcmVectors) {
+        const auto pcm = PcmFormat::create(v.bytes, v.bits);
+        check(pcm && pcm->subslotBytes == v.bytes && pcm->bitResolution == v.bits, "descriptor PCM format");
+        const int step = 1 << (32 - v.bits);
+        const int high = INT32_MAX - (step - 1);
+        const auto verify = [&](int32_t input, int32_t decoded, const WireSample& wire) {
+            uint8_t dst[6];
+            std::fill_n(dst, 6, uint8_t{0xA5});
+            pcm->packI32(dst + 1, input);
+            check(dst[0] == 0xA5 && dst[v.bytes + 1] == 0xA5, "write exactly one unaligned subslot");
+            check(std::equal(wire.begin(), wire.begin() + v.bytes, dst + 1), "byte-exact PCM packing");
+            check(pcm->unpackI32(dst + 1) == decoded, "left-aligned signed I32 unpacking");
+        };
+        verify(0, 0, {});
+        verify(INT32_MIN, INT32_MIN, v.minimum);
+        verify(INT32_MAX, high, v.maximum);
+        verify(-step, -step, v.minusOne);
+        verify(step, step, v.plusOne);
+        verify(0x12345678, 0x12345678 & ~(step - 1), v.pattern);
+
+        const auto convert = [&](double value, const WireSample& wire) {
+            WireSample dst{};
+            pcm->packNormalized(dst.data(), value);
+            check(dst == wire, "normalized PCM rounding, clipping and silence");
+        };
+        const double half = 0.5 * step / 2147483648.0;
+        convert(half, v.plusOne);
+        convert(-half, v.minusOne);
+        convert(half * 0.99, {});
+        convert(-half * 0.99, {});
+        convert(1.0 - half, v.maximum);
+        convert(1.0, v.maximum);
+        convert(-1.0, v.minimum);
+        convert(2.0, v.maximum);
+        convert(-2.0, v.minimum);
+        convert(std::numeric_limits<double>::quiet_NaN(), {});
+        convert(std::numeric_limits<double>::infinity(), {});
+        convert(-std::numeric_limits<double>::infinity(), {});
+    }
+    const auto s16 = PcmFormat::create(2, 16);
+    const auto peak = [&](int db) {
+        WireSample dst{};
+        s16->packNormalized(dst.data(), std::pow(10.0, db / 20.0));
+        return s16->unpackI32(dst.data()) / 65536;
+    };
+    check(peak(-40) == 328 && peak(-35) == 583 && peak(-30) == 1036, "S16 software gain peaks");
+}
+
+// Offline synthetic stereo sweep from 100 Hz to 10 kHz in one second, with
+// opposite polarity on the right. No device or playback path is involved.
+void testPcmSweep() {
+    constexpr double gain = 0.01778279410038923;  // -35 dB
+    for (const auto& v : pcmVectors) {
+        const auto pcm = PcmFormat::create(v.bytes, v.bits);
+        const double halfLsb = std::ldexp(1.0, -v.bits);
+        for (int rate : {44100, 48000, 88200, 96000, 176400, 192000}) {
+            auto plan = PacketPlan::create(PacketSpeed::High, 1, 1024, rate, v.bytes, {rate});
+            check(pcm && plan, "synthetic sweep plan");
+            int frame = 0;
+            double peak = 0;
+            const int ramp = rate / 50;
+            for (int i = 0; i < plan->packetsPerSecond; ++i) {
+                const int bytes = plan->nextBytes();
+                for (int offset = 0; offset < bytes; offset += plan->frameBytes, ++frame) {
+                    const double t = static_cast<double>(frame) / rate;
+                    const double envelope = std::min({frame, rate - 1 - frame, ramp - 1}) / (ramp - 1.0);
+                    const double left = gain * envelope * std::sin(2 * std::acos(-1.0) * (100 * t + 4950 * t * t));
+                    uint8_t stereo[8];
+                    pcm->packNormalized(stereo, left);
+                    pcm->packNormalized(stereo + v.bytes, -left);
+                    const double decoded = pcm->unpackI32(stereo) / 2147483648.0;
+                    const double right = pcm->unpackI32(stereo + v.bytes) / 2147483648.0;
+                    check(std::abs(decoded - left) <= halfLsb && right == -decoded, "sweep within half an LSB");
+                    peak = std::max(peak, std::abs(decoded));
+                }
+            }
+            check(frame == rate && peak <= gain + halfLsb && peak >= gain * 0.999, "one-second -35 dB sweep");
+        }
+    }
 }
 
 void testFeedback() {
@@ -304,9 +406,11 @@ int main() {
     testPacketSizing();
     testPacketMatrix();
     testPacketGuards();
+    testPcmBytes();
+    testPcmSweep();
     testFeedback();
     testToneGain();
     testToneDurationAndStop();
     testToneQueue();
-    std::puts("PASS: packet sizing, synthetic feedback, 440 Hz PCM and fake URB queue (no USB I/O)");
+    std::puts("PASS: packet matrix, PCM bytes/sweeps, feedback, 440 Hz tone and fake URB queue (no USB I/O)");
 }
