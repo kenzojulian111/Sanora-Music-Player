@@ -43,3 +43,17 @@ SOFTWARE.
 - [Oboe](core-audio/src/main/cpp/vendor/oboe-1.11.2/LICENSE)
 - [Plus Jakarta Sans](app/src/main/assets/licenses/plus-jakarta-sans-ofl.txt)
 - [Roboto](app/src/main/assets/licenses/roboto-ofl.txt)
+
+## Direct USB research references (U1)
+
+Reviewed on 25 December 2026. These entries record source studies only. No files from these revisions were incorporated, adapted or linked in U1. The licenses below cover the reviewed project code. Bundled third-party materials may have separate terms.
+
+| Source | Revision | License | Subject |
+|---|---|---|---|
+| [MagosVox/libuac](https://github.com/MagosVox/libuac/tree/71d82fd14a1a93d28b0807c5744dfe901df9cf21) | 71d82fd14a1a93d28b0807c5744dfe901df9cf21 | MPL-2.0 | Packet sizing, clock controls and asynchronous feedback |
+| [ostrichbat2k/libusbdac](https://github.com/ostrichbat2k/libusbdac/tree/2c1adebf8e7baa3760ebbfa6d3d449bfad1b1187) | 2c1adebf8e7baa3760ebbfa6d3d449bfad1b1187 | GPL-3.0-or-later | UAC descriptor parsing and Media3 fallback |
+| [johnneerdael/usbdac](https://github.com/johnneerdael/usbdac/tree/f80af2701ef7bf253eddd18a77142ff9aad7d90c) | f80af2701ef7bf253eddd18a77142ff9aad7d90c | GPL-3.0-only | Android interface ownership, clock validation and volume safety |
+| [nExtCamera/libuac](https://github.com/nExtCamera/libuac/tree/17a6ba0a09309a6890ec338826de43a256f89813) | 17a6ba0a09309a6890ec338826de43a256f89813 | Apache-2.0 | File descriptor wrapping and capture lifecycle |
+| [libusb/libusb](https://github.com/libusb/libusb/tree/87a55632db62c9bdc58cd31d3ccfa673f1bb017f) | 87a55632db62c9bdc58cd31d3ccfa673f1bb017f | LGPL-2.1-or-later | Evaluated and excluded in favor of Android UsbDeviceConnection and native usbfs |
+
+MagosVox includes an MPL notice and separate Gradle wrapper attribution. The usbdac NOTICE records the Flick-derived code and its original MIT notice. The [U1 audit](docs/UAC_U1_AUDIT.md) records license conditions, exclusions and the approved scope for U3.

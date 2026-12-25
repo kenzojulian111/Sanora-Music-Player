@@ -205,6 +205,10 @@ Sources:
 
 This is layout and interaction inspiration, not a copy of their code. SONORA's playback stack is its own: an `EngineCoordinator` routes local FLAC to a native libFLAC engine (Direct PCM via AudioTrack, or AAudio via Oboe) in `core-audio`, with Media3 as the fallback for other sources, and the Qobuz, YouTube Music and BitChord-compatible addon clients are implemented in SONORA itself.
 
+## Acknowledgments & References
+
+The [Direct USB study](docs/UAC_U1_AUDIT.md) reviewed [MagosVox/libuac](https://github.com/MagosVox/libuac) for packet timing and feedback, [ostrichbat2k/libusbdac](https://github.com/ostrichbat2k/libusbdac) for descriptors and fallback, [johnneerdael/usbdac](https://github.com/johnneerdael/usbdac) for interface ownership and volume safety, and [nExtCamera/libuac](https://github.com/nExtCamera/libuac) for Android file descriptors. It also evaluated [libusb](https://github.com/libusb/libusb) for control transfers. U1 added no upstream code or dependencies. See the [reviewed revisions and licenses](THIRD_PARTY_NOTICES.md#direct-usb-research-references-u1) and [test log](UAC_TEST_LOG.md).
+
 ## License and contributions
 
 SONORA uses the [GNU GPL v3](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for component licenses. When reporting a playback issue, include your device model, Android version, source format, and active backend. Leave out personal library data and raw device logs.
