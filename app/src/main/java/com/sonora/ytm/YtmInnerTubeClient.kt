@@ -3,6 +3,7 @@ package com.sonora.ytm
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.sonora.data.readCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -73,7 +74,7 @@ class YtmInnerTubeClient(
                 .url("https://www.youtube.com/sw.js_data")
                 .header("User-Agent", WEB_USER_AGENT)
                 .build()
-            http.newCall(request).execute().use { it.body?.string() }
+            http.readCancellable(request).second
         } ?: return null
         // Anti-hijacking prefix, then plain nested arrays: the id is found by
         // shape (protobuf-in-base64) rather than by a path that would rot.
@@ -189,11 +190,9 @@ class YtmInnerTubeClient(
 
         val response = withRetry {
             withContext(Dispatchers.IO) {
-                http.newCall(builder.build()).execute().use { resp ->
-                    val text = resp.body?.string().orEmpty()
-                    if (resp.code != 200) throw IOException("Innertube $endpoint HTTP ${resp.code}")
-                    JsonParser.parseString(text).asJsonObject
-                }
+                val (code, text) = http.readCancellable(builder.build())
+                if (code != 200) throw IOException("Innertube $endpoint HTTP $code")
+                JsonParser.parseString(text).asJsonObject
             }
         }
         // Browse responses sometimes carry a fresher visitor id; adopt it only

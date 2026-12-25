@@ -57,6 +57,10 @@ data class ReadingOverride(val trackId:String,val token:String,val kana:String)
  @Upsert suspend fun putCachedLyrics(lyrics:CachedLyricsEntity)
  @Query("SELECT * FROM history") fun observeHistory(): Flow<List<PlayHistoryEntity>>
  @Query("SELECT * FROM history") suspend fun allHistory(): List<PlayHistoryEntity>
+ @Query("DELETE FROM history") suspend fun clearHistory()
+ @Query("DELETE FROM favorites") suspend fun clearFavorites()
+ @Query("DELETE FROM playlist_tracks") suspend fun clearPlaylistTracks()
+ @Query("DELETE FROM playlists") suspend fun clearPlaylists()
  @Upsert suspend fun putHistory(rows: List<PlayHistoryEntity>)
  @Query("SELECT trackId FROM favorites") fun observeFavorites(): Flow<List<String>>
  @Query("SELECT * FROM playlists ORDER BY pinned DESC,name") fun observePlaylists(): Flow<List<PlaylistEntity>>
@@ -86,7 +90,7 @@ data class ReadingOverride(val trackId:String,val token:String,val kana:String)
  @Query("DELETE FROM folders WHERE uri=:uri") suspend fun removeFolder(uri: String)
  @Query("DELETE FROM tracks WHERE id IN (:ids)") suspend fun remove(ids: List<String>)
 }
-@Database(entities=[TrackEntity::class,ScannedFolderEntity::class,PlayHistoryEntity::class,FavoriteEntity::class,PlaylistEntity::class,PlaylistTrackEntity::class,com.sonora.data.history.PlaybackHistoryEntity::class,CachedLyricsEntity::class,ReadingOverride::class,ImportedPlaylistEntity::class,ImportedPlaylistTrackEntity::class,DownloadRecord::class,YtmPlaylistCache::class],views=[AlbumEntity::class,ArtistEntity::class],version=12,exportSchema=true)
+@Database(entities=[TrackEntity::class,ScannedFolderEntity::class,PlayHistoryEntity::class,FavoriteEntity::class,PlaylistEntity::class,PlaylistTrackEntity::class,com.sonora.data.history.PlaybackHistoryEntity::class,CachedLyricsEntity::class,ReadingOverride::class,ImportedPlaylistEntity::class,ImportedPlaylistTrackEntity::class,DownloadRecord::class,YtmPlaylistCache::class],views=[AlbumEntity::class,ArtistEntity::class],version=13,exportSchema=true)
 abstract class LibraryDatabase: RoomDatabase() {
  abstract fun cache(): AppCacheDao
  abstract fun imports(): ImportDao
@@ -189,6 +193,12 @@ abstract class LibraryDatabase: RoomDatabase() {
     db.execSQL("ALTER TABLE playlists ADD COLUMN origin TEXT")
     // Completed WorkManager output URIs are recovered into the registry at launch.
     db.execSQL("UPDATE tracks SET isDownloaded = 0")
+   }
+  },object: androidx.room.migration.Migration(12,13) {
+   override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+    db.execSQL("ALTER TABLE playback_events ADD COLUMN genre TEXT NOT NULL DEFAULT ''")
+    db.execSQL("""UPDATE playback_events SET genre = COALESCE(
+       (SELECT genre FROM tracks WHERE tracks.id = playback_events.trackId), '')""")
    }
   })
  }

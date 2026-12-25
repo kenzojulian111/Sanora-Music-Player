@@ -9,11 +9,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.text.style.TextOverflow
+import com.sonora.ui.ProfileAvatar
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -53,7 +55,9 @@ import kotlinx.coroutines.withContext
  * channel switching through YouTube Music's own Accounts list.
  */
 @Composable
-internal fun YtmAccountSettings() {
+internal fun YtmAccountSettings(
+    profileName: String = "", profileAvatar: String? = null, profileHandle: String? = null, onProfile: (() -> Unit)? = null,
+) {
     val context = LocalContext.current
     val store = remember { YtmAuthStore(context) }
     val client = remember(store) { YtmInnerTubeClient(store) }
@@ -94,116 +98,145 @@ internal fun YtmAccountSettings() {
         }
     }
 
-    Text(
-        "Sign in with your Google account to play YouTube Music in SONORA, search its catalogue, and use its recommendations. " +
-            "Your login is encrypted on this device and never included in a backup.",
-        style = MaterialTheme.typography.bodySmall,
-    )
-    error?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-
-    sessions.forEach { session ->
-        val isActive = session.accountId == activeId
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        (session.activeProfile?.name ?: session.name.ifBlank { "Personal" }) +
-                            if (isActive) " · Active" else "",
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton({
-                        scope.launch {
-                            withContext(Dispatchers.IO) { store.removeAccount(session.accountId) }
+    val current = sessions.firstOrNull { it.accountId == activeId }
+    val channel = current?.activeProfile
+    val handle = channel?.handle?.takeIf { it.isNotBlank() } ?: profileHandle
+    SettingsCard("PROFILE") {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ProfileAvatar(channel?.avatarUrl ?: profileAvatar, Modifier.size(48.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(channel?.name?.takeIf { it.isNotBlank() } ?: current?.name?.takeIf { it.isNotBlank() }
+                    ?: profileName.ifBlank { "Local listener" }, style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (!handle.isNullOrBlank()) Text(handle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if (current == null) "Local profile" else "YouTube Music", style = MaterialTheme.typography.labelSmall)
+            }
+            if (current != null) {
+                TextButton({
+                    scope.launch {
+                        runCatching {
+                            withContext(Dispatchers.IO) { store.removeAccount(current.accountId) }
                             YtmStreamResolver.onSessionChanged()
+                            channels = emptyList()
                             refresh()
-                        }
-                    }) { Text("Remove") }
-                }
-                session.profiles.forEach { profile ->
+                        }.onFailure { if (it !is CancellationException) error = "Could not remove this account." }
+                    }
+                }) { Text("Sign out") }
+            } else if (onProfile != null) {
+                TextButton(onProfile) { Text("Edit") }
+            }
+        }
+    }
+    SettingsCard("YOUTUBE MUSIC", "Play, search and sync your library. Sign-ins are encrypted on this device and excluded from backups.") {
+        error?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+
+        if (sessions.isNotEmpty()) Text("Listen as", style = MaterialTheme.typography.titleSmall)
+        sessions.forEach { session ->
+            val isActive = session.accountId == activeId
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(
-                            selected = isActive && session.activeProfile?.profileId == profile.profileId,
-                            onClick = {
-                                scope.launch {
-                                    withContext(Dispatchers.IO) { store.select(session.accountId, profile.profileId) }
-                                    YtmStreamResolver.onSessionChanged()
-                                    refresh()
-                                }
-                            },
+                        Text(
+                            (session.activeProfile?.name ?: session.name.ifBlank { "Personal" }) +
+                                if (isActive) " · Active" else "",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f),
                         )
-                        Column(Modifier.weight(1f)) {
-                            Text(profile.name, style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                if (profile.isBrandAccount) "Brand channel" else "Personal account",
-                                style = MaterialTheme.typography.bodySmall,
+                        if (!isActive) TextButton({
+                            scope.launch {
+                                withContext(Dispatchers.IO) { store.removeAccount(session.accountId) }
+                                YtmStreamResolver.onSessionChanged()
+                                refresh()
+                            }
+                        }) { Text("Remove") }
+                    }
+                    session.profiles.forEach { profile ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(
+                                selected = isActive && session.activeProfile?.profileId == profile.profileId,
+                                onClick = {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) { store.select(session.accountId, profile.profileId) }
+                                        YtmStreamResolver.onSessionChanged()
+                                        channels = emptyList()
+                                        refresh()
+                                    }
+                                },
                             )
+                            Column(Modifier.weight(1f)) {
+                                Text(profile.name, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    if (profile.isBrandAccount) "Brand channel" else "Personal account",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
                         }
                     }
-                }
+            }
         }
-    }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(
-            { pageReady = false; loginMessage = null; loginMode = YtmWebSessionMode.SIGN_IN },
-            Modifier.fillMaxWidth(),
-        ) {
-            Text(if (sessions.isEmpty()) "Sign in to YouTube Music" else "Add account")
-        }
-        if (sessions.isNotEmpty()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    {
-                        pageReady = false
-                        loginMessage = null
-                        loginMode = YtmWebSessionMode.SWITCH_CHANNEL
-                    },
-                    Modifier.weight(1f),
-                ) { Text("Switch channel", maxLines = 1, softWrap = false) }
-                OutlinedButton(::loadChannels, Modifier.weight(1f)) {
-                    Text("My channels", maxLines = 1, softWrap = false)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                { pageReady = false; loginMessage = null; loginMode = YtmWebSessionMode.SIGN_IN },
+                Modifier.fillMaxWidth(),
+            ) {
+                Text(if (sessions.isEmpty()) "Sign in to YouTube Music" else "Add account")
+            }
+            if (sessions.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        {
+                            pageReady = false
+                            loginMessage = null
+                            loginMode = YtmWebSessionMode.SWITCH_CHANNEL
+                        },
+                        Modifier.weight(1f),
+                    ) { Text("Switch channel") }
+                    OutlinedButton(::loadChannels, Modifier.weight(1f)) {
+                        Text("My channels")
+                    }
                 }
             }
         }
-    }
-    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-    channels.forEach { channel ->
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(channel.name, style = MaterialTheme.typography.bodyMedium)
-                if (channel.subtitle.isNotBlank()) {
-                    Text(channel.subtitle, style = MaterialTheme.typography.bodySmall)
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        channels.forEach { channel ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(channel.name, style = MaterialTheme.typography.bodyMedium)
+                    if (channel.subtitle.isNotBlank()) {
+                        Text(channel.subtitle, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
+                TextButton({
+                    val account = sessions.firstOrNull { it.accountId == activeId } ?: return@TextButton
+                    val profile = YtmProfile(
+                        profileId = channel.pageId ?: channel.dataSyncId ?: "profile:${channel.name}",
+                        name = channel.name,
+                        pageId = channel.pageId,
+                        dataSyncId = channel.dataSyncId,
+                        authUser = account.activeProfile?.authUser,
+                        isBrandAccount = channel.pageId != null,
+                        avatarUrl = account.activeProfile?.avatarUrl,
+                        handle = account.activeProfile?.handle.orEmpty(),
+                    )
+                    scope.launch {
+                        withContext(Dispatchers.IO) { store.upsertChannel(account.accountId, profile) }
+                        YtmStreamResolver.onSessionChanged()
+                        refresh()
+                    }
+                }) { Text("Use") }
             }
+        }
+        if (sessions.size > 1) {
             TextButton({
-                val account = sessions.firstOrNull { it.accountId == activeId } ?: return@TextButton
-                val profile = YtmProfile(
-                    profileId = channel.pageId ?: channel.dataSyncId ?: "profile:${channel.name}",
-                    name = channel.name,
-                    pageId = channel.pageId,
-                    dataSyncId = channel.dataSyncId,
-                    authUser = account.activeProfile?.authUser,
-                    isBrandAccount = channel.pageId != null,
-                    avatarUrl = account.activeProfile?.avatarUrl,
-                    handle = account.activeProfile?.handle.orEmpty(),
-                )
                 scope.launch {
-                    withContext(Dispatchers.IO) { store.upsertChannel(account.accountId, profile) }
+                    withContext(Dispatchers.IO) { store.signOutAll() }
                     YtmStreamResolver.onSessionChanged()
+                    channels = emptyList()
                     refresh()
                 }
-            }) { Text("Use") }
+            }) { Text("Sign out of all accounts") }
         }
-    }
-    if (sessions.isNotEmpty()) {
-        TextButton({
-            scope.launch {
-                withContext(Dispatchers.IO) { store.signOutAll() }
-                YtmStreamResolver.onSessionChanged()
-                channels = emptyList()
-                refresh()
-            }
-        }) { Text("Sign out of all accounts") }
     }
 
     loginMode?.let { mode ->

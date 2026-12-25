@@ -39,7 +39,7 @@ internal fun albumTint(bitmap: Bitmap?): Color {
     if (bitmap == null) return Color.Black
     return key(bitmap) {
         coverTints[bitmap] ?: produceState(Color.Black) {
-            value = withContext(Dispatchers.Default) { PlayerArtwork.from(bitmap).palette.container }
+            value = withContext(Dispatchers.Default) { PlayerArtwork.paletteFor(bitmap).container }
             coverTints[bitmap] = value
         }.value
     }
@@ -88,7 +88,7 @@ internal fun AlbumCard(tracks: List<Track>, modifier: Modifier = Modifier, onCli
 @Composable
 internal fun CompactCover(track: Track, playing: Boolean) {
     Box {
-        CoverArt(track, Modifier.size(44.dp), cornerRadius = 7.dp, pixels = 320)
+        CoverArt(track, Modifier.size(44.dp), cornerRadius = 7.dp, pixels = 160)
         if (playing) SearchPlayingBars(Modifier.align(Alignment.Center))
     }
 }

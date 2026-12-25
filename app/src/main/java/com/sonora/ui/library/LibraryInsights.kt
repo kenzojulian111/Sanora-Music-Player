@@ -3,7 +3,7 @@ package com.sonora.ui.library
 import com.sonora.data.PlayHistoryEntity
 import com.sonora.data.Track
 
-data class ListeningRank(val name: String, val detail: String, val plays: Long, val track: Track)
+data class ListeningRank(val name: String, val detail: String, val plays: Long, val track: Track, val listenedMs: Long)
 data class ListeningInsights(
     val listenedMs: Long, val plays: Long, val song: ListeningRank?,
     val artist: ListeningRank?, val album: ListeningRank?,
@@ -12,21 +12,22 @@ data class ListeningInsights(
 /** Lifetime cards include history predating event analytics. */
 fun listeningInsights(tracks: List<Track>, history: List<PlayHistoryEntity>): ListeningInsights {
     val byId = tracks.associateBy { it.id }
-    val known = history.mapNotNull { h -> byId[h.trackId]?.let { h to it } }
+    val counted = history.filter { it.playCount > 0 && it.totalListenedMs > 0 }
+    val known = counted.mapNotNull { h -> byId[h.trackId]?.let { h to it } }
     fun rank(key: (Track) -> String, name: (Track) -> String, detail: (Track) -> String): ListeningRank? =
-        known.groupBy { key(it.second) }.values.sortedWith(
+        known.filter { name(it.second).isNotBlank() }.groupBy { key(it.second) }.values.minWithOrNull(
             compareByDescending<List<Pair<PlayHistoryEntity, Track>>> { group -> group.sumOf { it.first.playCount } }
                 .thenByDescending { group -> group.sumOf { it.first.totalListenedMs } }
                 .thenBy { group -> name(group.first().second) },
-        ).firstOrNull()?.let { group ->
+        )?.let { group ->
             val t = group.first().second
-            ListeningRank(name(t), detail(t), group.sumOf { it.first.playCount }, t)
+            ListeningRank(name(t), detail(t), group.sumOf { it.first.playCount }, t, group.sumOf { it.first.totalListenedMs })
         }
     return ListeningInsights(
-        history.sumOf { it.totalListenedMs }, history.sumOf { it.playCount },
+        counted.sumOf { it.totalListenedMs }, counted.sumOf { it.playCount },
         rank({ it.id }, { it.title }, { it.artist }),
-        rank({ it.artist }, { it.artist }, { "Local artist" }),
-        rank({ albumKey(it) }, { it.album }, { it.albumArtist.ifBlank { it.artist } }),
+        rank({ it.artist.trim().lowercase() }, { it.artist.takeUnless { n -> n.equals("Unknown artist", true) }.orEmpty() }, { "" }),
+        rank({ albumKey(it).lowercase() }, { it.album.takeUnless { n -> n.equals("Unknown album", true) }.orEmpty() }, { it.albumArtist.ifBlank { it.artist } }),
     )
 }
 

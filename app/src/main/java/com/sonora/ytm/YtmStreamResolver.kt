@@ -19,10 +19,11 @@ import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.serialization.kotlinx.json.json
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -36,8 +37,7 @@ import java.util.concurrent.TimeUnit
 /**
  * YouTube stream extraction for SONORA through InnerTubeX: its
  * live-benchmarked client catalog, cipher tiers and the BotGuard PoToken
- * provider above. Adapted from the reference resolver, minus the parts this
- * app does not need (video-only streams, NewPipe failsafe).
+ * provider above. Audio extraction is cached separately from on-demand video.
  *
  * A stream InnerTubeX mints has to be fetched wearing the identity of the
  * client that minted it (googlevideo bakes `c=`/`cver=` into the URL), so
@@ -60,6 +60,10 @@ object YtmStreamResolver {
         /** Separate video stream for the same track, when the extractor found one. */
         val videoUrl: String? = null,
         val videoMimeType: String? = null,
+        val videoHeight: Int? = null,
+        val videoWidth: Int? = null,
+        val videoCodecs: String? = null,
+        val availableVideoHeights: List<Int> = emptyList(),
     )
 
     @Volatile private var initialized = false
@@ -220,7 +224,18 @@ object YtmStreamResolver {
      * @throws com.metrolist.innertubex.extraction.StreamResolveException when
      *   InnerTubeX exhausted its catalog.
      */
-    suspend fun extract(context: Context, videoId: String, maxKbps: Int = Int.MAX_VALUE): Extracted? {
+    suspend fun extract(context: Context, videoId: String, maxKbps: Int = Int.MAX_VALUE): Extracted? =
+        resolve(context, videoId, maxKbps, videoLimit = null)
+
+    /** Return a fresh audio/video pair. The player alone owns HTTP expiry recovery. */
+    suspend fun extractVideo(context: Context, videoId: String, maxHeight: Int? = null): Extracted? =
+        withContext(Dispatchers.IO) {
+            resolvePlayableVideo(maxHeight, ::hardwareVideoSupported) { limit ->
+                resolve(context, videoId, Int.MAX_VALUE, videoLimit = limit)
+            }
+        }
+
+    private suspend fun resolve(context: Context, videoId: String, maxKbps: Int, videoLimit: Int?): Extracted? {
         ensureInit(context)
         val activeStore = checkNotNull(store) { "YtmStreamResolver not initialized" }
         val activeClient = checkNotNull(client) { "YtmStreamResolver not initialized" }
@@ -229,7 +244,7 @@ object YtmStreamResolver {
         // seek/reopen costs seconds and can fail entirely, leaving playback
         // buffering. Reuse it briefly; a refused URL is dropped below.
         val cacheKey = "$videoId:${maxKbps <= LOW_KBPS}"
-        remembered[cacheKey]?.takeIf { System.currentTimeMillis() - it.atMs < REUSE_MS }?.let { cached ->
+        remembered[cacheKey]?.takeIf { videoLimit == null && System.currentTimeMillis() - it.atMs < REUSE_MS }?.let { cached ->
             val extracted = cached.extracted
             Log.i(TAG, "reuse stream $cacheKey age=${System.currentTimeMillis() - cached.atMs}ms client=${extracted.clientName}")
             // Re-register so headersFor(url) keeps resolving after minted was trimmed.
@@ -248,13 +263,15 @@ object YtmStreamResolver {
         while (true) {
             val stream = extractor.extract(
                 videoId = videoId,
-                hints = ContentHints()
+                hints = ContentHints(wantVideo = videoLimit != null, maxVideoHeight = videoLimit)
                     .withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true, allowProgressive = false),
                 excludedClients = excludedFor(videoId),
                 audioQuality = if (maxKbps <= LOW_KBPS) AudioQuality.LOW else AudioQuality.AUTO,
                 clientPlaybackNonce = generateClientPlaybackNonce(),
             ) ?: return@withLock null
+            currentCoroutineContext().ensureActive()
             check(stream.sabrBootstrap == null) { "SABR is not supported by this playback engine" }
+            if (videoLimit != null && (stream.videoId != videoId || stream.videoUrl.isNullOrBlank())) return@withLock null
             val mime = stream.mimeType.orEmpty()
             val extracted = Extracted(
                 videoId = videoId,
@@ -265,9 +282,14 @@ object YtmStreamResolver {
                 profileId = stream.profileId,
                 headers = stream.headers,
                 videoUrl = stream.videoUrl?.takeIf { it.isNotBlank() },
-                videoMimeType = stream.videoMimeType,
+                videoMimeType = stream.videoMimeType?.substringBefore(';')?.trim()?.takeIf { it.isNotEmpty() },
+                videoHeight = stream.videoHeight?.takeIf { it > 0 },
+                videoWidth = stream.videoWidth?.takeIf { it > 0 },
+                videoCodecs = stream.videoCodecs,
+                availableVideoHeights = videoHeights(stream.availableVideoHeights, stream.videoHeight),
             )
             registerMinted(extracted)
+            if (videoLimit != null) return@withLock extracted
             // A URL the server refuses would only stall the engine: exclude the
             // client that minted it and mint again from another one.
             val code = probeStream(extracted)

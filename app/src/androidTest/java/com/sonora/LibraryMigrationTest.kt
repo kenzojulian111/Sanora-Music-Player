@@ -30,7 +30,7 @@ class LibraryMigrationTest {
                 .addMigrations(*LibraryDatabase.MIGRATIONS).build()
             try {
                 val db = library.openHelper.writableDatabase
-                assertEquals(8, db.version)
+                assertEquals(13, db.version)
                 assertTrue(db.isDatabaseIntegrityOk)
                 for ((table, count) in counts + ("ReadingOverride" to 0L)) {
                     db.query("SELECT COUNT(*) FROM $table").use { it.moveToFirst(); assertEquals(table, count, it.getLong(0)) }

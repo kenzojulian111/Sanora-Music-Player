@@ -1,6 +1,10 @@
 package com.sonora
 
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.toArgb
@@ -8,8 +12,12 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import com.sonora.player.ReplayState
 import kotlinx.coroutines.flow.MutableStateFlow
 import com.sonora.player.LibraryState
+import com.sonora.player.PlayerTheme
 import com.sonora.player.SonoraSettings
 import com.sonora.ui.SonoraAppScaffold
+import com.sonora.ui.library.LocalFilter
+import com.sonora.ui.library.albumKey
+import com.sonora.ui.library.searchResultsItems
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
@@ -17,6 +25,7 @@ import com.sonora.core.audio.*
 import com.sonora.data.*
 import com.sonora.playback.PlaybackState
 import com.sonora.ui.nowplaying.NowPlayingScreen
+import com.sonora.ui.nowplaying.VideoOverlay
 import com.sonora.ui.nowplaying.rememberPlayerMotion
 import com.sonora.ui.profile.ProfilePopoverSheet
 import com.sonora.ui.theme.SonoraTheme
@@ -26,55 +35,59 @@ import org.junit.*
 class PlaybackUiTest {
     @get:Rule val ui=createComposeRule()
     private val song=Track("fixture", "", "Test track", "Test artist", "Test album", 60000, "audio/flac", null)
-    private fun player(seek: (Long) -> Unit = {}, close:()->Unit={}) {
+    private fun player(seek: (Long) -> Unit = {}, track: Track = song, close:()->Unit={}) {
         ui.setContent { SonoraTheme {
-            NowPlayingScreen(PlaybackState(currentId=song.id,title=song.title,durationMs=60000),song,
-                AudioSignalPathDiagnostics(source=SourceStreamInfo(96000,24,2,5760000,"audio/flac")),OutputBackend.Auto,
+            NowPlayingScreen(PlaybackState(currentId=track.id,title=track.title,durationMs=track.durationMs),track,
+                AudioSignalPathDiagnostics(source=SourceStreamInfo(96000,24,2,5760000,"audio/flac")),
                 false,{},{},rememberPlayerMotion(true) { if (!it) close() },{},seek,{},{},{},{},{},{},emptyList())
         } }
     }
-    @Test fun youtubeMusicLiveCompanion() {
+    @Test fun youtubeMusicAccountActionsRequireASignedInSession() {
         Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("liveMusic") == "true")
         ui.setContent { SonoraTheme { androidx.compose.foundation.layout.Column {
             com.sonora.ui.settings.ConnectedServices(com.sonora.player.PlayerTheme.Poster)
         } } }
-        val row = ui.onNodeWithText("YouTube Music").fetchSemanticsNode().boundsInRoot.center.y
-        ui.onNode(hasText("Connect") and SemanticsMatcher("same row") { row in it.boundsInRoot.top..it.boundsInRoot.bottom }).performClick()
-        ui.onNodeWithText("Connected · YouTube Music").assertExists()
-        ui.onNodeWithContentDescription("Play YouTube Music").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
-        ui.waitUntil(12000) { ui.onAllNodesWithContentDescription("Pause YouTube Music").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithContentDescription("Pause YouTube Music").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
-        ui.waitUntil(5000) { ui.onAllNodesWithContentDescription("Play YouTube Music").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithText("Disconnect").performClick()
-        ui.onNodeWithText("Connected · YouTube Music").assertDoesNotExist()
+        ui.waitUntil(12000) { ui.onAllNodesWithText("Listen as").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("Switch channel").assertHasClickAction()
+        ui.onNodeWithText("My channels").assertHasClickAction()
+        ui.onNodeWithText("Add account").assertHasClickAction()
+        ui.onAllNodesWithText("Sign out").onFirst().assertHasClickAction()
     }
 
-    @Test fun companionHandoffAndAccessAreExplicit() {
+    @Test fun connectedServicesOnlyOfferConfiguredIntegrations() {
         ui.setContent { SonoraTheme { androidx.compose.foundation.layout.Column {
             com.sonora.ui.settings.ConnectedServices(com.sonora.player.PlayerTheme.Default)
         } } }
-        listOf("Qobuz", "Spotify", "YouTube Music", "Apple Music", "MediaSession Companion").forEach {
-            ui.onNodeWithText(it).assertExists()
-        }
-        ui.onNode(hasText("access", substring = true) and hasClickAction()).assertExists()
+        listOf("PROFILE", "YOUTUBE MUSIC", "QOBUZ").forEach { ui.onNodeWithText(it).assertExists() }
+        val spotify = ui.onNodeWithText("SPOTIFY")
+        if (BuildConfig.SPOTIFY_CLIENT_ID.isNotBlank() && BuildConfig.SPOTIFY_REDIRECT_HOST.isNotBlank()) {
+            spotify.assertExists()
+        } else spotify.assertDoesNotExist()
+        listOf("Apple Music", "MediaSession Companion", "Discord").forEach { ui.onNodeWithText(it).assertDoesNotExist() }
     }
 
     @Test fun localSearchExpandsAlbumsAndFindsPlaylistByName() {
         val tracks = List(4) { song.copy(id = "song$it", album = "Release $it") }
         val bonus = tracks.first().copy(id = "bonus", bitDepth = 24, sampleRate = 96000)
         val library = LibraryState(tracks = tracks + bonus, playlists = listOf(PlaylistEntity("set", "Release mix")))
+        val albumGroups = library.tracks.groupBy(::albumKey)
+        val filter = mutableStateOf(LocalFilter.All)
         var opened: Pair<String, String?>? = null
         ui.setContent { SonoraTheme {
-            com.sonora.ui.library.SearchResults("Release", tracks, library, null, false,
-                { page, id -> opened = page to id }, { _, _ -> })
+            LazyColumn {
+                searchResultsItems("Release", tracks, library, albumGroups, null, false,
+                    { page, id -> opened = page to id }, { _, _ -> }, filter.value, { filter.value = it })
+            }
         } }
         ui.onNodeWithText("Release 3").assertDoesNotExist()
         ui.onNode(hasText("Release 0") and hasText("MIX")).assertIsDisplayed()
-        ui.onAllNodesWithText("Albums")[0].performClick()
+        ui.onNode(hasText("Albums") and isNotSelected()).performClick()
+        ui.onNodeWithText("Albums").assertIsSelected()
         ui.onNodeWithText("Release 3").performClick()
-        Assert.assertEquals("album" to com.sonora.ui.library.albumKey(tracks.last()), opened)
-        ui.onNodeWithText("Playlists").performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
-        ui.onNodeWithText("Playlists").assertIsSelected()
+        Assert.assertEquals("album" to albumKey(tracks.last()), opened)
+        ui.onNode(hasScrollToIndexAction() and hasAnyAncestor(hasScrollToIndexAction()))
+            .performScrollToNode(hasText("Playlists"))
+        ui.onNodeWithText("Playlists").performClick().assertIsSelected()
         ui.onNodeWithText("Release mix").performClick()
         Assert.assertEquals("playlist" to "set", opened)
     }
@@ -89,20 +102,25 @@ class PlaybackUiTest {
             val bitmap = ui.onRoot().captureToImage().asAndroidBitmap()
             context.cacheDir.resolve("$name.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) }
         }
-        val theme = mutableStateOf(com.sonora.player.PlayerTheme.Default)
+        val theme = mutableStateOf(PlayerTheme.Default)
+        val fixture = song.copy(id="layout-fixture", lyrics="[00:00]Previous lyric\n[01:19]Active lyric")
+        val seeks = mutableListOf<Long>()
         val wide = mutableStateOf(false)
         ui.setContent { SonoraTheme {
             val size = if (wide.value) androidx.compose.ui.unit.DpSize(760.dp, 360.dp) else androidx.compose.ui.unit.DpSize(360.dp, 760.dp)
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(size)) {
-                NowPlayingScreen(PlaybackState(currentId=song.id, title="Piano in the Dark", artist="Nina", album="Local Music", positionMs=80000,durationMs=242000), song,
-                    AudioSignalPathDiagnostics(source=SourceStreamInfo(96000,24,2,23232000,"audio/flac")), OutputBackend.Auto, false, {}, {}, rememberPlayerMotion(true) {},
-                    {}, {}, {}, {}, {}, {}, {}, {}, emptyList(), thumbnail=cover, theme=theme.value, onTheme={theme.value=it})
+                NowPlayingScreen(PlaybackState(currentId=fixture.id, title="Piano in the Dark", artist="Nina", album="Local Music", positionMs=80000,durationMs=242000), fixture,
+                    AudioSignalPathDiagnostics(source=SourceStreamInfo(96000,24,2,23232000,"audio/flac")), false, {}, {}, rememberPlayerMotion(true) {},
+                    {}, { seeks.add(it) }, {}, {}, {}, {}, {}, {}, emptyList(), thumbnail=cover, theme=theme.value, onTheme={theme.value=it})
             }
         } }
-        val style = ui.onNodeWithContentDescription("Now Playing style")
+        val style = ui.onNodeWithContentDescription("Player layout")
         val art = ui.onNodeWithContentDescription("Now Playing artwork")
+        fun bounds(description: String) = ui.onNodeWithContentDescription(description)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        fun textBounds(text: String) = ui.onNodeWithText(text).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         fun checkDisc() {
-            ui.onNodeWithText("Hi-Res").assertIsDisplayed()
+            ui.onNodeWithText("96.0 kHz", substring = true).assertIsDisplayed()
             val disc = ui.onNodeWithTag("vinyl-disc", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
             val panel = art.fetchSemanticsNode().boundsInRoot
             val hub = ui.onNodeWithTag("vinyl-spindle", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.center
@@ -120,51 +138,149 @@ class PlaybackUiTest {
         ui.onNodeWithText("Vinyl").performClick().assertIsSelected()
         ui.onNodeWithText("Cancel").performClick()
         ui.runOnIdle { Assert.assertEquals("Default", theme.value.name) }
-        for (choice in com.sonora.player.PlayerTheme.entries) {
+        for (choice in PlayerTheme.entries) {
             openPicker()
-            ui.onNodeWithText(choice.name).performClick()
+            ui.onNodeWithText(choice.name).performClick().assertIsSelected()
             ui.onNodeWithText("Apply").performClick()
             art.assertIsDisplayed().assert(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, choice.name))
-            if (choice == com.sonora.player.PlayerTheme.Vinyl) {
+            if (choice == PlayerTheme.Video) {
+                ui.onNodeWithText("No video stream for local track").assertIsDisplayed()
+                ui.onNodeWithContentDescription("Music video").assertDoesNotExist()
+                ui.onNodeWithContentDescription("Video quality").assertDoesNotExist()
+                val frame = bounds("Now Playing artwork")
+                Assert.assertEquals(16f / 9f, frame.width / frame.height, .02f)
+                ui.onNodeWithContentDescription("Playback position").performScrollTo().assertIsDisplayed()
+            }
+            if (choice == PlayerTheme.Vinyl) {
                 checkDisc()
-                val buttons = listOf("Previous track", "Start playback", "Next track").map {
-                    ui.onNodeWithContentDescription(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-                }
-                Assert.assertTrue(buttons.last().bottom <= ui.onNodeWithContentDescription("Playback position").fetchSemanticsNode().boundsInRoot.top)
+                val buttons = listOf("Previous track", "Start playback", "Next track").map(::bounds)
+                val progress = bounds("Playback position")
+                Assert.assertTrue("Rail $buttons overlaps progress $progress", buttons.last().bottom <= progress.top)
                 Assert.assertTrue(buttons.zipWithNext().all { (a, b) -> a.center.x == b.center.x && a.bottom <= b.top })
             }
             snapshot(choice.name)
             ui.runOnIdle { wide.value = true }
-            if (choice == com.sonora.player.PlayerTheme.Vinyl) checkDisc()
-            val close = ui.onNodeWithContentDescription("Close Now Playing").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-            val picker = style.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-            if (choice == com.sonora.player.PlayerTheme.Vinyl) {
-                ui.onNodeWithContentDescription("Up Next queue").assertIsDisplayed()
-                snapshot("Wide")
+            snapshot("Wide$choice")
+            if (choice == PlayerTheme.Cassette) {
+                // The landscape deck is a full-screen tape with a hidden toolbar, not a split pane.
+                ui.onNodeWithText("Piano in the Dark").assertIsDisplayed()
+                ui.onNodeWithText("96.0 kHz", substring = true).assertIsDisplayed()
+                ui.runOnIdle { wide.value = false }
+                continue
             }
+            val close = bounds("Close Now Playing")
+            val picker = bounds("Player layout")
             Assert.assertTrue(close.top >= 0 && close.right <= picker.left)
-            if (choice == com.sonora.player.PlayerTheme.Vinyl) {
-                Assert.assertTrue(close.left >= art.fetchSemanticsNode().boundsInRoot.right)
-                Assert.assertTrue(picker.bottom <= ui.onNodeWithText("Piano in the Dark").fetchSemanticsNode().boundsInRoot.top)
-            } else Assert.assertTrue(picker.right <= art.fetchSemanticsNode().boundsInRoot.right)
-            val seek = ui.onNodeWithContentDescription("Playback position")
             val artwork = art.fetchSemanticsNode().boundsInRoot
-            if (choice == com.sonora.player.PlayerTheme.Poster) {
-                val bar = seek.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-                Assert.assertTrue(bar.center in artwork && bar.center.y > artwork.center.y)
-                val buttons = listOf("Previous track", "Start playback", "Next track").map {
-                    ui.onNodeWithContentDescription(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            if (choice == PlayerTheme.Poster) {
+                val curve = bounds("Curved playback position")
+                Assert.assertEquals(artwork.left, curve.left, 1f)
+                Assert.assertEquals(artwork.right, curve.right, 1f)
+                Assert.assertTrue(close.right <= artwork.right)
+                val elapsed = textBounds("1:20")
+                val remaining = textBounds("-2:42")
+                Assert.assertTrue(elapsed.left >= curve.left && elapsed.right < curve.center.x)
+                Assert.assertTrue(remaining.left > curve.center.x && remaining.right <= curve.right)
+                Assert.assertTrue(remaining.bottom < elapsed.bottom && elapsed.bottom < artwork.bottom)
+                val buttons = listOf("Player layout", "Track options", "Like track", "Previous track", "Start playback", "Next track").map(::bounds)
+                Assert.assertTrue(buttons.first().left >= artwork.right)
+                Assert.assertTrue(buttons.zipWithNext().all { (a,b) -> kotlin.math.abs(a.center.y - b.center.y) < 1f && a.right <= b.left })
+                val title = textBounds("Piano in the Dark")
+                val line = textBounds("Active lyric")
+                Assert.assertTrue(title.left >= artwork.right && title.bottom <= line.top && line.bottom <= picker.top)
+                val volume = bounds("Media volume")
+                val footer = listOf("Synchronized lyrics", "Audio output", "Up Next queue").map(::bounds)
+                val output = textBounds("• Output unverified")
+                Assert.assertTrue(volume.left >= artwork.right && volume.top >= picker.bottom)
+                Assert.assertTrue(footer.all { it.left >= artwork.right && it.top >= volume.bottom && it.bottom <= output.top })
+                Assert.assertTrue(output.left >= artwork.right && output.bottom <= curve.bottom)
+                val scrub = ui.onNodeWithContentDescription("Curved playback position")
+                scrub.performTouchInput {
+                    down(center.copy(x = width * .1f, y = height * .85f))
+                    moveTo(center.copy(x = width * .6f, y = height * .85f), 150)
                 }
-                Assert.assertTrue(buttons.first().left > artwork.right)
-                Assert.assertTrue(buttons.zipWithNext().all { (a, b) -> a.center.x == b.center.x && a.bottom <= b.top })
+                ui.runOnIdle { Assert.assertTrue("Expected live local scrub: $seeks", seeks.last() in 144000L..146000L) }
+                scrub.performTouchInput { moveTo(center.copy(x = width * 1.1f, y = height * .85f), 120); up() }
+                ui.runOnIdle { Assert.assertEquals(242000L, seeks.last()) }
             } else {
-                Assert.assertTrue(artwork.right <= seek.performScrollTo().assertIsDisplayed().fetchSemanticsNode().boundsInRoot.left)
+                if (choice == PlayerTheme.Vinyl) {
+                    checkDisc()
+                    Assert.assertTrue(close.left >= artwork.right)
+                    Assert.assertTrue(textBounds("Piano in the Dark").right <= picker.left)
+                    ui.onNodeWithContentDescription("Up Next queue").assertIsDisplayed()
+                } else if (choice == PlayerTheme.Video) {
+                    Assert.assertTrue(close.bottom <= artwork.top)
+                    ui.onNodeWithText("No video stream for local track").assertIsDisplayed()
+                } else {
+                    Assert.assertTrue(picker.right <= artwork.right)
+                }
+                val seek = ui.onNodeWithContentDescription("Playback position").performScrollTo()
+                Assert.assertTrue(artwork.right <= seek.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.left)
+                ui.onNodeWithContentDescription("Up Next queue").performScrollTo().assertIsDisplayed()
             }
-            if (choice != com.sonora.player.PlayerTheme.Vinyl) snapshot("Wide${choice.name}")
-            ui.onNodeWithContentDescription("Up Next queue").performScrollTo().assertIsDisplayed()
             ui.runOnIdle { wide.value = false }
         }
     }
+    @Test fun audioOnlyYtmHasNoVideoSurfaceOrQualityBadge() {
+        val track = song.copy(id = "ytm:art", uri = "ytm://watch/art", mimeType = "audio/opus")
+        ui.setContent { SonoraTheme {
+            NowPlayingScreen(PlaybackState(currentId=track.id,title=track.title,durationMs=track.durationMs),track,
+                AudioSignalPathDiagnostics(source=SourceStreamInfo(48000,null,2,2880000,"audio/opus")),
+                false,{},{},rememberPlayerMotion(true) {},{},{},{},{},{},{},{},{},emptyList(),theme=PlayerTheme.Video)
+        } }
+        ui.onNodeWithText("Audio-only track").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Music video").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Enter fullscreen").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Video quality").assertDoesNotExist()
+    }
+
+    @Test fun qualityChoiceIsNotAdvertisedAsDecodedAndFullscreenKeepsTransport() {
+        val fullscreen = mutableStateOf(false)
+        var requested: Int? = null
+        var toggles = 0
+        ui.setContent { SonoraTheme {
+            Box(Modifier.fillMaxSize()) {
+                VideoOverlay("Fixture", false, fullscreen.value, { fullscreen.value = it }, 360,
+                    listOf(720, 360, 720), requested, { requested = it }, { toggles++ }) {
+                    androidx.compose.material3.Text("Test seekbar")
+                }
+            }
+        } }
+        ui.onNodeWithText("SD").performClick()
+        ui.onNodeWithText("1080p", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("720p", substring = true).performClick()
+        ui.runOnIdle { Assert.assertEquals(720, requested) }
+        ui.onNodeWithText("SD").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Enter fullscreen").performClick()
+        ui.onNodeWithText("Test seekbar").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Start playback").performClick()
+        ui.onNodeWithContentDescription("Exit fullscreen").performClick()
+        ui.onNodeWithText("Test seekbar").assertDoesNotExist()
+        ui.runOnIdle { Assert.assertEquals(1, toggles) }
+    }
+
+    @Test fun playingVideoHidesControlsAndTapRestoresThem() {
+        ui.mainClock.autoAdvance = false
+        ui.setContent { SonoraTheme {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalAccessibilityManager provides null) {
+                Box(Modifier.fillMaxSize()) {
+                    VideoOverlay("Fixture", true, false, {}, 720, listOf(720), null, {}, {}) {}
+                }
+            }
+        } }
+        val controls = ui.onNodeWithContentDescription("Enter fullscreen")
+        ui.mainClock.advanceTimeBy(2_500)
+        controls.assertIsDisplayed()
+        ui.mainClock.advanceTimeBy(1_000)
+        controls.assertDoesNotExist()
+        ui.onRoot().performTouchInput { click(center) }
+        ui.mainClock.advanceTimeBy(300)
+        controls.assertIsDisplayed()
+        ui.onRoot().performTouchInput { click(center) }
+        ui.mainClock.advanceTimeBy(300)
+        controls.assertDoesNotExist()
+    }
+
     @Test fun miniPlayerGestures() {
         var skipped = 0
         var pulled = 0f
@@ -234,12 +350,12 @@ class PlaybackUiTest {
         val restore = androidx.compose.ui.test.junit4.StateRestorationTester(ui)
         restore.setContent { SonoraTheme {
             SonoraAppScaffold(
-                LibraryState(tracks = listOf(song, song.copy(id="hi", album="Hi album", bitDepth=24, sampleRate=96000))), state, AudioSignalPathDiagnostics(), OutputBackend.Auto, true,
+                LibraryState(tracks = listOf(song, song.copy(id="hi", album="Hi album", bitDepth=24, sampleRate=96000))), state, AudioSignalPathDiagnostics(), true,
                 onPermission = {}, onSettings = {}, onRefresh = {}, onAddFolder = {}, onRemoveFolder = {},
                 onPlay = {}, onPlaySelection = { _, _ -> }, onPlayGroup = { _, _ -> }, onEnqueue = { _, _ -> },
                 onToggle = { toggles++ }, onSeek = { Assert.fail("Unexpected seek") }, onNext = { skips++ },
                 onPrevious = {}, onQueueSelect = {}, onMoveQueue = { _, _ -> },
-                replay = MutableStateFlow(ReplayState()), replayYears = MutableStateFlow(emptyList()), onReplayRange = {},
+                replay = MutableStateFlow(ReplayState()), onReplayRange = {},
                 onFavorite = {}, onCreatePlaylist = {}, onAddToPlaylist = { _, _ -> }, onPinPlaylist = {},
                 onRepeat = {}, onShuffle = {}, onBackend = {}, query = "", onQuery = {}, searchResults = emptyList(),
                 appSettings = SonoraSettings(), backupStatus = "", onAppSettings = {}, onFullRescan = {},
@@ -315,8 +431,14 @@ class PlaybackUiTest {
         ui.onNodeWithText("0:17").assertExists()
     }
     @Test fun scrubbingCommitsOnceAndClampsAtTheEnd() {
+        checkScrub("ytm:fixture", live = false)
+    }
+    @Test fun localScrubbingPreviewsAndClampsAtTheEnd() {
+        checkScrub("local-fixture", live = true)
+    }
+    private fun checkScrub(trackId: String, live: Boolean) {
         val seeks = mutableListOf<Long>()
-        player(seek = { seeks.add(it) })
+        player(seek = { seeks.add(it) }, track = song.copy(id=trackId, lyrics="[00:00]Test lyric"))
         ui.onNodeWithText("96.0 kHz", substring = true).assertIsDisplayed()
         ui.onNodeWithContentDescription("Media volume").assertIsDisplayed()
         val slider = ui.onNodeWithContentDescription("Playback position").performScrollTo()
@@ -325,16 +447,22 @@ class PlaybackUiTest {
             moveTo(center.copy(x = width * .6f), 180)
             moveTo(center.copy(x = width * .8f), 100)
         }
-        ui.runOnIdle { Assert.assertTrue(seeks.isEmpty()) }
+        ui.runOnIdle {
+            if (live) Assert.assertTrue("Expected a live local seek: $seeks", seeks.any { it in 1L until 60000L })
+            else Assert.assertTrue("Stream reopened during preview: $seeks", seeks.isEmpty())
+        }
         slider.performTouchInput { moveTo(center.copy(x = width * 1.05f), 90); up() }
-        ui.runOnIdle { Assert.assertEquals(listOf(60000L), seeks) }
+        ui.runOnIdle {
+            if (live) Assert.assertEquals(60000L, seeks.last())
+            else Assert.assertEquals(listOf(60000L), seeks)
+        }
     }
     @Test fun vinylFollowsArtwork() {
         fun art(color: Int) = android.graphics.Bitmap.createBitmap(64,64,android.graphics.Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
         val cover = mutableStateOf(art(android.graphics.Color.RED))
         ui.setContent { SonoraTheme {
             NowPlayingScreen(PlaybackState(currentId=song.id, title="Colour test", durationMs=242000), song,
-                AudioSignalPathDiagnostics(), OutputBackend.Auto, false, {}, {}, rememberPlayerMotion(true) {},
+                AudioSignalPathDiagnostics(), false, {}, {}, rememberPlayerMotion(true) {},
                 {}, {}, {}, {}, {}, {}, {}, {}, emptyList(), thumbnail=cover.value, theme=com.sonora.player.PlayerTheme.Vinyl)
         } }
         fun background() = ui.onRoot().captureToImage().asAndroidBitmap().let { it.getPixel(it.width*3/4, it.height*3/4) }
@@ -360,7 +488,7 @@ class PlaybackUiTest {
             queue=listOf(song, song.copy(id="past", title="Already played"), song) + after))
         val moves = mutableListOf<Pair<Int, Int>>()
         ui.setContent { SonoraTheme {
-            NowPlayingScreen(state.value, song, AudioSignalPathDiagnostics(), OutputBackend.Auto, false,
+            NowPlayingScreen(state.value, song, AudioSignalPathDiagnostics(), false,
                 {}, {}, rememberPlayerMotion(true) {}, {}, {}, {}, {}, {}, {}, {}, {}, emptyList(),
                 onMoveQueue={ from, to -> moves.add(from to to) })
         } }
@@ -406,7 +534,7 @@ class PlaybackUiTest {
         val playing = mutableStateOf(true)
         ui.setContent { SonoraTheme {
             NowPlayingScreen(PlaybackState(currentId=fixture.id,title=fixture.title,durationMs=60000,playing=playing.value),fixture,
-                AudioSignalPathDiagnostics(),OutputBackend.Auto,false,{},{},rememberPlayerMotion(true) {},
+                AudioSignalPathDiagnostics(),false,{},{},rememberPlayerMotion(true) {},
                 {},{position.value=it},{},{},{},{},{},{},emptyList(),positionMs={position.value})
         } }
         ui.onNodeWithContentDescription("Synchronized lyrics").performScrollTo().performClick()
@@ -417,10 +545,10 @@ class PlaybackUiTest {
             ui.onNodeWithContentDescription("Media volume").assertIsDisplayed()
             ui.onRoot().performTouchInput { click(center.copy(y = height * .1f)) }
             ui.mainClock.advanceTimeBy(2800)
-            ui.onNodeWithContentDescription("Lyrics provider").assertIsDisplayed()
+            ui.onNodeWithContentDescription("Search lyrics or change provider").assertIsDisplayed()
             ui.mainClock.advanceTimeBy(1100)
             ui.onNodeWithContentDescription("Media volume").assertDoesNotExist()
-            ui.onNodeWithContentDescription("Lyrics provider").assertDoesNotExist()
+            ui.onNodeWithContentDescription("Search lyrics or change provider").assertDoesNotExist()
             ui.onNodeWithContentDescription("Favorite current track").assertDoesNotExist()
             fun top() = ui.onNodeWithText("Verse 3").fetchSemanticsNode().boundsInRoot.top
             val before = top()
@@ -433,7 +561,10 @@ class PlaybackUiTest {
             ui.onNodeWithText("Verse 4").performTouchInput { click() }
             ui.mainClock.advanceTimeBy(900)
             ui.runOnIdle { Assert.assertEquals(6000L, position.value) }
-            ui.onNodeWithContentDescription("Lyrics provider").assertIsDisplayed()
+            ui.onNodeWithContentDescription("Search lyrics or change provider").assertIsDisplayed()
+            ui.onNodeWithText("Verse 4").performTouchInput { click() }
+            ui.mainClock.advanceTimeBy(900)
+            ui.runOnIdle { Assert.assertEquals(8000L, position.value) }
             ui.runOnIdle { playing.value = false }
             ui.mainClock.advanceTimeBy(6000)
             ui.onNodeWithContentDescription("Media volume").assertIsDisplayed()
@@ -447,7 +578,7 @@ class PlaybackUiTest {
         val seeks = mutableListOf<Long>()
         ui.setContent { SonoraTheme {
             NowPlayingScreen(PlaybackState(currentId=fixture.id,title=fixture.title,durationMs=60000),fixture,
-                AudioSignalPathDiagnostics(),OutputBackend.Auto,false,{},{},rememberPlayerMotion(true) {},
+                AudioSignalPathDiagnostics(),false,{},{},rememberPlayerMotion(true) {},
                 {},{seeks.add(it)},{},{},{},{},{},{},emptyList())
         } }
         ui.onNodeWithContentDescription("Synchronized lyrics").performScrollTo().performClick()
@@ -470,10 +601,12 @@ class PlaybackUiTest {
         try {
             ui.waitUntil(15000) { ui.onAllNodesWithText("watashi wa neko").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithText("Line 2").performTouchInput { swipe(center,center.copy(y=-height*3f),250) }
-            ui.onNodeWithContentDescription("Media volume").assertDoesNotExist()
-            ui.onNodeWithText("Follow lyrics").assertIsDisplayed().performClick()
             ui.onNodeWithContentDescription("Media volume").assertIsDisplayed()
-            ui.onNodeWithContentDescription("Lyrics provider").performClick()
+            ui.onNodeWithText("Follow lyrics").assertIsDisplayed().performClick()
+            ui.onNodeWithText("Follow lyrics").assertDoesNotExist()
+            ui.onNodeWithContentDescription("Media volume").assertIsDisplayed()
+            ui.onNodeWithContentDescription("Search lyrics or change provider").performClick()
+            ui.onNodeWithText("Choose lyrics provider").performScrollTo().performClick()
             ui.onNodeWithText("Word sync", substring=true).assertIsDisplayed()
             ui.onNodeWithText("Local .lrc / Embedded").performClick()
             ui.waitUntil(5000) { ui.onAllNodesWithText("LRCLIB").fetchSemanticsNodes().isEmpty() }
@@ -524,21 +657,32 @@ class PlaybackUiTest {
 
     @Test fun signalStages() {
         player()
-        ui.onNodeWithText("Hi-Res Lossless").performScrollTo().performClick()
+        ui.onNodeWithContentDescription("Audio output").performScrollTo().performClick()
+        ui.onNodeWithText("Audio Pipeline ·", substring = true).performClick()
         ui.onNodeWithText("Audio Pipeline").assertIsDisplayed()
-        for (stage in listOf("TRACK INFO", "DECODER", "DSP / RESAMPLER", "OUTPUT / TRANSPORT")) {
+        ui.onNodeWithText("Overview").assertIsSelected()
+        ui.onNodeWithText("Active backend ·", substring = true).assertIsDisplayed()
+        for (stage in listOf("TRACK INFO", "DECODER", "DSP", "OUTPUT / TRANSPORT")) {
             ui.onNodeWithText(stage).performScrollTo().assertIsDisplayed()
+        }
+        ui.onNodeWithText("Raw").performClick().assertIsSelected()
+        ui.onNodeWithText("Active backend ·", substring = true).assertIsDisplayed()
+        for (backend in listOf("Auto", "AAudio (Oboe)", "AudioTrack (PCM)")) {
+            ui.onNodeWithText(backend).performScrollTo().assertIsDisplayed()
         }
         ui.onNodeWithText("Done").assertIsDisplayed().performClick()
         ui.onNodeWithText("Audio Pipeline").assertDoesNotExist()
+        ui.onNodeWithText("Audio Output").assertIsDisplayed()
     }
     @Test fun providerSheet() {
         player()
         ui.onNodeWithContentDescription("Synchronized lyrics").performScrollTo().performClick()
-        ui.onNodeWithContentDescription("Lyrics provider").performClick()
+        ui.onNodeWithText("Search manually").performClick()
+        ui.onNodeWithText("Choose lyrics provider").performScrollTo().performClick()
         ui.onNodeWithText("LRCLIB").assertIsDisplayed()
         ui.onNodeWithText("BetterLyrics Portato").performScrollTo().assertIsDisplayed()
-        ui.onNodeWithText("Unison").performScrollTo().assertIsDisplayed()
+        // Unison is available only if this track already has cached Unison lyrics.
+        ui.onNodeWithText("Unison").assertDoesNotExist()
     }
     @Test fun dragCover() {
         var closed=false
@@ -552,7 +696,7 @@ class PlaybackUiTest {
         player { closed = true }
         ui.onNodeWithContentDescription("Synchronized lyrics").performScrollTo().performClick()
         ui.onRoot().performTouchInput { swipe(center.copy(y = height * .28f), center.copy(y = height * .65f), 220) }
-        ui.onNodeWithContentDescription("Lyrics provider").assertIsDisplayed()
+        ui.onNodeWithText("Search manually").assertIsDisplayed()
         ui.runOnIdle { Assert.assertFalse(closed) }
         ui.onNodeWithContentDescription("Drag player down").performTouchInput {
             swipe(center, center.copy(y = centerY + height * 14f), 240)

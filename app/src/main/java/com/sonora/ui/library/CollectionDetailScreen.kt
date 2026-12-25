@@ -43,6 +43,7 @@ fun CollectionDetailScreen(
     onFavorite: (String) -> Unit,
     onCreatePlaylist: () -> Unit,
 ) {
+    val playlist = library.playlists.find { it.id == selection }
     val isPlaylist = destination == "playlist" || destination == "liked"
     val rawTracks = remember(destination, selection, library.tracks, library.favorites, library.playlistTracks) {
         when (destination) {
@@ -108,7 +109,9 @@ fun CollectionDetailScreen(
             item(key = "collection-hero") {
                 Column(Modifier.fillMaxWidth().graphicsLayer { alpha = 1f - collapse.value }.padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     if (!searchOpen) Spacer(Modifier.height(72.dp))
-                    if (isPlaylist) PlaylistCollage(rawTracks, Modifier.size(210.dp).clip(RoundedCornerShape(22.dp)))
+                    if (isPlaylist && playlist?.coverUrl != null) coil.compose.AsyncImage(rememberLibraryArtwork(playlist.coverUrl, CoverSize.Detail), title,
+                        Modifier.size(210.dp).clip(RoundedCornerShape(22.dp)), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                    else if (isPlaylist) PlaylistCollage(rawTracks, Modifier.size(210.dp).clip(RoundedCornerShape(22.dp)))
                     else Box(Modifier.size(210.dp).albumMotion(selection)) {
                         CoverBitmap(bitmap, Modifier.fillMaxSize(), 22.dp)
                         AlbumHiResMark(rawTracks, Modifier.align(Alignment.TopEnd).padding(12.dp))
@@ -116,6 +119,7 @@ fun CollectionDetailScreen(
                     Spacer(Modifier.height(22.dp))
                     Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     if (!isPlaylist && artist.isNotBlank()) Text(artist, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    playlist?.origin?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = Color(0xFFE3C57E)) }
                     Text(topSubtitle, Modifier.padding(top = 5.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (topFormat.isNotBlank()) Text(topFormat, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = .72f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(16.dp))

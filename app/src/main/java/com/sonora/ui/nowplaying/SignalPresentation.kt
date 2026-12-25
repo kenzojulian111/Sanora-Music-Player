@@ -1,5 +1,7 @@
 package com.sonora.ui.nowplaying
 
+import com.sonora.audio.RouteConfidence
+import com.sonora.playback.openBackend
 import com.sonora.core.audio.AudioSignalPathDiagnostics
 import com.sonora.core.audio.RouteDevice
 import com.sonora.core.audio.OutputAttempt
@@ -11,20 +13,28 @@ enum class BitPerfectEvidence { SOFTWARE_VERIFIED, SYSTEM_REPORTED, UNVERIFIED }
 fun AudioSignalPathDiagnostics.bitPerfectEvidence(): BitPerfectEvidence {
     val sourceRate = source?.sampleRate?.takeIf { it > 0 } ?: return BitPerfectEvidence.UNVERIFIED
     val client = clientStream
-    if (client.streamState == "Closed" || client.actualRate != sourceRate) return BitPerfectEvidence.UNVERIFIED
-    val settings = platformRoute.settings ?: return BitPerfectEvidence.UNVERIFIED
-    if (!settings.bitPerfectMode || platformRoute.gain != 1.0) return BitPerfectEvidence.UNVERIFIED
-    val pipeline = pipeline
-    if (pipeline != null && (pipeline.filters != 0 || pipeline.preamp != 1.0 || pipeline.dither)) {
+    if (openBackend() == null || client.actualRate != sourceRate || routeIsCandidate() || capabilityWarning() != null) {
         return BitPerfectEvidence.UNVERIFIED
     }
-    val noDsp = pipeline?.let { it.filters == 0 && it.preamp == 1.0 && !it.dither } ?: platformRoute.bitPerfect
-    return if (noDsp && platformRoute.bitPerfect) BitPerfectEvidence.SOFTWARE_VERIFIED
-    else BitPerfectEvidence.SYSTEM_REPORTED
+    val route = platformRoute
+    val hardware = route.reportedHardwareRate?.takeIf { it > 0 }
+    val precision = source?.bitsPerSample?.takeIf { it > 0 } ?: return BitPerfectEvidence.UNVERIFIED
+    val width = client.actualEncoding.pcmWidth() ?: return BitPerfectEvidence.UNVERIFIED
+    if (width < precision || (hardware != null && hardware != sourceRate) ||
+        route.settings?.bitPerfectMode != true || route.gain != 1.0 || route.eqSlot != null || decoderLabel() != "Native FLAC") {
+        return BitPerfectEvidence.UNVERIFIED
+    }
+    val dsp = pipeline ?: return BitPerfectEvidence.UNVERIFIED
+    if (dsp.filters != 0 || dsp.preamp != 1.0 || dsp.dither || dsp.taps > 0) return BitPerfectEvidence.UNVERIFIED
+    return when {
+        client.sharingMode == "Exclusive" || route.bitPerfect -> BitPerfectEvidence.SOFTWARE_VERIFIED
+        hardware == client.actualRate -> BitPerfectEvidence.SYSTEM_REPORTED
+        else -> BitPerfectEvidence.UNVERIFIED
+    }
 }
 
 internal fun OutputAttempt.description() = buildString {
-    append(if (backend == OutputBackend.AAudio) "AAudio" else "AudioTrack")
+    append(if (backend == OutputBackend.AAudio) "AAudio (Oboe)" else "AudioTrack (PCM)")
     append(" · $rate Hz · ${pcmLabel(encoding)}")
     sharing?.let { append(" · $it") }
     mixer?.let {
@@ -40,13 +50,108 @@ internal fun OutputAttempt.description() = buildString {
     append("\n" + (detail ?: failure?.name?.lowercase()?.replace('_', ' ') ?: "Opening"))
 }
 
-/** Available devices and the primary-rate hint do not establish the active hardware path. */
-fun AudioSignalPathDiagnostics.activeDevice(): RouteDevice? =
-    platformRoute.devices.find { it.id == clientStream.routedDeviceId }
+/** A routed stream wins over policy and probe candidates, even during a device change. */
+fun AudioSignalPathDiagnostics.routeId(): Int? = clientStream.routedDeviceId?.takeIf { it > 0 }
+    ?: platformRoute.profile?.takeIf { it.connected }?.deviceId
+
+fun AudioSignalPathDiagnostics.routeIsCandidate(): Boolean =
+    (clientStream.routedDeviceId ?: 0) <= 0 && platformRoute.profile?.let {
+        it.connected && it.confidence != RouteConfidence.ROUTED
+    } == true
+
+fun AudioSignalPathDiagnostics.activeDevice(): RouteDevice? {
+    if (routeIsCandidate()) return null
+    val id = routeId() ?: return null
+    return platformRoute.devices.find { it.isSink && it.id == id }
+}
 
 fun AudioSignalPathDiagnostics.outputName(): String {
-    return activeDevice()?.let(com.sonora.audio.HardwareAudioProfiler::name)
-        ?: platformRoute.candidateName?.let {"$it (candidate)"} ?: "Output not reported"
+    activeDevice()?.let { return com.sonora.audio.HardwareAudioProfiler.name(it) }
+    val id = routeId()
+    val profile = platformRoute.profile?.takeIf { it.connected && it.deviceId == id }
+    if (profile != null) return profile.displayName + if (routeIsCandidate()) " (candidate)" else ""
+    return platformRoute.candidateName?.let { "$it (candidate)" } ?: "Output not reported"
+}
+
+private fun String?.pcmCode(): Int? = when (this?.uppercase()) {
+    "I16", "2" -> 2
+    "I24", "21" -> 21
+    "I32", "22" -> 22
+    "FLOAT", "4" -> 4
+    else -> null
+}
+
+internal fun String?.pcmWidth(): Int? = when (pcmCode()) {
+    2 -> 16
+    21 -> 24
+    22 -> 32
+    else -> null
+}
+
+private fun encodingTag(code: Int) = when (code) {
+    2 -> "I16"
+    3 -> "I8"
+    4 -> "Float"
+    21 -> "I24"
+    22 -> "I32"
+    else -> "encoding $code"
+}
+
+/** Empty capability sets are unknown. Only compare a profile belonging to this stream's route. */
+fun AudioSignalPathDiagnostics.capabilityWarning(): String? {
+    val client = clientStream
+    if (openBackend() == null || client.backend == "USB isochronous") return null
+    val rate = client.actualRate ?: return null
+    val encoding = client.actualEncoding.pcmCode()
+    val hardwareEncoding = platformRoute.reportedHardwareFormat.pcmCode()
+    val profile = platformRoute.profile?.takeIf { it.connected && it.deviceId == routeId() }
+    val device = activeDevice()
+    val rates = profile?.supportedSampleRates?.takeIf { it.isNotEmpty() } ?: device?.sampleRates.orEmpty()
+    val encodings = profile?.supportedEncodings?.takeIf { it.isNotEmpty() } ?: device?.encodings.orEmpty()
+    val rateMismatch = -1 !in rates && rates.any { it > 0 } && rate !in rates
+    val pcmEncodings = encodings.filter { it in setOf(2, 3, 4, 21, 22) }
+    val encodingMismatch = encoding != null && pcmEncodings.isNotEmpty() && encoding !in pcmEncodings
+    val reportedMismatch = hardwareEncoding != null && encoding != null && hardwareEncoding != encoding
+    if (!rateMismatch && !encodingMismatch && !reportedMismatch) return null
+    return buildString {
+        append("Stream: "+rateKHz(rate)+" kHz")
+        if (encoding != null) append(" / "+encodingTag(encoding))
+        if (rateMismatch || encodingMismatch) {
+            append(if (routeIsCandidate()) ". Android candidate advertises " else ". Android advertises ")
+            if (rateMismatch) append(rates.filter { it > 0 }.distinct().joinToString(limit = 6) { rateKHz(it) + " kHz" })
+            if (rateMismatch && encodingMismatch) append(" / ")
+            if (encodingMismatch) append(pcmEncodings.distinct().joinToString(limit = 6, transform = ::encodingTag))
+        }
+        if (reportedMismatch) append(". Hardware format reported: "+encodingTag(checkNotNull(hardwareEncoding)))
+        append(if (rateMismatch) ". Android may resample" else ". Android may convert the format")
+        append(". DAC output is unverified.")
+    }
+}
+
+/** Decoder identity is independent of backend preference and any historical fallback reason. */
+internal fun AudioSignalPathDiagnostics.decoderLabel(): String {
+    val mime = source?.mimeType?.substringBefore(';')?.trim()?.lowercase()
+    return when {
+        clientStream.backend.contains("Media3", true) -> "Media3"
+        mime == "audio/x-dsf" || mime == "audio/x-dff" -> "DSD (DoP)"
+        mime == "audio/flac" || mime == "audio/x-flac" || mime == "application/flac" -> "Native FLAC"
+        pipeline != null && !mime.isNullOrBlank() -> "MediaCodec PCM bridge"
+        else -> "Unavailable"
+    }
+}
+
+fun AudioSignalPathDiagnostics.transportLabel(): String {
+    val backend = openBackend() ?: return "Stream not opened"
+    val output = when (backend) {
+        "AAudio" -> "AAudio (Oboe)"
+        "AudioTrack" -> "AudioTrack (PCM)"
+        "Media3 fallback" -> "Media3"
+        else -> backend
+    }
+    return when (val decoder = decoderLabel()) {
+        "Media3", "Unavailable" -> output
+        else -> "$decoder · $output"
+    }
 }
 
 internal fun AudioSignalPathDiagnostics.conversion(): String? {
@@ -77,13 +182,13 @@ internal fun AudioSignalPathDiagnostics.fidelityScore(): FidelityEstimate {
     val c = clientStream
     val r = platformRoute
     val p = pipeline
-    val open = c.actualRate != null && c.streamState != "Closed"
+    val open = openBackend() != null
     if (!open) return FidelityEstimate(null, "No active stream", "Unverified", emptyList())
     val deductions = mutableListOf<Pair<String, Int>>()
     fun deduct(reason: String, cost: Int) { deductions += reason to cost }
     val srcRate = s?.sampleRate?.takeIf { it > 0 }
-    val bits = s?.bitsPerSample
-    val width = when (c.actualEncoding) { "I16" -> 16; "I24" -> 24; "I32" -> 32; else -> null }
+    val bits = s?.bitsPerSample?.takeIf { it > 0 }
+    val width = c.actualEncoding.pcmWidth()
     val media = c.backend.contains("Media3", true)
     val mime = s?.mimeType?.lowercase().orEmpty()
     val lossy = listOf("mpeg", "mp4a", "aac", "opus", "ogg", "vorbis").any { it in mime }
@@ -115,8 +220,12 @@ internal fun AudioSignalPathDiagnostics.fidelityScore(): FidelityEstimate {
     val sorted = deductions.sortedByDescending { it.second }
     val requiredInputsKnown = srcRate != null && bits != null && width != null &&
         c.sharingMode in listOf("Shared", "Exclusive") && hardware != null
-    if (!requiredInputsKnown) {
-        return FidelityEstimate(null, "Incomplete telemetry", "Unverified", sorted)
+    if (capabilityWarning() != null) {
+        return FidelityEstimate(null, "Conflicting format reports", "Unverified", sorted)
+    }
+    if (!requiredInputsKnown || routeIsCandidate()) {
+        val label = if (c.backend == "AudioTrack") "AudioTrack: limited telemetry" else "Incomplete telemetry"
+        return FidelityEstimate(null, label, "Unverified", sorted)
     }
     val score = (100 - sorted.sumOf { it.second }).coerceIn(0, 100)
     val label = when {
@@ -138,31 +247,32 @@ internal fun AudioSignalPathDiagnostics.fidelityScore(): FidelityEstimate {
 fun AudioSignalPathDiagnostics.fidelityLabel() = when {
     clientStream.streamState == "Closed" -> "Stream closed"
     clientStream.actualRate == null -> if (clientStream.backend.contains("Media3", true)) "Media3" else "Stream not reported"
+    openBackend() == null -> "Stream inactive"
+    capabilityWarning() != null -> "Format reports differ"
     conversion() != null -> "Rate mismatch"
     platformRoute.bitPerfect && platformRoute.gain == 1.0 -> "Bit-perfect preference confirmed"
     clientStream.actualRate == source?.sampleRate -> "Source-rate stream"
     else -> "Hardware path unknown"
 }
 
-fun AudioSignalPathDiagnostics.engineName(): String = when {
-    clientStream.backend.contains("Media3", true) -> "Media3"
-    clientStream.backend == "AudioTrack" -> "Native FLAC (Direct PCM)"
-    clientStream.backend == "AAudio" -> "Native FLAC (AAudio / Oboe)"
-    else -> "Stream not opened"
-}
+fun AudioSignalPathDiagnostics.engineName(): String = transportLabel()
 
 fun AudioSignalPathDiagnostics.statusLabel(): String {
-    val sourceRate = source?.sampleRate?.takeIf { it > 0 } ?: return "Signal Path"
+    val sourceRate = source?.sampleRate?.takeIf { it > 0 }
     val hardware = platformRoute.reportedHardwareRate?.takeIf { it > 0 }
     return when {
-        hardware != null && hardware != sourceRate -> "Reported ${rateKHz(hardware)}k"
-        clientStream.backend == "AudioTrack" -> "Direct PCM"
-        source?.mimeType?.contains("flac", true) == true -> "FLAC · Signal Path"
+        capabilityWarning() != null -> "Format reports differ"
+        openBackend() != null && clientStream.backend == "AudioTrack" -> "AudioTrack (PCM)"
+        openBackend() != null && decoderLabel() == "Media3" -> "Media3"
+        openBackend() != null && decoderLabel() == "MediaCodec PCM bridge" -> "PCM bridge"
+        sourceRate != null && hardware != null && hardware != sourceRate -> "Reported "+rateKHz(hardware)+"k"
+        openBackend() != null && decoderLabel() == "Native FLAC" -> "FLAC · Signal Path"
         else -> "Signal Path"
     }
 }
 
 fun AudioSignalPathDiagnostics.rateExplanation(): String {
+    capabilityWarning()?.let { return it }
     val sourceRate = source?.sampleRate?.takeIf { it > 0 }
     val client = clientStream.actualRate?.takeIf { it > 0 }
     val hardware = platformRoute.reportedHardwareRate?.takeIf { it > 0 }

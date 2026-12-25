@@ -28,9 +28,10 @@ data class YtmSong(
         durationMs = durationMs,
         mimeType = null,
         artworkUri = artworkUrl,
+        videoUri = if (isVideo || videoType == "OMV" || videoType == "MUSIC_VIDEO_TYPE_OMV") "ytm://watch/$videoId" else null,
     )
 
-    val isAudioTrack: Boolean get() = videoType == "ATV"
+    val isAudioTrack: Boolean get() = !isVideo && (videoType == "ATV" || videoType == "MUSIC_VIDEO_TYPE_ATV")
 }
 
 /** A playable card or a browsable card (album/playlist/artist) on a shelf. */
@@ -114,8 +115,7 @@ object YtmParser {
     fun parseResponsiveListItem(renderer: JsonObject?): YtmSong? {
         if (renderer == null) return null
         val videoId = renderer.o("playlistItemData").s("videoId")
-            ?: renderer.o("overlay").o("musicItemThumbnailOverlayRenderer").o("content")
-                .o("musicPlayButtonRenderer").o("playNavigationEndpoint").o("watchEndpoint").s("videoId")
+            ?: overlayWatch(renderer).s("videoId")
             ?: renderer.o("navigationEndpoint").o("watchEndpoint").s("videoId")
             ?: return null
 
@@ -156,7 +156,7 @@ object YtmParser {
         }
 
         val thumbnails = renderer.o("thumbnail").o("musicThumbnailRenderer").o("thumbnail").a("thumbnails")
-        val type = musicVideoType(renderer)
+        val type = musicVideoType(renderer, videoId)
         val isVideo = type == "OMV" || (type == null && (rowType == "video" || thumbnails.isNotSquare()))
 
         return YtmSong(
@@ -173,11 +173,19 @@ object YtmParser {
     }
 
     /** `MUSIC_VIDEO_TYPE_ATV` → `ATV`, from the row's watch endpoint config. */
-    private fun musicVideoType(renderer: JsonObject): String? =
-        renderer.o("navigationEndpoint").o("watchEndpoint").o("watchEndpointMusicSupportedConfigs")
-            .o("watchEndpointMusicConfig").s("musicVideoType")
-            ?.removePrefix("MUSIC_VIDEO_TYPE_")
-            ?.takeIf { it.isNotBlank() }
+    private fun musicVideoType(renderer: JsonObject, videoId: String): String? {
+        fun type(watch: JsonObject?): String? {
+            val id = watch.s("videoId")
+            if (id != null && id != videoId) return null
+            return watch.o("watchEndpointMusicSupportedConfigs").o("watchEndpointMusicConfig").s("musicVideoType")
+                ?.removePrefix("MUSIC_VIDEO_TYPE_")?.takeIf { it.isNotBlank() }
+        }
+        return type(renderer.o("navigationEndpoint").o("watchEndpoint")) ?: type(overlayWatch(renderer))
+    }
+
+    private fun overlayWatch(renderer: JsonObject) = renderer.o("overlay")
+        .o("musicItemThumbnailOverlayRenderer").o("content").o("musicPlayButtonRenderer")
+        .o("playNavigationEndpoint").o("watchEndpoint")
 
     // ---- Playlists -----------------------------------------------------------
 
@@ -298,13 +306,14 @@ object YtmParser {
         // carry no watchEndpoint — just a browseId prefixed MPED<videoId>.
         val videoId = endpoint.o("watchEndpoint").s("videoId")
             ?: browseId?.takeIf { it.startsWith("MPED") }?.removePrefix("MPED")
+            ?: overlayWatch(renderer).s("videoId")?.takeIf { browseId == null }
         val resolvedBrowseId = browseId?.takeUnless { it.startsWith("MPED") }
         val thumbnails = renderer.o("thumbnailRenderer").o("musicThumbnailRenderer")
             .o("thumbnail").a("thumbnails")
         val subtitle = renderer.o("subtitle").runs()
-        val isVideo = resolvedBrowseId == null && videoId != null && (
-            thumbnails.isNotSquare() || renderer.s("aspectRatio")?.contains("16_9") == true
-            )
+        val type = videoId?.let { musicVideoType(renderer, it) }
+        val wide = thumbnails.isNotSquare() || renderer.s("aspectRatio")?.contains("16_9") == true
+        val isVideo = resolvedBrowseId == null && videoId != null && (type == "OMV" || (type == null && wide))
         if (resolvedBrowseId != null &&
             !resolvedBrowseId.startsWith("VL") && !resolvedBrowseId.startsWith("PL") &&
             !resolvedBrowseId.startsWith("MPRE") && !resolvedBrowseId.startsWith("UC") &&
@@ -331,7 +340,7 @@ object YtmParser {
             val bylineRuns = renderer.o("longBylineText").a("runs") ?: JsonArray()
             val artist = bylineRuns.map { it.s("text").orEmpty() }
                 .takeWhile { !it.contains("•") }.joinToString("").trim()
-            val type = musicVideoType(renderer)
+            val type = musicVideoType(renderer, videoId)
             val isVideo = type == "OMV"
             out.putIfAbsent(
                 videoId,

@@ -3,19 +3,17 @@ package com.sonora.data
 import android.content.Context
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.work.WorkQuery
 import androidx.work.workDataOf
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.supervisorScope
-import java.util.concurrent.ConcurrentHashMap
+import java.util.UUID
 
 sealed class DownloadStage {
     object Queued : DownloadStage()
@@ -66,46 +64,73 @@ fun workDataForDownload(stage: DownloadStage, progress: Int = 0, bytesRead: Long
 }
 
 class DownloadTracker private constructor(context: Context) {
-    private val _downloads = MutableStateFlow(emptyMap<String, DownloadState>())
-    val downloads: StateFlow<Map<String, DownloadState>> = _downloads.asStateFlow()
-    private val workManager = WorkManager.getInstance(context.applicationContext)
+    private val app = context.applicationContext
+    private val prefs by lazy { app.getSharedPreferences("sonora_download_jobs", Context.MODE_PRIVATE) }
+    private val gson by lazy { com.google.gson.Gson() }
+    private val workManager = WorkManager.getInstance(app)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeStates = listOf(WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED)
+    private fun jobs(states: List<WorkInfo.State>) = workManager.getWorkInfosFlow(
+        WorkQuery.Builder.fromTags(listOf(DOWNLOAD_WORK_TAG)).addStates(states).build()
+    )
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val completed = LibraryDatabase.get(app).cache().observeDownloadCount().distinctUntilChanged()
+
+    // Library needs only a percentage. Don't load job metadata or scan terminal work here.
+    val activeProgress = jobs(activeStates).map { infos ->
+        infos.maxOfOrNull { it.progress.getInt(KEY_DOWNLOAD_PROGRESS, 0).coerceIn(0, 100) }
+    }.distinctUntilChanged()
+
+    // The details screen also shows failed jobs for retry. Keep only the current work IDs,
+    // so a retry reads the new snapshot and byte updates never reparse the entire history.
+    val downloads = flow<Map<String, DownloadState>> {
+        var previous = emptyMap<UUID, DownloadState>()
+        jobs(activeStates + WorkInfo.State.FAILED).collect { infos ->
+            val states = mutableMapOf<UUID, DownloadState>()
+            val visible = mutableMapOf<String, DownloadState>()
+            for (info in infos) {
+                val stage = info.stage()
+                val old = previous[info.id]
+                val state = when {
+                    old == null -> loadState(info, stage)
+                    old.stage == stage -> old
+                    else -> old.copy(stage = stage)
+                }
+                states[info.id] = state
+                if (stage !is DownloadStage.Failed || state.videoId !in visible) visible[state.videoId] = state
+            }
+            previous = states
+            emit(visible)
+        }
+    }.flowOn(Dispatchers.IO)
 
     init {
         scope.launch {
-            workManager.getWorkInfosByTagLiveData(DOWNLOAD_WORK_TAG).observeForever { infos ->
-                val map = mutableMapOf<String, DownloadState>()
-                for (info in infos) {
-                    val videoId = info.tags.firstOrNull { it.startsWith("video:") }?.removePrefix("video:") ?: info.id.toString()
-                    val title = ""
-                    val artist = ""
-                    val album = ""
-                    val artworkUri: String? = null
-                    val mimeType: String? = null
-                    val folder: String? = null
-                    val uri: String? = null
-
-                    val stage = when {
-                        info.state == WorkInfo.State.ENQUEUED -> DownloadStage.Queued
-                        info.state == WorkInfo.State.RUNNING -> {
-                            val progress = info.progress.getInt(KEY_DOWNLOAD_PROGRESS, 0)
-                            val bytesRead = info.progress.getLong(KEY_DOWNLOAD_BYTES, 0)
-                            val totalBytes = info.progress.getLong(KEY_DOWNLOAD_TOTAL, 0)
-                            if (progress >= 100) DownloadStage.Remuxing
-                            else DownloadStage.Downloading(progress.coerceIn(0, 100), bytesRead, totalBytes)
-                        }
-                        info.state == WorkInfo.State.SUCCEEDED -> DownloadStage.Completed
-                        info.state == WorkInfo.State.FAILED -> DownloadStage.Failed(info.outputData.getString(YtmDownloadWorker.KEY_ERROR).orEmpty("Download failed"))
-                        info.state == WorkInfo.State.CANCELLED -> DownloadStage.Cancelled
-                        else -> DownloadStage.Queued
-                    }
-
-                    map[videoId] = DownloadState(videoId, title, artist, album, artworkUri, stage, mimeType, folder, uri)
-                }
-                _downloads.value = map.toMap()
-            }
+            try { recoverDownloadRegistry(app) }
+            catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (e: Exception) { android.util.Log.w("SonoraDownload", "Could not recover old download registry", e) }
         }
+    }
+
+    private fun WorkInfo.stage(): DownloadStage = when (state) {
+        WorkInfo.State.RUNNING -> when (progress.getString(KEY_DOWNLOAD_STAGE)) {
+            "REMUXING" -> DownloadStage.Remuxing
+            "COMPLETED" -> DownloadStage.Completed
+            else -> DownloadStage.Downloading(progress.getInt(KEY_DOWNLOAD_PROGRESS, 0).coerceIn(0, 100),
+                progress.getLong(KEY_DOWNLOAD_BYTES, 0), progress.getLong(KEY_DOWNLOAD_TOTAL, 0))
+        }
+        WorkInfo.State.FAILED -> DownloadStage.Failed(outputData.getString(YtmDownloadWorker.KEY_ERROR).orEmpty("Download failed"))
+        WorkInfo.State.SUCCEEDED -> DownloadStage.Completed
+        WorkInfo.State.CANCELLED -> DownloadStage.Cancelled
+        else -> DownloadStage.Queued
+    }
+
+    private fun loadState(info: WorkInfo, stage: DownloadStage): DownloadState {
+        val videoId = info.tags.firstOrNull { it.startsWith("video:") }?.removePrefix("video:") ?: info.id.toString()
+        val track = runCatching { gson.fromJson(prefs.getString(videoId, null), Track::class.java) }.getOrNull()
+        return DownloadState(videoId, track?.title ?: "YouTube Music download", track?.artist.orEmpty(),
+            track?.album.orEmpty(), track?.artworkUri, stage, track?.mimeType, track?.folder,
+            info.outputData.getString(YtmDownloadWorker.KEY_URI))
     }
 
     fun cancelDownload(videoId: String) {
@@ -113,16 +138,9 @@ class DownloadTracker private constructor(context: Context) {
     }
 
     fun retryDownload(videoId: String) {
-        // Retry re-queues the download; input data is not stored in WorkInfo,
-        // so retry is a no-op until download metadata is persisted separately.
-    }
-
-    fun activeCount(): Int {
-        return _downloads.value.values.count { it.stage is DownloadStage.Queued || it.stage is DownloadStage.Downloading || it.stage == DownloadStage.Remuxing }
-    }
-
-    fun completedCount(): Int {
-        return _downloads.value.values.count { it.stage == DownloadStage.Completed }
+        runCatching { gson.fromJson(prefs.getString(videoId, null), Track::class.java) }.getOrNull()?.let {
+            YtmDownloadWorker.enqueue(app, it, retry = true)
+        }
     }
 
     companion object {

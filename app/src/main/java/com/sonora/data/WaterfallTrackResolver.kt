@@ -18,7 +18,7 @@ class WaterfallTrackResolver(
         val time = now()
         val ttl = when (row.resolvedOrigin) {
             "LOCAL_FLAC" -> 7 * DAY
-            "QOBUZ_FLAC", "YTM_OPUS", "ADDON" -> DAY
+            "QOBUZ_FLAC", "YTM_OPUS", "YTM_OMV", "ADDON" -> DAY
             else -> 0L
         }
         fun matches(t: Track) = (t.mimeType?.contains("flac", true) == true || t.uri.endsWith(".flac", true)) &&
@@ -71,7 +71,7 @@ class WaterfallTrackResolver(
                     it.videoType == "OMV" || it.videoType == "MUSIC_VIDEO_TYPE_OMV"
             }
             best(row, songs.map { it.track }, true)
-        }?.let { return result("YTM_OPUS", it) }
+        }?.let { return result(if (it.isYtmMusicVideo()) "YTM_OMV" else "YTM_OPUS", it) }
         record("resolution", "NO_SOURCE")
         return result(null, null)
     }

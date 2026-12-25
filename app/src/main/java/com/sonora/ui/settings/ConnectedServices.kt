@@ -1,14 +1,5 @@
 package com.sonora.ui.settings
 
-import android.app.NotificationManager
-import android.content.ComponentName
-import android.content.Intent
-import android.media.MediaMetadata
-import android.media.session.MediaController
-import android.media.session.MediaSessionManager
-import android.media.session.PlaybackState
-import android.provider.Settings
-import android.service.notification.NotificationListenerService
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,70 +13,42 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.sonora.BuildConfig
 import com.sonora.player.PlayerTheme
 import com.sonora.ui.CoverBitmap
 import com.sonora.ui.Symbol
 import com.sonora.ui.SymbolButton
 import com.sonora.ui.nowplaying.VinylDeck
 
-// (No NotificationListenerService: declaring one makes Play Protect
-// hard-block sideload installs as a sensitive-data risk.)
-
 internal const val REMOTE = "spotify-remote"
-private val providers = mapOf(
-    "com.qobuz.music" to "Qobuz",
-    "com.spotify.music" to "Spotify",
-    "com.google.android.apps.youtube.music" to "YouTube Music",
-    "com.apple.android.music" to "Apple Music",
-)
+internal val spotifyConfigured: Boolean
+    get() = BuildConfig.SPOTIFY_CLIENT_ID.isNotBlank() && BuildConfig.SPOTIFY_REDIRECT_HOST.isNotBlank()
 
 @Composable
-internal fun ConnectedServices(theme: PlayerTheme) {
-    val context = LocalContext.current
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val target = selected
-    fun launch(intent: Intent) {
-        error = runCatching { context.startActivity(intent) }.exceptionOrNull()?.let { "Unable to open this app on your device." }
+internal fun ConnectedServices(
+    theme: PlayerTheme, profileName: String = "", profileAvatar: String? = null,
+    profileHandle: String? = null, onProfile: (() -> Unit)? = null,
+) {
+    YtmAccountSettings(profileName, profileAvatar, profileHandle, onProfile)
+    SettingsCard("QOBUZ", "Sign in with your own API configuration to play FLAC in SONORA.") {
+        QobuzAccount()
     }
-    for ((pkg, name) in providers) {
-        val open = context.packageManager.getLaunchIntentForPackage(pkg)
-        val engineLabel = when (pkg) {
-            "com.qobuz.music" -> "Plays in SONORA · Native FLAC engine"
-            "com.google.android.apps.youtube.music" -> "Plays in SONORA · YouTube Music streaming"
-            "com.spotify.music" -> "External app · App Remote controls"
-            else -> "External app only"
-        } + if (open == null) " · Not installed" else ""
-        key(pkg) {
-        OutlinedCard { Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            val tileColor = when (pkg) {
-                "com.qobuz.music" -> Color(0xFF2E4A6B)
-                "com.google.android.apps.youtube.music" -> Color(0xFF8A2A32)
-                "com.spotify.music" -> Color(0xFF1E5B3A)
-                else -> MaterialTheme.colorScheme.primaryContainer
-            }
-            Surface(shape = RoundedCornerShape(12.dp), color = tileColor, modifier = Modifier.size(40.dp)) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(name.take(1), style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, color = Color.White)
-                }
-            }
-            Column(Modifier.weight(1f)) {
-                Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                Text(engineLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            // Never bounce the user out to a store listing: Qobuz and
-            // YouTube Music connect in-app below, and the external apps
-            // are simply not needed for SONORA playback.
-            if (open != null) TextButton({ launch(open) }) { Text("Open app") }
-
+    if (spotifyConfigured) {
+        val context = LocalContext.current
+        var installed by remember { mutableStateOf(false) }
+        var remote by rememberSaveable { mutableStateOf(false) }
+        LifecycleResumeEffect(context) {
+            installed = context.packageManager.getLaunchIntentForPackage(SPOTIFY) != null
+            if (!installed) remote = false
+            onPauseOrDispose { }
         }
-        ProviderAccount(pkg, name, open != null, { selected = it }, target == REMOTE)
-        } } }
+        SettingsCard("SPOTIFY", if (installed) "App Remote controls playback in the Spotify app."
+            else "Connect your account. App Remote also requires the Spotify app on this device.") {
+            ProviderAccount(SPOTIFY, "Spotify", installed, { remote = it == REMOTE }, remote)
+            if (remote && installed) SpotifyPlayer(theme)
+        }
     }
-    if (target == REMOTE) SpotifyPlayer(theme)
 }
 
 @Composable

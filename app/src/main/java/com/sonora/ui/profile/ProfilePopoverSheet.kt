@@ -108,7 +108,7 @@ fun ProfilePopoverSheet(
                             Text(name.takeIf { it.isNotBlank() && it != "null" } ?: "Local Listener", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             SymbolButton(Symbol.Edit, "Edit local profile", { editing = true })
                         }
-                        Text(handle.takeIf { it.isNotBlank() } ?: "@local-audiophile", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(handle.takeIf { it.isNotBlank() } ?: "Local profile", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 HorizontalDivider(color = Color.White.copy(alpha = .09f))
@@ -122,7 +122,7 @@ fun ProfilePopoverSheet(
                 val activeProfile = ytmSessions.firstOrNull { it.accountId == ytmActiveAccountId }?.activeProfile
                     ?: ytmSessions.firstOrNull()?.activeProfile
                 Text(
-                    activeProfile?.name?.lowercase()?.replace(Regex("[^a-z0-9]+"), "")?.let { "@$it" } ?: "YouTube Music",
+                    activeProfile?.handle?.takeIf { it.isNotBlank() } ?: "YouTube Music",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

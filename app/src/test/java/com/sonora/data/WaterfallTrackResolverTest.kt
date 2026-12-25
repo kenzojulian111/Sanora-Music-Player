@@ -59,7 +59,7 @@ class WaterfallTrackResolverTest {
         val day = 86400000L
         var time = 0L
         val resolver = WaterfallTrackResolver(now = { time })
-        for (origin in listOf("QOBUZ_FLAC", "YTM_OPUS", "LOCAL_FLAC")) {
+        for (origin in listOf("QOBUZ_FLAC", "YTM_OPUS", "YTM_OMV", "LOCAL_FLAC")) {
             val cached = row.copy(resolvedOrigin = origin, resolvedTargetId = song.id, resolvedAtEpochMs = 0)
             time = (if (origin == "LOCAL_FLAC") 7 * day else day) - 1
             assertSame(cached, resolver.resolve(cached, listOf(song)))
@@ -67,6 +67,16 @@ class WaterfallTrackResolverTest {
             val refreshed = resolver.resolve(cached, listOf(song))
             assertEquals("LOCAL_FLAC", refreshed.resolvedOrigin)
             assertEquals(time, refreshed.resolvedAtEpochMs!!)
+        }
+    }
+
+    @Test fun cachedImportDistinguishesMusicVideoFromArtTrack() = runBlocking {
+        val base = com.sonora.ytm.YtmSong("testvideo01", row.title, row.artist, durationMs = row.durationMs)
+        for ((type, origin) in listOf("ATV" to "YTM_OPUS", "OMV" to "YTM_OMV")) {
+            val resolver = WaterfallTrackResolver(ytm = { listOf(YtmCandidate(base.copy(videoType = type).toTrack(), type)) })
+            val result = resolver.resolve(row, emptyList())
+            assertEquals(origin, result.resolvedOrigin)
+            assertEquals("ytm:testvideo01", result.resolvedTargetId)
         }
     }
 }

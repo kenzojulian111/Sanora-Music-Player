@@ -3,6 +3,11 @@ package com.sonora.ui.nowplaying
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.draw.clip
+import com.sonora.playback.openBackend
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -14,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -29,6 +35,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import com.sonora.core.audio.*
 import com.sonora.core.audio.usb.capabilitySummary
+import com.sonora.playback.PlaybackRuntime
 import com.sonora.ui.*
 
 // Uniform parameter scale for this page: every value/title/fact uses the
@@ -66,10 +73,10 @@ internal fun redactSensitive(text: String): String {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AudioOutputSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, onBackend: (OutputBackend) -> Unit, bitrate: Long? = null, onDismiss: () -> Unit) {
+fun AudioOutputSheet(signal: AudioSignalPathDiagnostics, onBackend: (OutputBackend) -> Unit, bitrate: Long? = null, onDismiss: () -> Unit) {
     var pipeline by remember { mutableStateOf(false) }
     if (pipeline) {
-        SignalPathSheet(signal, backend, onBackend, bitrate) { pipeline = false }
+        SignalPathSheet(signal, onBackend, bitrate) { pipeline = false }
         return
     }
     val stream = signal.clientStream
@@ -95,7 +102,7 @@ fun AudioOutputSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend,
                 Text(evidenceLabel, style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (verified) Text("✓", style = paramStrong, color = SonoraTokensAccent())
             }
-            Text("Cast · Unavailable in this build", style = paramStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(signal.transportLabel(), style = paramStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
             HardwareVolume()
             val formatSummary = listOfNotNull(
                 signal.source?.let { src ->
@@ -122,7 +129,7 @@ private fun SonoraTokensUnverified() = com.sonora.ui.theme.SonoraTokens.Unverifi
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, onBackend: (OutputBackend) -> Unit, bitrate: Long? = null, onDismiss: () -> Unit) {
+fun SignalPathSheet(signal: AudioSignalPathDiagnostics, onBackend: (OutputBackend) -> Unit, bitrate: Long? = null, onDismiss: () -> Unit) {
     val studio = remember { mutableStateOf(false) }
     var rawTab by remember { mutableIntStateOf(0) }
     if(studio.value) {
@@ -138,9 +145,7 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
             Spacer(Modifier.width(36.dp).height(4.dp).background(Color.White.copy(.35f), CircleShape))
             Text("Audio Pipeline", Modifier.padding(top = 12.dp), style = headingStyle)
             Text("Live signal path, decoder to output", Modifier.padding(bottom = 8.dp), style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (backend == OutputBackend.Auto) Text("Auto resolved · ${resolvedBackend(signal)}",
-                Modifier.fillMaxWidth().background(Color.White.copy(.06f), RoundedCornerShape(12.dp)).padding(horizontal=12.dp, vertical=9.dp),
-                style=MaterialTheme.typography.labelMedium, color=Color(0xFFE3C57E))
+            OutputBackendStatus()
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
                 listOf("Overview", "Raw").forEachIndexed { index, label ->
                     SegmentedButton(selected = rawTab == index, onClick = { rawTab = index }, shape = SegmentedButtonDefaults.itemShape(index, 2)) {
@@ -150,13 +155,14 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
             }
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             val stream = signal.clientStream
-            val report = remember(signal,bitrate) { signal.report(bitrate) }
             if (rawTab == 0) {
+            val report = remember(signal, bitrate) { signal.copy(progress = null).report(bitrate) }
+            val fidelity = remember(signal) { signal.fidelityScore() }
             Row(Modifier.fillMaxWidth().background(Color.White.copy(.065f), RoundedCornerShape(20.dp)).padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 val accent = MaterialTheme.colorScheme.primary
+                val rate = stream.actualRate?.takeIf { signal.openBackend() != null }
                 Box(Modifier.size(72.dp).background(accent.copy(.07f), CircleShape), contentAlignment = Alignment.Center) {
-                    val rate = stream.actualRate?.takeIf { it > 0 && stream.streamState != "Closed" }
                     androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
                         drawArc(if (rate == null) Color.Gray else accent, 130f, 280f, false,
                             style = androidx.compose.ui.graphics.drawscope.Stroke(3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
@@ -170,11 +176,28 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
                     Text("STREAM RATE", style = MaterialTheme.typography.labelSmall, color = accent)
                     Text(signal.fidelityLabel(), style = paramStrong)
                     Text(signal.outputName(), style = paramStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val srcRate = signal.source?.sampleRate?.takeIf { it > 0 }
+                    val hwRate = signal.platformRoute.reportedHardwareRate?.takeIf { it > 0 }
+                    val pct = fidelity.score?.let { "$it%" } ?: "—"
+                    val verdict = when {
+                        srcRate == null || rate == null -> "rate not reported"
+                        srcRate != rate -> "converted $srcRate → $rate Hz"
+                        hwRate != null && hwRate != rate -> "client exact · hardware reports $hwRate Hz"
+                        signal.capabilityWarning() != null -> "conflicting device report"
+                        else -> "source-rate stream · DAC unverified"
+                    }
+                    val readout = buildString {
+                        srcRate?.let { append("src ${rateLabel(it)} kHz · ") }
+                        append(rate?.let { "stream ${rateLabel(it)} kHz" } ?: "stream —")
+                        hwRate?.let { append(" · hw ${rateLabel(it)} kHz") }
+                        append(" · fidelity $pct · $verdict")
+                    }
+                    Text(readout, style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            FidelityCard(remember(signal) { signal.fidelityScore() })
+            FidelityCard(fidelity)
             BitPerfectEvidenceCard(signal)
-            DeviceCapabilitiesCard(signal.platformRoute.profile)
+            DeviceCapabilitiesCard(signal.platformRoute.profile?.takeIf { it.deviceId == signal.routeId() })
             UsbAudioCard()
             report.stages.forEachIndexed { i, stage ->
                 SignalStage("0"+(i+1), stage.label, stage.title, stage.facts)
@@ -188,22 +211,17 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
                 }
             }
             } else {
-            Text("Route ID " + (stream.routedDeviceId ?: "unknown") + " / Session " + (stream.sessionId ?: "unknown"), style=captionStyle)
-            OutlinedButton({ studio.value=true }) { Text("AutoEQ Studio") }
-            ExportSignal(report)
+            Text(signal.transportLabel(), style = paramStrong)
+            val routeLabel = if (signal.routeIsCandidate()) "Candidate route ID" else "Route ID"
+            Text("$routeLabel "+(signal.routeId() ?: "unknown")+" / Session "+(stream.sessionId ?: "unknown"), style=captionStyle)
+            signal.capabilityWarning()?.let { Text(it, style = captionStyle, color = MaterialTheme.colorScheme.error) }
+            OutlinedButton({ studio.value=true }) { Text("EQ Advanced") }
+            ExportSignal { PlaybackRuntime.diagnostics.value.report(bitrate) }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Native output backend", style = paramStrong)
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf(OutputBackend.Auto to "Auto", OutputBackend.AAudio to "AAudio (Oboe)", OutputBackend.DirectPcm to "Direct PCM").forEachIndexed { index, (value, label) ->
-                        SegmentedButton(selected = backend == value, onClick = { onBackend(value) }, shape = SegmentedButtonDefaults.itemShape(index, 3)) { Text(label, style = MaterialTheme.typography.labelMedium) }
-                    }
-                }
-                Text("Direct PCM uses AudioTrack. Switching reopens the native stream at its current position.", style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (backend == OutputBackend.Auto) {
-                    Text("Resolved backend: " + stream.backend, style = captionStyle, color = MaterialTheme.colorScheme.primary)
-                }
+                OutputBackendSelector(onBackend, showStatus = false)
             }
-            signal.fallbackReason?.takeIf { it.isNotBlank() && it != "none" }?.let { Text(it, style = captionStyle, color = MaterialTheme.colorScheme.secondary) }
+            signal.fallbackReason?.takeIf { it.isNotBlank() && it != "none" }?.let { Text(redactSensitive(it), style = captionStyle, color = MaterialTheme.colorScheme.secondary) }
             signal.negotiation?.let { trace ->
                 val expanded = remember(trace.generation) { mutableStateOf(false) }
                 TextButton(onClick = { expanded.value = !expanded.value }) {
@@ -217,28 +235,7 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
                     }
                 }
             }
-            signal.platformRoute.settings?.let { s ->
-                val context = androidx.compose.ui.platform.LocalContext.current
-                val store = remember(context) { DeviceAudioProfileStore(context) }
-                fun save(value:DeviceSettings) {
-                    store.save(value.copy(backend=backend))
-                    com.sonora.playback.PlaybackRuntime.coordinator?.bitPerfectModeChanged()
-                }
-                Row { Text("Bit-Perfect Mode",Modifier.weight(1f)); Switch(s.bitPerfectMode,{save(s.copy(locked=it))}) }
-                Row { Text("No Android mixer",Modifier.weight(1f)); Switch(s.mixerFree,{save(s.copy(mixerFree=it))}) }
-                Text(if (s.mixerFree) "Fail instead of using the mixer: only Exclusive AAudio or a confirmed bit-perfect USB mixer mode may open. If your device offers neither at the source rate, playback will not start."
-                    else "Allow the Android mixer (Shared) when Exclusive or bit-perfect output is unavailable.", style = captionStyle)
-                Text(if (s.bitPerfectMode) "Original rate and precision only. EQ, ReplayGain and dither are off. Use device volume. Android may still resample."
-                    else "Always opens at the exact FLAC source rate — no upsampling, no downsampling. Reduced precision is allowed only if needed.", style = captionStyle)
-                if (s.locked && signal.negotiation?.phase == RoutePhase.FAILED) {
-                    Text("Could not open Bit-Perfect Mode output. Try another device or turn off Bit-Perfect Mode for compatibility.")
-                }
-                Row {
-                    Text("TPDF dither on bit-depth reduction", Modifier.weight(1f))
-                    Switch(s.dither && !s.locked, {save(s.copy(dither=it))}, enabled = !s.locked)
-                }
-                Row { ReplayGainMode.entries.forEach { mode -> FilterChip(s.mode==mode,{save(s.copy(mode=mode))},label={Text(mode.name)},enabled=!s.locked) } }
-            }
+            signal.platformRoute.settings?.let { DeviceOutputOptions(it, signal.negotiation?.phase == RoutePhase.FAILED) }
             } // else (Raw tab)
 
         }
@@ -247,15 +244,103 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, backend: OutputBackend, 
     }
 }
 
-private fun resolvedBackend(signal: AudioSignalPathDiagnostics): String {
-    val backend = signal.clientStream.backend
-    return when {
-        backend.contains("Media3", true) -> "Media3 stream"
-        backend.contains("AudioTrack", true) -> "Direct PCM"
-        backend.contains("Oboe", true) || backend.contains("AAudio", true) -> "Oboe / AAudio"
-        backend.isNotBlank() -> backend
-        else -> "Not reported"
+internal fun saveDeviceSettings(
+    context: android.content.Context, settings: DeviceSettings, change: DeviceSettings.() -> DeviceSettings,
+) {
+    // Both surfaces write the whole device profile. Preserve a newer selection or route change.
+    val current = PlaybackRuntime.outputBackend.value
+    if (current.isSwitching) return
+    val route = PlaybackRuntime.diagnostics.value.platformRoute
+    if (route.settings?.key != settings.key) return
+    val store = DeviceAudioProfileStore(context)
+    val latest = route.profile?.let(store::load) ?: settings
+    if (latest.key != settings.key) return
+    store.save(latest.change().copy(backend = current.selectedBackend))
+    PlaybackRuntime.coordinator?.bitPerfectModeChanged()
+}
+
+@Composable
+private fun DeviceOutputOptions(s: DeviceSettings, failed: Boolean) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val backend by PlaybackRuntime.outputBackend.collectAsStateWithLifecycle()
+    val enabled = !backend.isSwitching
+    fun save(change: DeviceSettings.() -> DeviceSettings) = saveDeviceSettings(context, s, change)
+    Row {
+        Text("Bit-Perfect Mode", Modifier.weight(1f))
+        Switch(s.bitPerfectMode, { save { copy(locked = it) } }, enabled = enabled)
     }
+    Row {
+        Text("No Android mixer", Modifier.weight(1f))
+        Switch(s.mixerFree, { strict -> save { withMixerPolicy(strict) } }, enabled = enabled)
+    }
+    Text(if (s.mixerFree) "Native FLAC only. Require exclusive output or confirmed bit-perfect USB. Playback stops if neither is available."
+        else "Allow Android’s shared mixer when exclusive or bit-perfect output is unavailable.", style = captionStyle)
+    Text(if (s.bitPerfectMode) "Original rate and precision only. EQ, ReplayGain and dither are off. Use device volume. Android may still resample."
+        else "Prefer the source rate. Reduced precision may be used for compatibility.", style = captionStyle)
+    if (s.locked && failed) {
+        Text("Could not open Bit-Perfect Mode output. Try another device or turn off Bit-Perfect Mode for compatibility.")
+    }
+    Row {
+        Text("TPDF dither on bit-depth reduction", Modifier.weight(1f))
+        Switch(s.dither && !s.locked, { save { copy(dither = it) } }, enabled = enabled && !s.locked)
+    }
+    Row {
+        ReplayGainMode.entries.forEach { mode ->
+            FilterChip(s.mode == mode, { save { copy(mode = mode) } }, label = { Text(mode.name) }, enabled = enabled && !s.locked)
+        }
+    }
+}
+
+internal fun DeviceSettings.withMixerPolicy(noAndroidMixer: Boolean) = copy(mixerFree = noAndroidMixer)
+
+private val OutputBackend.label: String get() = when (this) {
+    OutputBackend.Auto -> "Auto"
+    OutputBackend.AAudio -> "AAudio (Oboe)"
+    OutputBackend.DirectPcm -> "AudioTrack (PCM)"
+}
+
+@Composable
+private fun OutputBackendStatus() {
+    val state by PlaybackRuntime.outputBackend.collectAsStateWithLifecycle()
+    val active = when (val name = state.activeBackend) {
+        "AAudio" -> OutputBackend.AAudio.label
+        "AudioTrack" -> OutputBackend.DirectPcm.label
+        else -> name?.takeIf { it.isNotBlank() } ?: "Not reported"
+    }
+    Column(Modifier.fillMaxWidth().background(Color.White.copy(.06f), RoundedCornerShape(12.dp))
+        .padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text("Active backend · $active", style = MaterialTheme.typography.labelMedium, color = SonoraTokensAccent())
+        if (state.isSwitching) {
+            Text("Switching to ${state.selectedBackend.label}…", style = captionStyle)
+        }
+        state.switchError?.let { Text(redactSensitive(it), style = captionStyle, color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun OutputBackendSelector(onBackend: (OutputBackend) -> Unit, showStatus: Boolean) {
+    val state by PlaybackRuntime.outputBackend.collectAsStateWithLifecycle()
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup()
+        .background(Color.White.copy(.08f), RoundedCornerShape(18.dp)).padding(3.dp)) {
+        OutputBackend.entries.forEach { value ->
+            val selected = state.selectedBackend == value
+            Box(Modifier.weight(if (value == OutputBackend.Auto) .72f else 1f).fillMaxHeight()
+                .heightIn(min = 48.dp).clip(RoundedCornerShape(15.dp))
+                .background(if (selected) Color.White else Color.Transparent)
+                .selectable(selected, enabled = !state.isSwitching, role = Role.RadioButton) { onBackend(value) }
+                .padding(horizontal = 2.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+                Text(value.label.replace(" (", "\n("), textAlign = TextAlign.Center, style = captionStyle,
+                    fontWeight = FontWeight.SemiBold, color = if (selected) Color.Black else Color.White)
+            }
+        }
+    }
+    if (showStatus) OutputBackendStatus()
+    Text(when (state.selectedBackend) {
+        OutputBackend.Auto -> "Auto tries AAudio (Oboe) first for native FLAC, then AudioTrack (PCM) if the route permits."
+        OutputBackend.AAudio -> "Use AAudio (Oboe) for native playback when supported."
+        OutputBackend.DirectPcm -> "AudioTrack (PCM) offers compatibility with limited telemetry."
+    }, style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
@@ -266,7 +351,7 @@ private fun BitPerfectEvidenceCard(signal: AudioSignalPathDiagnostics) {
         BitPerfectEvidence.SYSTEM_REPORTED -> "System-reported match" to
             "The reported stream rate matches the source. Android does not confirm the physical DAC bit stream."
         BitPerfectEvidence.UNVERIFIED -> "Unverified" to
-            "The available route or processing data cannot verify a bit-perfect software path."
+            (signal.capabilityWarning() ?: "The available route or processing data cannot verify a bit-perfect software path.")
     }
     GlassSurface {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -458,7 +543,19 @@ private fun SignalStage(number: String, label: String, title: String, detail: St
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(label.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(title, style = paramStrong)
-            if (detail.isNotBlank()) Text(detail, style = paramStyle.copy(fontFeatureSettings = "tnum"), color = androidx.compose.ui.graphics.Color(0xFFE1E1E6), textAlign = TextAlign.Start)
+            if (label == "Decoder") DecoderFrameCounter()
+            if (detail.isNotBlank()) Text(detail.trimStart('\n'), style = paramStyle.copy(fontFeatureSettings = "tnum"), color = androidx.compose.ui.graphics.Color(0xFFE1E1E6), textAlign = TextAlign.Start)
         }
     }
+}
+
+// Only the frame readout observes the position clock. The selector, route and
+// rest of the report use structural changes; export freezes a snapshot on tap.
+@Composable
+private fun DecoderFrameCounter() {
+    val live by PlaybackRuntime.diagnostics.collectAsStateWithLifecycle()
+    val progress = live.progress ?: return
+    val prefix = if (live.clientStream.backend.contains("Media3")) "Estimated frame" else "Frame"
+    val total = progress.totalFrames.takeIf { it > 0 } ?: "unknown"
+    Text("$prefix ${progress.actualPlaybackFrame} / $total", style = paramStyle.copy(fontFeatureSettings = "tnum"), color = Color(0xFFE1E1E6))
 }

@@ -6,8 +6,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
@@ -15,6 +13,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -22,12 +22,19 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.room.withTransaction
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sonora.data.DownloadState
 import com.sonora.data.DownloadStage
 import com.sonora.data.DownloadTracker
 import com.sonora.data.Track
-import com.sonora.player.LibraryState
+import com.sonora.data.LibraryDatabase
+import com.sonora.data.downloadedTracks
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.sonora.ui.*
 import com.sonora.ui.LocalDockClearance
 import com.sonora.ui.theme.LocalReducedEffects
@@ -41,18 +48,45 @@ fun DownloadsScreen(
 ) {
     val context = LocalContext.current.applicationContext
     val tracker = remember(context) { DownloadTracker.get(context) }
-    val downloads by tracker.downloads.collectAsStateWithLifecycle(emptyMap<String, DownloadState>())
-    val library = LibraryState()
+    val downloads by tracker.downloads.collectAsStateWithLifecycle(emptyMap())
+    val db = remember(context) { LibraryDatabase.get(context) }
+    val completedTracks by remember(db) {
+        val cache = db.cache()
+        cache.observeDownloads().combine(cache.observeIndexedDownloads()) { records, indexed ->
+            downloadedTracks(indexed.map { it.track() }, records)
+        }.flowOn(Dispatchers.Default)
+    }.collectAsStateWithLifecycle(emptyList())
+    val folders by remember(db) { db.library().observeFolders() }.collectAsStateWithLifecycle(emptyList())
+    val scope = rememberCoroutineScope()
+    var deleteError by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf<Track?>(null) }
 
-    val activeDownloads = downloads.values.filter { it.stage is DownloadStage.Queued || it.stage is DownloadStage.Downloading || it.stage == DownloadStage.Remuxing }
-    val completedDownloads = downloads.values.filter { it.stage == DownloadStage.Completed }
-
-    val activeTracks = activeDownloads.mapNotNull { d ->
-        library.tracks.firstOrNull { it.id == d.videoId || it.uri == d.uri }
+    val visibleJobs = remember(downloads) {
+        downloads.values.filter { it.stage != DownloadStage.Completed && it.stage != DownloadStage.Cancelled }
     }
-    val completedTracks = completedDownloads.mapNotNull { d ->
-        library.tracks.firstOrNull { it.id == d.videoId || it.uri == d.uri }
-    }
+    if (deleting != null) AlertDialog(onDismissRequest = { deleting = null },
+        title = { Text("Delete download?") }, text = { Text("Remove this downloaded audio file from your device?") },
+        confirmButton = { TextButton({
+            val target = deleting ?: return@TextButton
+            deleting = null
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val uri = android.net.Uri.parse(target.uri)
+                        val aliases = com.sonora.data.downloadUriAliases(context, target.uri).toList()
+                        val removed = if (android.provider.DocumentsContract.isDocumentUri(context, uri))
+                            android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri)
+                        else context.contentResolver.delete(uri, null, null) > 0
+                        check(removed) { "Cannot delete this file. Check folder access." }
+                        db.withTransaction {
+                            db.cache().removeDownload(target.uri)
+                            db.library().remove(db.cache().indexedIds(aliases))
+                        }
+                    }
+                } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                catch (e: Exception) { deleteError = e.message }
+            }
+        }) { Text("Delete") } }, dismissButton = { TextButton({ deleting = null }) { Text("Cancel") } })
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 16.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -61,55 +95,33 @@ fun DownloadsScreen(
             Text("Downloads", Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
 
-        if (activeDownloads.isEmpty() && completedDownloads.isEmpty()) {
-            Column(Modifier.fillMaxSize().padding(vertical = 24.dp)) {
-                Glyph(Symbol.Download, Modifier.width(48.dp).height(48.dp))
-                Spacer(Modifier.height(16.dp))
-                Text("No downloaded songs yet", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-                Spacer(Modifier.height(8.dp))
-                Text("Downloads from YouTube Music appear here.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 16.dp, bottom = LocalDockClearance.current),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            item { DownloadStorageCard(folders) }
+            deleteError?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
+            if (visibleJobs.isNotEmpty()) item { Text("Active downloads", style = MaterialTheme.typography.titleMedium) }
+            items(visibleJobs, key = { "job:" + it.videoId }) { download ->
+                DownloadRow(download, tracker::cancelDownload, tracker::retryDownload)
             }
-        } else {
-            if (activeDownloads.isNotEmpty()) {
-                Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Active downloads", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.weight(1f))
-                    Text("${activeDownloads.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            if (completedTracks.isEmpty()) item {
+                Column(Modifier.fillMaxWidth().padding(vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Glyph(Symbol.Download, Modifier.size(40.dp))
+                    Text("No downloaded songs yet", style = MaterialTheme.typography.titleMedium)
+                    Text("Downloads saved by SONORA appear here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                LazyColumn(
-                    Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(activeDownloads, key = { it.videoId }) { download: DownloadState ->
-                        DownloadRow(download, activeTracks.firstOrNull { it.id == download.videoId || it.uri == download.uri }, { tracker.cancelDownload(it) }, { tracker.retryDownload(it) })
+            } else {
+                item {
+                    Text("Completed · " + completedTracks.size, style = MaterialTheme.typography.titleMedium)
+                    Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button({ onPlayGroup(completedTracks, false) }, Modifier.weight(1f)) { Text("Play all") }
+                        OutlinedButton({ onPlayGroup(completedTracks, true) }, Modifier.weight(1f)) { Text("Shuffle") }
                     }
                 }
-            }
-
-            if (completedDownloads.isNotEmpty()) {
-                Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Completed", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.weight(1f))
-                    Text("${completedDownloads.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                }
-                if (completedTracks.isNotEmpty()) {
-                    Row(Modifier.padding(horizontal = 24.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button({ onPlayGroup(completedTracks, false) }, enabled = completedTracks.isNotEmpty(), shape = RoundedCornerShape(16.dp), modifier = Modifier.weight(1f)) {
-                            Glyph(Symbol.Play, Modifier.width(18.dp).height(18.dp)); Spacer(Modifier.width(8.dp)); Text("Play all")
-                        }
-                        OutlinedButton({ onPlayGroup(completedTracks, true) }, enabled = completedTracks.isNotEmpty(), shape = RoundedCornerShape(16.dp), modifier = Modifier.weight(1f)) {
-                            Glyph(Symbol.Shuffle, Modifier.width(18.dp).height(18.dp)); Spacer(Modifier.width(8.dp)); Text("Shuffle")
-                        }
-                    }
-                }
-                LazyColumn(
-                    Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = LocalDockClearance.current),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(completedTracks, key = { it.id }) { track: Track ->
-                        CompletedTrackRow(track, onPlay, completedDownloads.firstOrNull { d -> d.videoId == track.id || d.uri == track.uri }?.stage == DownloadStage.Remuxing)
+                items(completedTracks, key = { it.uri }) { track ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { CompletedTrackRow(track, onPlay, false) }
+                        IconButton({ deleting = track }, Modifier.semantics { contentDescription = "Delete download: " + track.title }) { Glyph(Symbol.Close, Modifier.size(18.dp)) }
                     }
                 }
             }
@@ -118,7 +130,7 @@ fun DownloadsScreen(
 }
 
 @Composable
-private fun DownloadRow(download: DownloadState, track: Track?, onCancel: (String) -> Unit, onRetry: (String) -> Unit) {
+private fun DownloadRow(download: DownloadState, onCancel: (String) -> Unit, onRetry: (String) -> Unit) {
     val reduced = LocalReducedEffects.current
     val stage = download.stage
     val percent = when (val s = stage) {
@@ -127,11 +139,7 @@ private fun DownloadRow(download: DownloadState, track: Track?, onCancel: (Strin
         DownloadStage.Completed -> 100
         else -> 0
     }
-    val isIndeterminate = stage is DownloadStage.Downloading && ((stage as DownloadStage.Downloading).totalBytes <= 0)
-    val bytesRead = when (val s = stage) {
-        is DownloadStage.Downloading -> s.bytesRead
-        else -> 0L
-    }
+    val isIndeterminate = stage is DownloadStage.Downloading && stage.totalBytes <= 0
     val totalBytes = when (val s = stage) {
         is DownloadStage.Downloading -> s.totalBytes
         else -> 0L
@@ -143,18 +151,8 @@ private fun DownloadRow(download: DownloadState, track: Track?, onCancel: (Strin
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (download.artworkUri != null) {
-            val bitmap = remember(download.artworkUri) {
-                android.graphics.BitmapFactory.decodeFile(download.artworkUri)
-            }
-            if (bitmap != null) {
-                Image(bitmap.asImageBitmap(), null, Modifier.width(48.dp).height(48.dp).clip(RoundedCornerShape(8.dp)), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
-            } else {
-                GlassSurface(Modifier.width(48.dp).height(48.dp)) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Glyph(Symbol.Download, Modifier.width(20.dp).height(20.dp))
-                    }
-                }
-            }
+            coil.compose.AsyncImage(rememberLibraryArtwork(download.artworkUri, CoverSize.Row), null,
+                Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop)
         } else {
             GlassSurface(Modifier.width(48.dp).height(48.dp)) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

@@ -32,6 +32,8 @@ import androidx.room.withTransaction
 class PlaybackService: MediaSessionService() {
  private companion object {
   const val PLAYBACK_CHANNEL_ID = "sonora_playback"
+  // Serialize the renderer's shared Paint even when rapid skips cancel a render.
+  val artworkDispatcher = Dispatchers.Default.limitedParallelism(1)
  }
  private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
  private var session: MediaSession?=null
@@ -113,8 +115,7 @@ class PlaybackService: MediaSessionService() {
    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
   }
  }
- private val plays=com.sonora.data.history.MeaningfulPlayAccumulator()
- private val historyWrites= kotlinx.coroutines.channels.Channel<Triple<com.sonora.data.Track?,Long,Long>>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+ private val historyWrites=kotlinx.coroutines.channels.Channel<Triple<com.sonora.data.Track,com.sonora.data.history.PlaybackHistoryEntity,Long>>(kotlinx.coroutines.channels.Channel.UNLIMITED)
  private var historyJob: Job?=null
  private var focusHeld=false
  private lateinit var focus: AudioFocusRequest
@@ -170,31 +171,40 @@ class PlaybackService: MediaSessionService() {
     }
     manager.createNotificationChannel(channel)
    }
-  coordinator=EngineCoordinator(applicationContext,scope);PlaybackRuntime.coordinator=coordinator
+  coordinator=EngineCoordinator(applicationContext,scope, backend=PlaybackRuntime.backendController,
+   preferences=BackendPreferences(applicationContext))
+  PlaybackRuntime.coordinator=coordinator
+  scope.launch { com.sonora.ui.nowplaying.observeRouteEqProfiles(applicationContext) }
   focus=AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
    .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
    .setWillPauseWhenDucked(true).setAcceptsDelayedFocusGain(false).setOnAudioFocusChangeListener(focusListener).build()
   historyJob=scope.launch(Dispatchers.IO) {
    val db=com.sonora.data.LibraryDatabase.get(this@PlaybackService)
-   for((snap,count,ms) in historyWrites) {
-     val id = snap?.id ?: continue
-    val now=System.currentTimeMillis()
-    if(count>0) plays.begin(id,now,snap.durationMs)
-    plays.add(id,ms,now,snap.durationMs)?.let {(event,delta) ->
-     db.withTransaction {db.history().put(event.copy(title = snap?.title.orEmpty(), artist = snap?.artist.orEmpty(), album = snap?.album.orEmpty(), artworkUri = snap?.artworkUri))
+   for ((snap, event, delta) in historyWrites) {
+     val id = snap.id
+     val first = event.listenedDurationMs == delta
+     db.withTransaction {
+      db.history().put(event.copy(title = snap.title, artist = snap.artist, album = snap.album,
+       artworkUri = snap.artworkUri, genre = snap.genre))
       // Streamed tracks (YouTube Music, addons, Drive) are not in the local
       // library; registering the snapshot once they have genuinely played
       // lets Recents and Replay count them like local songs.
-      if (snap != null && snap.folder == "Streamed" && db.library().trackById(id) == null) {
-       db.library().put(listOf(com.sonora.data.TrackEntity.from(snap)))
-      };db.library().record(id,if(event.listenedDurationMs==delta) 1 else 0,delta,now)}
-    }
+      if (first && snap.folder == "Streamed") {
+       val existing = db.library().trackById(id)
+       if (existing == null) db.library().put(listOf(com.sonora.data.TrackEntity.from(snap)))
+       else if (!existing.isDownloaded && snap.videoUri != null && existing.uri == snap.uri) {
+        db.library().put(listOf(existing.copy(uri = com.sonora.data.TrackEntity.from(snap).uri)))
+       }
+      }
+      db.library().record(id,if (first) 1 else 0,delta,System.currentTimeMillis())
+     }
    }
   }
   val player=SonoraSessionPlayer(coordinator,scope,requestFocus={
    focusHeld || (audio.requestAudioFocus(focus)==AudioManager.AUDIOFOCUS_REQUEST_GRANTED).also {focusHeld=it}
-  },abandonFocus=::abandonFocus,recordListening={id,plays,listened -> historyWrites.trySend(Triple(id,plays,listened));Unit})
+  },abandonFocus=::abandonFocus,recordListening={snap,event,delta -> historyWrites.trySend(Triple(snap,event,delta));Unit})
   facade=player
+  PlaybackRuntime.session.value=player
    setMediaNotificationProvider(DefaultMediaNotificationProvider.Builder(this)
     .setChannelId(PLAYBACK_CHANNEL_ID)
     .setChannelName(com.sonora.R.string.playback_notification_channel)
@@ -254,26 +264,32 @@ class PlaybackService: MediaSessionService() {
         row
        }
       } else t
+      ensureActive()
+      if (enriched.pictureOffset == null && enriched.artworkUri.isNullOrBlank()) return@withContext null
       val key="${enriched.uri}:${enriched.modified}:${enriched.pictureOffset}:${enriched.pictureLength}:${enriched.artworkUri}"
       val vinylEnabled = getSharedPreferences("sonora_playback_settings", MODE_PRIVATE).getBoolean("vinylLockscreen", true)
-      val artKey = if (vinylEnabled) "vinyl:$key" else key
-      (if (vinylEnabled) vinylArt.get(artKey) else notificationArt.get(artKey))?.let { return@withContext it }
+      val artKey = if (vinylEnabled) "vinyl:${enriched.id}:$key" else key
+      val cache = if (vinylEnabled) vinylArt else notificationArt
+      cache.get(artKey)?.let { return@withContext it }
       val image=ArtworkLoader.load(contentResolver,applicationContext,enriched,key,512) ?: return@withContext null
-      val outputBitmap = if (vinylEnabled) {
-        VinylArtworkRenderer.render(image)
-      } else image
-      val out=ByteArrayOutputStream()
-      var bytes: ByteArray? = null
-      if(outputBitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG,88,out)) {
-        bytes = out.toByteArray().takeIf { it.size <= 384*1024 }
-        bytes?.let { b ->
-          if (vinylEnabled) vinylArt.put(artKey, b) else notificationArt.put(artKey, b)
-        }
+      withContext(artworkDispatcher) {
+       val output = if (vinylEnabled) VinylArtworkRenderer.render(image) else image
+       try {
+        ensureActive()
+        val out = ByteArrayOutputStream(64 * 1024)
+        val ok = output.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, out)
+        ensureActive()
+        if (ok && out.size() in 1..(384 * 1024)) out.toByteArray().also { cache.put(artKey, it) } else null
+       } finally {
+        // Only the new rendering is ours; the input bitmap can be on screen.
+        if (output !== image) output.recycle()
+       }
       }
-      bytes
      }
      } catch (cancelled:CancellationException) { throw cancelled } catch (_:Exception) { null }
-     if(bytes!=null && player.currentMediaItem?.mediaId==id) player.updateArtwork(id,bytes)
+     if (bytes != null && player.currentMediaItem?.mediaId == id && !bytes.contentEquals(player.mediaMetadata.artworkData)) {
+      player.updateArtwork(id, bytes)
+     }
     }
    }
   })
@@ -292,12 +308,10 @@ class PlaybackService: MediaSessionService() {
    val result=super.onStartCommand(intent,flags,startId)
    intent?.let {
     if(it.action==MediaButtonReceiver.ACTION_MEDIA_BUTTON) {
-     val videoHandler = PlaybackRuntime.videoTransport
-     if (videoHandler != null) {
-      videoHandler(it.getIntExtra(MediaButtonReceiver.EXTRA_KEY_CODE,0))
-     } else session?.player?.let { p ->
+     session?.player?.let { p ->
       when(it.getIntExtra(MediaButtonReceiver.EXTRA_KEY_CODE,0)) {
-       KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> if(p.isPlaying) p.pause() else p.play()
+       KeyEvent.KEYCODE_MEDIA_PLAY -> p.play()
+       KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> if(p.playWhenReady) p.pause() else p.play()
        KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> p.pause()
        KeyEvent.KEYCODE_MEDIA_NEXT -> p.seekToNextMediaItem()
        KeyEvent.KEYCODE_MEDIA_PREVIOUS -> p.seekToPreviousMediaItem()
@@ -362,9 +376,11 @@ class PlaybackService: MediaSessionService() {
   if (session?.player?.isPlaying != true) stopSelf()
  }
  override fun onDestroy() {
+  facade?.flushHistory()
   unregisterReceiver(noisy);unregisterReceiver(screenOn);audio.unregisterAudioDeviceCallback(routes)
   abandonFocus()
   coordinator.pause()
+  PlaybackRuntime.session.compareAndSet(facade, null)
   session?.release();session=null
   if(wake.isHeld) wake.release()
   // Never block the main looper while a handoff needs it to close a Media3 renderer.

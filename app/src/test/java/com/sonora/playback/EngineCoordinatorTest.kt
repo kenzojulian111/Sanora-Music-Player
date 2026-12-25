@@ -93,14 +93,18 @@ class EngineCoordinatorTest {
         }
     }
 
-    private fun handoffTest(vararg engines: FrameEngine, block: suspend TestScope.(EngineCoordinator) -> Unit) = runTest {
+    private fun handoffTest(
+        vararg engines: FrameEngine,
+        preferences: BackendStore? = null,
+        block: suspend TestScope.(EngineCoordinator) -> Unit,
+    ) = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         mockStatic(Log::class.java).use {
             var created = 0
             val coordinator = EngineCoordinator(mock(Context::class.java), backgroundScope, {
                 if (created > 0) assertEquals(1, engines[created - 1].closes)
                 engines[created++]
-            }, { true })
+            }, { true }, preferences = preferences)
             try {
                 coordinator.outputsChanged(mapOf(1 to 2))
                 coordinator.openTrack(mock(Uri::class.java)).getOrThrow()
@@ -441,24 +445,49 @@ class EngineCoordinatorTest {
         }
     }
 
-    @Test fun localLossyOpensBridgeWithForcedAAudioBackend() = runTest {
+    @Test fun localLossyUsesAAudioForAutoButHonorsExplicitPcmWhilePaused() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         mockStatic(Log::class.java).use {
+            val bridges = mutableListOf<FakeEngine>()
+            val coordinator = EngineCoordinator(
+                mock(Context::class.java), backgroundScope,
+                { FakeEngine({}) }, { false },
+                createBridgeEngine = { FakeEngine({}).also(bridges::add) },
+            )
             try {
-                val bridge = FakeEngine({})
-                val coordinator = EngineCoordinator(
-                    mock(Context::class.java), backgroundScope,
-                    { FakeEngine({}) }, { false },
-                    createBridgeEngine = { bridge },
-                )
                 val uri = mock(Uri::class.java)
                 `when`(uri.scheme).thenReturn("content")
                 `when`(uri.lastPathSegment).thenReturn("track.mp3")
                 coordinator.openTrack(uri, forceMedia3 = false).getOrThrow()
                 assertEquals(ActiveEngineType.PCM_BRIDGE, coordinator.activeEngineType.value)
-                assertEquals(OutputBackend.AAudio, bridge.openedBackend)
+                assertEquals(OutputBackend.AAudio, bridges.single().openedBackend)
+                coordinator.seekToMs(3210L).getOrThrow()
+                coordinator.switchBackend(OutputBackend.DirectPcm)
+                runCurrent()
+                assertEquals(2, bridges.size)
+                assertEquals(OutputBackend.DirectPcm, bridges.last().openedBackend)
+                assertEquals(listOf(3210L), bridges.last().seeks)
+                assertEquals(0, bridges.last().plays)
+                assertEquals(OutputBackendUiState(OutputBackend.DirectPcm), coordinator.outputBackend.value)
+                // Native output is not negotiated until play(). A seek during pause must survive rejection.
+                coordinator.seekToMs(7888L).getOrThrow()
+                coordinator.play()
+                runCurrent()
+                assertEquals(1, bridges[1].plays)
+                assertTrue(coordinator.outputBackend.value.isSwitching)
+                bridges[1].playbackState.value = EngineState.Error
+                runCurrent()
+                assertEquals(3, bridges.size)
+                assertEquals(OutputBackend.AAudio, bridges.last().openedBackend)
+                assertEquals(listOf(7888L), bridges.last().seeks)
+                assertEquals(1, bridges.last().plays)
+                assertFalse(coordinator.outputBackend.value.isSwitching)
+                assertFalse(coordinator.outputBackend.value.switchError.isNullOrBlank())
+                assertNull(coordinator.error.value)
+            } finally {
                 coordinator.release()
-            } finally { Dispatchers.resetMain() }
+                Dispatchers.resetMain()
+            }
         }
     }
 
@@ -478,7 +507,7 @@ class EngineCoordinatorTest {
                 coordinator.openTrack(uri, forceMedia3 = true).getOrThrow()
                 created.last().diagnostics.value = AudioSignalPathDiagnostics(detail = "buffering", fallbackReason = "generic")
                 runCurrent()
-                assertEquals("Media3 selected manually", coordinator.diagnostics.value.fallbackReason)
+                assertEquals("Media3 compatibility playback requested", coordinator.diagnostics.value.fallbackReason)
                 assertEquals("buffering", coordinator.diagnostics.value.detail)
                 coordinator.openTrack(uri, forceMedia3 = false).getOrThrow()
                 created.last().diagnostics.value = AudioSignalPathDiagnostics(fallbackReason = "Exclusive unavailable")
@@ -578,24 +607,229 @@ class EngineCoordinatorTest {
         }
     }
 
-    @Test fun queuedBackendChangesPreservePlayIntentBeforeEnginePublishesPlaying() = runTest {
+    private class FakeBackendStore(var mixerFree: Boolean = false) : BackendStore {
+        private var saved = OutputBackend.Auto
+        override suspend fun policy() = OutputPolicy(saved, PlatformRouteInfo(
+            settings = DeviceSettings("speaker", locked = true, backend = saved, mixerFree = mixerFree),
+        ))
+        override suspend fun save(backend: OutputBackend, route: String?): String {
+            saved = backend
+            return route ?: "speaker"
+        }
+    }
+
+    private fun FrameEngine.reportOutput(label: String, actualRate: Int? = rate) {
+        diagnostics.value = diagnostics.value.copy(clientStream = ClientStreamInfo(label, actualRate = actualRate))
+    }
+
+    private fun FrameEngine.rejectOutput() {
+        diagnostics.value = diagnostics.value.copy(negotiation = NegotiationTrace(1, RoutePhase.FAILED),
+            detail = "No compatible output")
+        playbackState.value = EngineState.Error
+    }
+
+    @Test fun autoNegotiatesAAudioThenPcmAtSameHeadWithoutChangingSavedPolicy() {
+        val first = FrameEngine()
+        val next = FrameEngine()
+        val store = FakeBackendStore()
+        handoffTest(first, next, preferences = store) { coordinator ->
+            assertEquals(OutputBackend.AAudio, first.openedBackend)
+            first.progress.value = first.pausedHead
+            first.rejectOutput()
+            runCurrent()
+            assertEquals(OutputBackend.DirectPcm, next.openedBackend)
+            assertEquals(listOf(96_017L), next.frameSeeks)
+            assertEquals(1, next.plays)
+            next.reportOutput("AudioTrack")
+            next.playbackState.value = EngineState.Playing
+            runCurrent()
+            assertEquals(OutputBackend.Auto, store.read())
+            assertEquals(OutputBackendUiState(OutputBackend.Auto, activeBackend = "AudioTrack"), coordinator.outputBackend.value)
+            assertNull(coordinator.error.value)
+        }
+    }
+
+    @Test fun failedExclusiveAndPerfectStreamsNeverEscapeToMedia3() {
+        val first = FrameEngine()
+        val next = FrameEngine()
+        handoffTest(first, next, preferences = FakeBackendStore(mixerFree = true)) { coordinator ->
+            first.rejectOutput()
+            runCurrent()
+            assertEquals(OutputBackend.DirectPcm, next.openedBackend)
+            next.rejectOutput()
+            runCurrent()
+            assertEquals(EngineState.Error, coordinator.state.value)
+            assertEquals("No compatible output", coordinator.error.value)
+            assertEquals(ActiveEngineType.NATIVE_FLAC, coordinator.activeEngineType.value)
+        }
+    }
+
+    @Test fun pcmSelectionKeepsTheActualUsbTransportName() {
+        val first = FrameEngine()
+        val next = FrameEngine()
+        handoffTest(first, next) { coordinator ->
+            coordinator.switchBackend(OutputBackend.DirectPcm)
+            runCurrent()
+            next.reportOutput("USB isochronous")
+            next.playbackState.value = EngineState.Playing
+            runCurrent()
+            assertEquals(OutputBackendUiState(OutputBackend.DirectPcm, activeBackend = "USB isochronous"),
+                coordinator.outputBackend.value)
+        }
+    }
+
+    @Test fun flacDecoderFailureRespectsStrictRouteAndReportsAutomaticFallback() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        mockStatic(Log::class.java).use {
+            val store = FakeBackendStore(mixerFree = true)
+            val attempts = mutableListOf<Boolean>()
+            val uri = mock(Uri::class.java)
+            val coordinator = EngineCoordinator(mock(Context::class.java), backgroundScope, { native ->
+                attempts += native
+                // First two native preparations fail. A later strict reopen has a working decoder.
+                if (native && attempts.count { it } <= 2) object : FakeEngine({}) {
+                    override suspend fun open(uri: Uri, backend: OutputBackend): Result<SourceStreamInfo> =
+                        Result.failure(IllegalStateException("Failed to decode input"))
+                } else FakeEngine({})
+            }, { true }, preferences = store)
+            try {
+                assertTrue(coordinator.openTrack(uri).isFailure)
+                assertTrue(coordinator.openTrack(uri, forceMedia3 = true).isFailure)
+                assertEquals(listOf(true), attempts)
+                assertTrue(coordinator.diagnostics.value.platformRoute.settings!!.mixerFree)
+                store.mixerFree = false
+                coordinator.openTrack(uri).getOrThrow()
+                assertEquals(listOf(true, true, false), attempts)
+                assertEquals(ActiveEngineType.MEDIA3_FALLBACK, coordinator.activeEngineType.value)
+                assertTrue(coordinator.diagnostics.value.fallbackReason!!.contains("native lossless decoder failed"))
+                store.mixerFree = true
+                coordinator.bitPerfectModeChanged()
+                runCurrent()
+                assertEquals(listOf(true, true, false, true), attempts)
+                assertEquals(ActiveEngineType.NATIVE_FLAC, coordinator.activeEngineType.value)
+                assertEquals(EngineState.Prepared, coordinator.state.value)
+            } finally {
+                coordinator.release()
+                Dispatchers.resetMain()
+            }
+        }
+    }
+
+    @Test fun backendSelectionIsImmediateButWaitsForLiveOutputAndIgnoresRapidTaps() {
+        val initial = FrameEngine()
+        val oboe = FrameEngine()
+        val pcm = FrameEngine()
+        handoffTest(initial, oboe, pcm) { coordinator ->
+            val state = coordinator.outputBackend
+            assertEquals(OutputBackend.Auto, state.value.selectedBackend)
+            // The first play command is queued; its Playing callback hasn't arrived yet.
+            coordinator.switchBackend(OutputBackend.AAudio)
+            assertEquals(OutputBackendUiState(OutputBackend.AAudio, isSwitching = true), state.value)
+            coordinator.switchBackend(OutputBackend.DirectPcm)
+            runCurrent()
+            assertEquals(OutputBackend.AAudio, oboe.openedBackend)
+            assertNull(pcm.openedUri)
+            assertEquals(1, oboe.plays)
+            assertEquals(listOf(initial.pausedHead.actualPlaybackFrame), oboe.frameSeeks)
+
+            oboe.playbackState.value = EngineState.Playing
+            oboe.reportOutput("AAudio", actualRate = null)
+            runCurrent()
+            assertTrue(state.value.isSwitching)
+            assertNull(state.value.activeBackend)
+            oboe.reportOutput("AAudio")
+            runCurrent()
+            assertEquals(OutputBackendUiState(OutputBackend.AAudio, activeBackend = "AAudio"), state.value)
+
+            coordinator.switchBackend(OutputBackend.DirectPcm)
+            assertEquals(OutputBackend.DirectPcm, state.value.selectedBackend)
+            assertTrue(state.value.isSwitching)
+            runCurrent()
+            assertEquals(OutputBackend.DirectPcm, pcm.openedBackend)
+            assertEquals(1, pcm.plays)
+            oboe.reportOutput("AudioTrack") // Late callback from the retired renderer.
+            runCurrent()
+            assertNull(state.value.activeBackend)
+            pcm.reportOutput("AudioTrack")
+            runCurrent()
+            assertTrue(state.value.isSwitching)
+            pcm.playbackState.value = EngineState.Playing
+            runCurrent()
+            assertEquals(OutputBackendUiState(OutputBackend.DirectPcm, activeBackend = "AudioTrack"), state.value)
+        }
+    }
+
+    @Test fun failedBackendRestoreRollsBackToActualOutputAndResumesAtExactFrame() {
+        val store = FakeBackendStore()
+        val original = FrameEngine()
+        val rejected = FrameEngine().apply { rejectSeek = true }
+        val recovered = FrameEngine()
+        handoffTest(original, rejected, recovered, preferences = store) { coordinator ->
+            original.playbackState.value = EngineState.Playing
+            original.reportOutput("AAudio")
+            runCurrent()
+            assertEquals(OutputBackendUiState(OutputBackend.Auto, activeBackend = "AAudio"), coordinator.outputBackend.value)
+            coordinator.switchBackend(OutputBackend.DirectPcm)
+            runCurrent()
+            assertEquals(OutputBackend.DirectPcm, rejected.openedBackend)
+            assertEquals(0, rejected.plays)
+            assertEquals(OutputBackend.AAudio, recovered.openedBackend)
+            assertEquals(original.openedUri, recovered.openedUri)
+            assertEquals(listOf(original.pausedHead.actualPlaybackFrame), recovered.frameSeeks)
+            assertEquals(1, recovered.plays)
+            recovered.reportOutput("AAudio")
+            recovered.playbackState.value = EngineState.Playing
+            runCurrent()
+            val state = coordinator.outputBackend.value
+            assertFalse(state.isSwitching)
+            assertEquals(OutputBackend.AAudio, state.selectedBackend)
+            assertEquals("AAudio", state.activeBackend)
+            assertFalse(state.switchError.isNullOrBlank())
+            assertEquals(OutputBackend.AAudio, store.read())
+        }
+    }
+
+    @Test fun preparedCandidateReportingTheWrongOutputCannotConfirmTheSwitch() {
+        val original = FrameEngine()
+        val candidate = FrameEngine()
+        val recovered = FrameEngine()
+        handoffTest(original, candidate, recovered) { coordinator ->
+            original.playbackState.value = EngineState.Playing
+            original.reportOutput("AudioTrack")
+            runCurrent()
+            coordinator.switchBackend(OutputBackend.AAudio)
+            runCurrent()
+            candidate.reportOutput("AudioTrack")
+            candidate.playbackState.value = EngineState.Playing
+            runCurrent()
+            assertEquals(1, candidate.closes)
+            assertEquals(OutputBackend.DirectPcm, recovered.openedBackend)
+            recovered.reportOutput("AudioTrack")
+            recovered.playbackState.value = EngineState.Playing
+            runCurrent()
+            val state = coordinator.outputBackend.value
+            assertEquals(OutputBackend.DirectPcm, state.selectedBackend)
+            assertEquals("AudioTrack", state.activeBackend)
+            assertFalse(state.switchError.isNullOrBlank())
+        }
+    }
+
+    @Test fun backendPreferenceSurvivesServiceRecreationWithoutClaimingAnOpenStream() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         mockStatic(Log::class.java).use {
             try {
-                PlaybackRuntime.backend.value = OutputBackend.AAudio
-                val created = mutableListOf<FakeEngine>()
-                val coordinator = EngineCoordinator(mock(Context::class.java), backgroundScope, {
-                    FakeEngine({}).also(created::add)
-                }, { true })
-                assertTrue(coordinator.openTrack(mock(Uri::class.java)).isSuccess)
-                coordinator.play()
+                val store = FakeBackendStore()
+                fun service() = EngineCoordinator(mock(Context::class.java), backgroundScope, preferences = store)
+                val first = service()
+                // A pending startup preference read must not overwrite the new selection.
+                first.switchBackend(OutputBackend.DirectPcm)
                 runCurrent()
-                coordinator.switchBackend(OutputBackend.DirectPcm)
-                coordinator.switchBackend(OutputBackend.AAudio)
+                assertEquals(OutputBackend.DirectPcm, store.read())
+                first.release()
+                val next = service()
                 runCurrent()
-                assertEquals(3, created.size)
-                assertTrue(created.all { it.plays == 1 })
-                coordinator.release()
+                assertEquals(OutputBackendUiState(OutputBackend.DirectPcm), next.outputBackend.value)
+                next.release()
             } finally { Dispatchers.resetMain() }
         }
     }

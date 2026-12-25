@@ -34,6 +34,8 @@ import com.sonora.ui.theme.GlassTokens
 import com.sonora.ui.components.liquidGlass
 import com.sonora.ui.components.liquidPress
 import com.sonora.ui.nowplaying.OutputBackendSelector
+import com.sonora.ui.nowplaying.transportLabel
+import com.sonora.ui.nowplaying.capabilityWarning
 import com.sonora.core.audio.*
 import com.sonora.data.Track
 import kotlinx.coroutines.Dispatchers
@@ -201,12 +203,12 @@ private fun encoding(value: String?): String=when(value) {"21"->"PCM 24 packed";
    PathStage("01  SOURCE",if(source!=null) "${source.mimeType?.substringAfter('/')?.uppercase() ?: "Audio"} · ${source.bitsPerSample?.let {"$it-bit"} ?: "Unknown depth"} / ${source.sampleRate.takeIf {it>0} ?: "Unknown"} Hz / ${source.channels}ch" else "No source open")
    HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
    val client=signal.clientStream
-   PathStage("02  ENGINE / CLIENT STREAM","${client.backend.ifBlank {"Not opened"}}\nRequested: ${client.requestedRate ?: "Unknown"} Hz · ${encoding(client.requestedEncoding)}\nActual client: ${client.actualRate ?: "Unknown"} Hz · ${encoding(client.actualEncoding)}\nSharing: ${client.sharingMode ?: "Not reported"}")
+   PathStage("02  ENGINE / CLIENT STREAM","${signal.transportLabel()}\nRequested: ${client.requestedRate ?: "Unknown"} Hz · ${encoding(client.requestedEncoding)}\nActual client: ${client.actualRate ?: "Unknown"} Hz · ${encoding(client.actualEncoding)}\nSharing: ${client.sharingMode ?: "Not reported"}")
    HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
    val route=signal.platformRoute
    PathStage("03  PLATFORM / HAL","Available: ${route.devices.joinToString {it.name}.ifBlank {"Unknown"}}\nPrimary rate hint: ${route.primaryRateHint ?: "Unknown"} Hz\nReported hardware: ${route.reportedHardwareRate?.takeIf {it>0} ?: "Unknown"} Hz · ${encoding(route.reportedHardwareFormat)}\nPhysical endpoint: not measured")
    Text("XRuns: ${signal.xrunCount ?: "Not reported"} · Starvations: ${signal.starvationCount}\nDecode errors: ${signal.decodeErrorCount}",style=MaterialTheme.typography.labelSmall)
-   signal.fallbackReason?.takeIf {it!="none" && it.isNotBlank()}?.let {Text(it,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.secondary)}
+   signal.capabilityWarning()?.let {Text(it,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)}
    Text("Native output",style=MaterialTheme.typography.labelMedium)
    OutputBackendSelector(onBackend, showStatus = true)
    Text("Stream configuration does not verify the physical output or bit-perfect playback.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)

@@ -1,6 +1,6 @@
 package com.sonora.player
 
-enum class PlayerTheme { Default, Vinyl, Poster, Video, Cassette, Reel }
+enum class PlayerTheme { Default, Vinyl, Poster, Video, Cassette }
 enum class OfflineShuffleMode { RANDOM, BY_GENRE }
 
 data class SonoraSettings(

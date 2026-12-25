@@ -14,6 +14,11 @@
 # PlayerTheme is persisted by enum name in SharedPreferences.
 -keepnames enum com.sonora.player.PlayerTheme { *; }
 
+# APO filter tokens and per-route output preferences must survive app updates.
+-keep enum com.sonora.core.audio.Shape { *; }
+-keep enum com.sonora.core.audio.OutputBackend { *; }
+-keep enum com.sonora.core.audio.ReplayGainMode { *; }
+
 # Room generated implementations are found reflectively by the database builder.
 -keep class * extends androidx.room.RoomDatabase { *; }
 -keep class **$$RoomDatabase { *; }
@@ -34,3 +39,4 @@
 # Gson models are only accessed reflectively in a few spots; keep our DTOs.
 -keep class com.sonora.addon.** { *; }
 -keep class com.sonora.ytm.** { *; }
+-keep class com.sonora.data.Track { *; }

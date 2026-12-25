@@ -85,6 +85,7 @@ android {
 
 }
 dependencies {
+ implementation("io.coil-kt:coil-compose:2.7.0")
  implementation("androidx.browser:browser:1.10.0")
  // Keep Room's generated serializers and their default interface methods in the same DEX.
  debugImplementation("androidx.room:room-migration:2.8.4")

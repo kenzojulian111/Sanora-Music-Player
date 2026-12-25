@@ -1,99 +1,122 @@
 package com.sonora.ui.nowplaying
 
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.animateTo
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.*
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import com.sonora.ui.MiniPlayerPull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+
+internal fun playerFade(progress: Float, start: Float, end: Float): Float {
+    val fraction = ((progress - start) / (end - start)).coerceIn(0f, 1f)
+    return fraction * fraction * (3f - 2f * fraction)
+}
 
 @Composable
 internal fun rememberPlayerMotion(initiallyOpen: Boolean, show: (Boolean) -> Unit): PlayerSheetMotion {
     val scope = rememberCoroutineScope()
     val currentShow by rememberUpdatedState(show)
     val reduced = com.sonora.ui.theme.LocalReducedEffects.current
-    val expandProgress = remember { Animatable(if (initiallyOpen) 1f else 0f) }
-    return remember(scope, expandProgress) { PlayerSheetMotion(scope, expandProgress, initiallyOpen) { currentShow(it) } }
-        .also { it.reduced = reduced }
+    val density = LocalDensity.current
+    return remember(scope) { PlayerSheetMotion(scope, initiallyOpen) { currentShow(it) } }.also {
+        it.reduced = reduced
+        it.miniInset = with(density) { 8.dp.toPx() }
+        it.flingThreshold = with(density) { 400.dp.toPx() }
+    }
 }
 
-/** One normalized sheet position. `expandProgress.value` is read by render layers and gestures. */
 @Stable
 internal class PlayerSheetMotion(
     private val scope: CoroutineScope,
-    val expandProgress: Animatable<Float, *>,
     initiallyOpen: Boolean,
     private val show: (Boolean) -> Unit,
 ) : MiniPlayerPull {
     var miniCover by mutableStateOf(Rect.Zero)
     var reduced = false
-    var height = 1f
+    var height by mutableFloatStateOf(1f)
+    var miniInset by mutableFloatStateOf(0f)
+    var flingThreshold = 1200f
+    val travel: Float get() = (miniCover.top - miniInset).takeIf { it > 0f && it <= height } ?: height
+    var progress by mutableFloatStateOf(if (initiallyOpen) 1f else 0f)
+        private set
     var dragging by mutableStateOf(false)
         private set
     private var animation: Job? = null
-    private val dragValues = Channel<Float>(Channel.CONFLATED)
-    private var dragWorker: Job? = null
-    private var dragValue = if (initiallyOpen) 1f else 0f
-    private var dragFromExpanded = initiallyOpen
-    private var target = dragValue
-
-    val isSettledExpanded: Boolean get() = target == 1f && !dragging
+    private var startProgress = progress
+    private var target = progress
 
     fun open() = settle(1f)
     fun close() = settle(0f)
 
-    override fun drag(delta: Float) { move(delta, fromMini = true) }
+    private fun hold() {
+        animation?.cancel()
+        startProgress = progress
+        dragging = true
+    }
 
-    fun dragPlayer(delta: Float): Float = move(delta, fromMini = false)
+    fun catchAnimation(): Boolean {
+        if (animation?.isActive != true) return false
+        hold()
+        return true
+    }
 
-    private fun move(delta: Float, fromMini: Boolean): Float {
+    override fun drag(delta: Float) { dragPlayer(delta) }
+
+    fun dragPlayer(delta: Float): Float {
+        val before = progress
+        val span = travel
+        val next = (before - delta / span).coerceIn(0f, 1f)
+        if (next == before) return 0f
         if (!dragging) {
-            animation?.cancel()
-            dragWorker?.cancel()
-            dragWorker = scope.launch { for (value in dragValues) expandProgress.snapTo(value) }
-            dragValue = expandProgress.value
-            dragFromExpanded = dragValue >= .5f
-            dragging = true
-            if (fromMini) show(true)
+            hold()
+            if (before == 0f) show(true)
         }
-        val before = dragValue
-        dragValue = (before - delta / height.coerceAtLeast(1f)).coerceIn(0f, 1f)
-        dragValues.trySend(dragValue)
-        return (before - dragValue) * height
+        progress = next
+        return (before - next) * span
     }
 
     override fun release(velocity: Float) {
         if (!dragging) return
-        val destination = playerReleaseDestination(dragValue, velocity, dragFromExpanded)
-        settle(destination, initialVelocity = -velocity / height.coerceAtLeast(1f))
+        val destination = if (progress == startProgress) target else {
+            playerReleaseDestination(progress, velocity, startProgress, flingThreshold)
+        }
+        settle(destination, initialVelocity = -velocity / travel)
     }
 
     override fun cancel() {
-        if (dragging) settle(if (dragFromExpanded) 1f else 0f)
+        if (dragging) settle(target)
     }
 
     private fun settle(to: Float, initialVelocity: Float = 0f) {
-        if (!dragging && target == to && (animation?.isActive == true || dragValue == to)) return
-        val start = if (dragging) dragValue else expandProgress.value
+        if (!dragging && target == to && (animation?.isActive == true || progress == to)) return
+        val start = progress
+        val opening = !dragging && start == 0f && to == 1f
         animation?.cancel()
-        dragWorker?.cancel()
-        dragWorker = null
         dragging = false
         target = to
-        dragValue = start
-        if (to == 1f) show(true)
+        if (start == to) {
+            show(to == 1f)
+            return
+        }
+        if (opening) show(true)
         animation = scope.launch {
-            expandProgress.snapTo(start)
-            if (reduced) expandProgress.animateTo(to, animationSpec = tween(115))
-            else expandProgress.animateTo(
-                to,
-                animationSpec = spring(dampingRatio = .80f, stiffness = 380f),
-                initialVelocity = initialVelocity.coerceIn(-8f, 8f),
-            )
+            if (opening && !reduced) withFrameNanos { }
+            AnimationState(start, initialVelocity.coerceIn(-8f, 8f)).animateTo(
+                targetValue = to,
+                animationSpec = if (reduced) tween(115) else spring(
+                    dampingRatio = 1f, stiffness = 320f, visibilityThreshold = .5f / travel,
+                ),
+            ) {
+                progress = value.coerceIn(0f, 1f)
+                if (progress == to) cancelAnimation()
+            }
+            progress = to
             if (to == 0f) show(false)
         }
     }
@@ -104,9 +127,15 @@ internal class PlayerSheetMotion(
  * distance; otherwise the drag must cross the settle threshold for its
  * starting side. Pure so the decision is unit-testable.
  */
-internal fun playerReleaseDestination(progress: Float, velocity: Float, fromExpanded: Boolean): Float = when {
-    velocity > 1200f -> 0f
-    velocity < -1200f -> 1f
-    fromExpanded -> if (progress < .72f) 0f else 1f
-    else -> if (progress > .25f) 1f else 0f
+internal fun playerReleaseDestination(
+    progress: Float,
+    velocity: Float,
+    startProgress: Float,
+    flingThreshold: Float = 1200f,
+): Float = when {
+    velocity > flingThreshold -> 0f
+    velocity < -flingThreshold -> 1f
+    startProgress == 1f -> if (progress < .72f) 0f else 1f
+    startProgress == 0f -> if (progress > .25f) 1f else 0f
+    else -> if (progress >= .5f) 1f else 0f
 }

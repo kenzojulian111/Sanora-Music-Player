@@ -23,6 +23,9 @@ class LibraryInsightsTest {
         assertEquals("Singer", result.artist?.name)
         assertEquals("Album", result.album?.name)
         assertEquals(11L, result.album?.plays)
+        assertEquals(900_000L, result.song?.listenedMs)
+        assertEquals(500_000L, result.artist?.listenedMs)
+        assertEquals(1_100_000L, result.album?.listenedMs)
     }
 
     @Test fun missingLocalLibraryTracksHaveNoTopPickButHistoryTotalsRemainAvailable() {

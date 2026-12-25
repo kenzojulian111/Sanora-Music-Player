@@ -1,5 +1,9 @@
 ﻿package com.sonora.ui.nowplaying
 
+import com.sonora.audio.HardwareDeviceClass
+import com.sonora.audio.HardwareProfile
+import com.sonora.audio.RouteConfidence
+import com.sonora.core.audio.DeviceSettings
 import com.sonora.core.audio.AudioSignalPathDiagnostics
 import com.sonora.core.audio.ClientStreamInfo
 import com.sonora.core.audio.PlatformRouteInfo
@@ -7,6 +11,8 @@ import com.sonora.core.audio.NativePipeline
 import com.sonora.core.audio.RouteDevice
 import com.sonora.core.audio.SourceStreamInfo
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.sonora.ui.isHiResFlac
 
@@ -24,7 +30,7 @@ class SignalPresentationTest {
             platformRoute = PlatformRouteInfo(devices = listOf(RouteDevice(4, 2, "Built-in speaker", emptyList(), emptyList(), emptyList()))),
         )
         assertEquals("Output not reported", signal.outputName())
-        assertEquals("Direct PCM", signal.statusLabel())
+        assertEquals("AudioTrack (PCM)", signal.statusLabel())
         assertEquals("Hardware rate is not reported. Android AudioFlinger may resample; the primary rate hint does not verify the active mixer or hardware rate.", signal.rateExplanation())
     }
 
@@ -117,5 +123,74 @@ class SignalPresentationTest {
         assertEquals("Rate mismatch", signal.fidelityLabel())
         assertEquals("Source → client · 192000 → 96000 Hz\nClient → reported hardware · 96000 → 48000 Hz\nConversion stage unknown", signal.conversion())
         assertEquals(null, signal.copy(source = null, platformRoute = PlatformRouteInfo(primaryRateHint = 48000)).conversion())
+    }
+
+    private val usb = HardwareProfile(12, HardwareDeviceClass.USB_DAC, "AB13X", listOf(48_000), listOf(2),
+        confidence = RouteConfidence.ROUTED)
+    private val opened = AudioSignalPathDiagnostics(
+        source = SourceStreamInfo(96_000, 24, 2, 1_000_000, "audio/flac"),
+        clientStream = ClientStreamInfo("AAudio", actualRate = 96_000, actualEncoding = "I24", sharingMode = "Exclusive"),
+        platformRoute = PlatformRouteInfo(reportedHardwareRate = 96_000, profile = usb, bitPerfect = true,
+            settings = DeviceSettings("usb", true)),
+        pipeline = NativePipeline(0, 0, 0, 0, false, 0, 1.0, 8.6, 93),
+        fallbackReason = "Media3 selected manually",
+    )
+
+    @Test fun deviceCapabilitiesOverrideAnApparentlyPerfectStreamAndHardwareMatch() {
+        val warning = checkNotNull(opened.capabilityWarning())
+        assertTrue("96 kHz / I24" in warning && "48 kHz / I16" in warning && "may resample" in warning)
+        assertEquals(warning, opened.rateExplanation())
+        assertEquals(null, opened.fidelityScore().score)
+        assertEquals(BitPerfectEvidence.UNVERIFIED, opened.bitPerfectEvidence())
+        assertEquals("Format reports differ", opened.fidelityLabel())
+        val report = opened.report(null)
+        assertTrue(report.findings.any { it.id == PathStatus.PLATFORM_CONVERSION_SUSPECTED && !it.verified })
+        val text = report.exportText("test")
+        assertTrue(warning in text)
+        assertFalse("no conversion" in text || "AB13X" in text || "Media3" in text)
+    }
+
+    @Test fun routeFallbackDistinguishesPolicyCandidatesAndIgnoresStaleProfilesAfterSwitch() {
+        assertEquals(12, opened.routeId())
+        assertFalse(opened.routeIsCandidate())
+        val candidate = opened.copy(platformRoute = opened.platformRoute.copy(profile = usb.copy(confidence = RouteConfidence.CANDIDATE)))
+        assertTrue(candidate.routeIsCandidate())
+        assertEquals("AB13X (candidate)", candidate.outputName())
+        val switched = candidate.copy(clientStream = opened.clientStream.copy(routedDeviceId = 37),
+            platformRoute = candidate.platformRoute.copy(devices = listOf(RouteDevice(37, 2, "Speaker", listOf(-1), emptyList(), emptyList()))))
+        assertEquals(37, switched.routeId())
+        assertFalse(switched.routeIsCandidate())
+        assertEquals(37, switched.activeDevice()?.id)
+        assertEquals(null, switched.capabilityWarning())
+    }
+
+    @Test fun encodingMismatchAloneIsEnoughAndClosedStreamIsNotCompared() {
+        val signal = opened.copy(platformRoute = opened.platformRoute.copy(profile = usb.copy(supportedSampleRates = listOf(96_000))))
+        assertTrue("may convert the format" in checkNotNull(signal.capabilityWarning()))
+        assertEquals(null, signal.copy(clientStream = signal.clientStream.copy(streamState = "Closed")).capabilityWarning())
+        assertEquals(null, signal.copy(clientStream = signal.clientStream.copy(actualEncoding = "2")).capabilityWarning())
+        val mismatch = signal.copy(platformRoute = PlatformRouteInfo(reportedHardwareFormat = "2"))
+        assertTrue("Hardware format reported: I16" in checkNotNull(mismatch.capabilityWarning()))
+    }
+
+    @Test fun runningDecoderAndActualTransportWinOverHistoricalFallback() {
+        assertEquals("Native FLAC · AAudio (Oboe)", opened.transportLabel())
+        val bridge = opened.copy(source = SourceStreamInfo(48_000, 16, 2, 123, "audio/opus"))
+        assertEquals("MediaCodec PCM bridge · AAudio (Oboe)", bridge.transportLabel())
+        assertTrue("MediaCodec PCM bridge" in bridge.report(null).exportText("test"))
+        assertFalse("Native FLAC · libFLAC" in bridge.report(null).exportText("test"))
+        val media = opened.copy(clientStream = ClientStreamInfo("Media3 fallback", actualRate = 44_100), pipeline = null)
+        assertEquals("Media3", media.transportLabel())
+        assertEquals("Stream not opened", opened.copy(clientStream = opened.clientStream.copy(streamState = "Closed")).transportLabel())
+    }
+
+    @Test fun audioTrackShowsLimitedTelemetryAndSeparatesStreamFlagsFromBatterySaver() {
+        val signal = opened.copy(clientStream = ClientStreamInfo("AudioTrack", actualRate = 96_000, actualEncoding = "I24",
+            requestedPerformanceMode = "None", actualPerformanceMode = "Power saving"), platformRoute = PlatformRouteInfo())
+        assertEquals("Native FLAC · AudioTrack (PCM)", signal.transportLabel())
+        assertEquals("AudioTrack: limited telemetry", signal.fidelityScore().label)
+        assertEquals(null, signal.fidelityScore().score)
+        val text = signal.report(null).exportText("test")
+        assertTrue("requested: None · opened: Power saving" in text && "independent of Battery Saver" in text)
     }
 }

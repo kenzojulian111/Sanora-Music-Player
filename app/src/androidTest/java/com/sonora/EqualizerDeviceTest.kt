@@ -4,6 +4,9 @@ import android.net.Uri
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.geometry.Offset
+import com.sonora.ui.nowplaying.EqGraph
 import com.sonora.core.audio.*
 import com.sonora.ui.nowplaying.SquigEqualizerSheet
 import com.sonora.ui.theme.SonoraTheme
@@ -14,6 +17,24 @@ import java.io.File
 
 class EqualizerDeviceTest {
     @get:Rule val ui=createComposeRule()
+
+    @Test fun plotAddsAndDragsOneBandOnBothAxes() {
+        val model = mutableStateOf(Equalizer())
+        ui.setContent {
+            SonoraTheme {
+                EqGraph(null, null, model.value, 48000, 0, true, {}) { eq, _ -> model.value = eq }
+            }
+        }
+        val plot = ui.onNodeWithTag("eq-plot")
+        plot.performTouchInput { doubleClick(center) }
+        val start = ui.runOnIdle { model.value.filters.single() }
+        plot.performTouchInput { swipe(center, center + Offset(width * .14f, -height * .17f), 240L) }
+        ui.runOnIdle {
+            val moved = model.value.filters.single()
+            Assert.assertTrue(moved.db > start.db + 1.0)
+            Assert.assertTrue(moved.hz > start.hz * 1.5)
+        }
+    }
 
     @Test fun editor() {
         ui.setContent { SonoraTheme { SquigEqualizerSheet(AudioSignalPathDiagnostics()) {} } }

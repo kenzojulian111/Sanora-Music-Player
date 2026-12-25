@@ -13,6 +13,31 @@ class LibraryMigrationTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     @get:Rule val helper = MigrationTestHelper(instrumentation, LibraryDatabase::class.java)
 
+    @Test fun twelveToThirteenKeepsHistoryAndBackfillsOnlyIndexedGenres() {
+        val name = "replay-genre.db"
+        helper.createDatabase(name, 12).use { db ->
+            db.execSQL("""INSERT INTO tracks(id,uri,title,artist,album,durationMs,sampleRate,channelCount,
+                folder,startFrame,pictureLength,totalSamples,fileSize,albumArtist,genre,modified)
+                VALUES('local','file:test','Song','Artist','Album',120000,48000,2,'Music',0,0,0,0,'Artist','Jazz',0)""")
+            for (id in listOf("local", "removed")) {
+                db.execSQL("""INSERT INTO playback_events(eventId,trackId,playedAtEpochMs,listenedDurationMs,
+                    hourOfDay,dateKey,title,artist,album,artworkUri)
+                    VALUES(?,?,1000,35000,0,'1970-01-01','Song','Artist','Album',NULL)""", arrayOf(id, id))
+            }
+        }
+        helper.runMigrationsAndValidate(name, 13, true, *LibraryDatabase.MIGRATIONS).use { db ->
+            db.query("SELECT title,listenedDurationMs,genre FROM playback_events ORDER BY trackId").use { cursor ->
+                assertEquals(2, cursor.count)
+                for (genre in listOf("Jazz", "")) {
+                    assertTrue(cursor.moveToNext())
+                    assertEquals("Song", cursor.getString(0))
+                    assertEquals(35000L, cursor.getLong(1))
+                    assertEquals(genre, cursor.getString(2))
+                }
+            }
+        }
+    }
+
     @Test fun phaseZeroLibrarySurvivesImportMigration() {
         org.junit.Assume.assumeTrue(
             "Requires a local Room v7 snapshot",

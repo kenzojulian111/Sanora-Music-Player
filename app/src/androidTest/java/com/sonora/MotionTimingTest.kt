@@ -18,7 +18,6 @@ import androidx.core.view.descendants
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import com.sonora.core.audio.AudioSignalPathDiagnostics
-import com.sonora.core.audio.OutputBackend
 import com.sonora.data.Track
 import com.sonora.playback.PlaybackState
 import com.sonora.player.PlayerTheme
@@ -66,7 +65,7 @@ class MotionTimingTest {
                     host.window.addOnFrameMetricsAvailableListener(listener, Handler(worker.looper))
                     host.setContent { SonoraTheme {
                         NowPlayingScreen(PlaybackState(currentId=song.id,title=song.title,artist=song.artist,durationMs=60000,playing=true),song,
-                            AudioSignalPathDiagnostics(),OutputBackend.Auto,false,{},{},rememberPlayerMotion(true) {},
+                            AudioSignalPathDiagnostics(),false,{},{},rememberPlayerMotion(true) {},
                             {},{},{},{},{},{},{},{},emptyList(),thumbnail=cover,theme=theme.value,positionMs={position.value})
                     } }
                 }
