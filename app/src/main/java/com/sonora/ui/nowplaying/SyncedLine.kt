@@ -32,9 +32,6 @@ import com.sonora.data.WordTiming
 import kotlin.math.abs
 import kotlin.math.sin
 import kotlin.math.pow
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.currentStateAsState
 
 internal class LyricsFrameClock(initialPositionMs: Long) {
     val position = mutableLongStateOf(initialPositionMs)
@@ -64,63 +61,46 @@ internal fun rememberLyricsFrameClock(
         LyricsFrameClock(Snapshot.withoutReadObservation { reportedPositionMs() })
     }
     val latestReported by rememberUpdatedState(reportedPositionMs)
-    val active = isPlaying && LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.RESUMED)
-    LaunchedEffect(clock, active, clock.seekRevision) {
-        if (!active) {
+    // QueueCanvas mounts this only while visible and requests frames only
+    // for an active word sweep inside the visible lyrics list.
+    LaunchedEffect(clock, isPlaying, clock.seekRevision) {
+        if (!isPlaying) {
             // Match the reference clock's paused path: follow explicit position
             // changes, but do not keep requesting display frames while stopped.
             val waitNanos = clock.ignoreReportsUntilNanos - System.nanoTime()
-            if (clock.pendingSeek && waitNanos > 0L) kotlinx.coroutines.delay((waitNanos / 1_000_000L).coerceAtLeast(1L))
-            snapshotFlow { latestReported() }.collect { reported ->
-                if (!clock.pendingSeek) {
-                    clock.position.longValue = reported
-                } else if (System.nanoTime() >= clock.ignoreReportsUntilNanos &&
-                    abs(reported - clock.position.longValue) <= 1_200L) {
-                    clock.acceptSeekReport()
-                    clock.position.longValue = reported
-                }
-            }
+            if (clock.pendingSeek && waitNanos > 0L) kotlinx.coroutines.delay((waitNanos + 999_999L) / 1_000_000L)
+            clock.acceptSeekReport()
+            snapshotFlow { latestReported() }.collect { clock.position.longValue = it }
             return@LaunchedEffect
         }
-        var anchorPosition = clock.position.longValue
-        var anchorFrame = 0L
+        var anchorFrame = withFrameNanos { it }
         var lastReported = latestReported()
+        var anchorPosition = if (clock.pendingSeek) clock.position.longValue else lastReported
         var lastOutput = anchorPosition
-        while (true) {
-            withFrameNanos { frameNanos ->
-                if (anchorFrame == 0L) {
-                    anchorPosition = clock.position.longValue
+        val advance: (Long) -> Unit = { frameNanos ->
+            val elapsed = ((frameNanos - anchorFrame) / 1_000_000L).coerceAtLeast(0L)
+            val predicted = anchorPosition + elapsed
+            val reported = latestReported()
+            if (frameNanos >= clock.ignoreReportsUntilNanos) {
+                val error = reported - predicted
+                if (clock.pendingSeek || reported < lastReported - 180L || abs(error) > 650L) {
+                    // A failed seek must not leave the optimistic clock running forever.
+                    clock.acceptSeekReport()
+                    anchorPosition = reported
+                    anchorFrame = frameNanos
+                    lastOutput = reported
+                } else if (reported != lastReported) {
+                    anchorPosition = predicted + (error * .45f).toLong()
                     anchorFrame = frameNanos
                 }
-                val elapsed = ((frameNanos - anchorFrame) / 1_000_000L).coerceAtLeast(0L)
-                val predicted = anchorPosition + elapsed
-                val reported = latestReported()
-                if (frameNanos >= clock.ignoreReportsUntilNanos) {
-                    val error = reported - predicted
-                    val seekCaughtUp = clock.pendingSeek && abs(error) <= 1_200L
-                    if (seekCaughtUp) {
-                        clock.acceptSeekReport()
-                        anchorPosition = reported
-                        anchorFrame = frameNanos
-                        lastOutput = reported
-                    } else if (!clock.pendingSeek && (reported < lastReported - 180L || abs(error) > 650L)) {
-                        // A seek/discontinuity reanchors immediately; ordinary 100ms
-                        // engine ticks only steer the frame clock gently.
-                        anchorPosition = reported
-                        anchorFrame = frameNanos
-                        lastOutput = reported
-                    } else if (!clock.pendingSeek && reported != lastReported) {
-                        anchorPosition = predicted + (error * .45f).toLong()
-                        anchorFrame = frameNanos
-                    }
-                }
-                val next = if (frameNanos < clock.ignoreReportsUntilNanos || clock.pendingSeek) predicted
-                    else (anchorPosition + ((frameNanos - anchorFrame) / 1_000_000L).coerceAtLeast(0L)).coerceAtLeast(lastOutput)
-                if (next != clock.position.longValue) clock.position.longValue = next
-                lastOutput = next
-                lastReported = reported
             }
+            val next = if (clock.pendingSeek) predicted else
+                (anchorPosition + ((frameNanos - anchorFrame) / 1_000_000L).coerceAtLeast(0L)).coerceAtLeast(lastOutput)
+            if (next != clock.position.longValue) clock.position.longValue = next
+            lastOutput = next
+            lastReported = reported
         }
+        while (true) withFrameNanos(advance)
     }
     return clock
 }
@@ -130,24 +110,20 @@ internal fun SyncedLine(
     line: LyricLine, next: Long?, reading: String?, synced: Boolean, active: Boolean,
     highlighted: Boolean, position: () -> Long, frameClock: LyricsFrameClock? = null, lag: () -> Float,
     listState: LazyListState, itemIndex: Int, focused: Boolean, browsing: Boolean,
+    visibleHeightPx: (() -> Int)? = null,
     seek: () -> Unit,
 ) {
     val reduced = com.sonora.ui.theme.LocalPersistentLyricsControls.current
-    val density = androidx.compose.ui.platform.LocalDensity.current
     val focusMix = animateFloatAsState(if (focused) 1f else 0f,
         tween(if (reduced) 0 else 400, easing = lyricGlide), label = "lyric focus")
     val browseMix = animateFloatAsState(if (browsing) 1f else 0f,
         tween(if (reduced) 0 else 240, easing = lyricGlide), label = "lyric browsing")
-    // Quantized blur cache: a fresh BlurEffect per frame forces RenderEffect
-    // re-allocation on the render thread (the 200ms spikes measured on device).
-    val blurCache = remember { mutableMapOf<Int, BlurEffect>() }
     Column(Modifier.fillMaxWidth().clickable(enabled=synced, onClick=seek)
         .semantics { if (synced) selected = highlighted }
         .wrapContentWidth(androidx.compose.ui.Alignment.Start).graphicsLayer {
         clip = false
-        // Depth cue = distance blur + alpha + scale (restored after a refactor
-        // dropped the blur entirely). Strategy is picked after the blur amount
-        // below: rows with no visible blur skip the offscreen buffer entirely.
+        // Give distant lines less contrast without a per-row render target.
+        compositingStrategy = CompositingStrategy.ModulateAlpha
         transformOrigin = TransformOrigin(0f, .5f)
         translationY = if (reduced) 0f else lag()
         val info = listState.layoutInfo
@@ -160,39 +136,35 @@ internal fun SyncedLine(
         val row = info.visibleItemsInfo.firstOrNull { it.index == itemIndex }
         val itemY = row?.let { it.offset - info.viewportStartOffset + it.size / 2f } ?: focalY
         val focus = focusMix.value.coerceIn(0f, 1f)
-        var targetBlur = 0f
+        // The selected/active line itself is always solid white; the
+        // 42% unsung dimming lives only inside the word sweep below.
+        val selectedLine = active && highlighted
         var targetAlpha = 1f
         var targetScale = 1f
         // Keep the incoming line's depth until its focus animation has actually settled.
         if (focus < 1f && row != null) {
             if (itemY >= focalY) {
                 val t = ((itemY - focalY) / (viewportHeight - focalY).coerceAtLeast(1f)).coerceIn(0f, 1f)
-                targetBlur = 14f * t.pow(1.35f)
                 targetAlpha = .75f + (.14f - .75f) * t.pow(.8f)
                 targetScale = 1f + (.96f - 1f) * t
             } else {
                 val tUp = ((focalY - itemY) / focalY.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                targetBlur = 6f * tUp
                 targetAlpha = .42f + (.12f - .42f) * tUp
                 targetScale = .99f + (.98f - .99f) * tUp
             }
         }
         val browse = browseMix.value
         targetAlpha += (.75f - targetAlpha) * browse
-        if (browsing) targetBlur += (.5f - targetBlur) * .72f
-        val blurDp = targetBlur * (1f - focus)
-        alpha = targetAlpha + (1f - targetAlpha) * focus
+        val visibleHeight = visibleHeightPx?.invoke() ?: 0
+        val fade = if (visibleHeight > 0 && !selectedLine) {
+            val y = itemY + translationY - (viewportHeight - visibleHeight) / 2f
+            val top = y / minOf(40.dp.toPx(), visibleHeight * .25f)
+            val bottom = (visibleHeight - y) / minOf(88.dp.toPx(), visibleHeight * .4f)
+            minOf(top, bottom).coerceIn(0f, 1f)
+        } else 1f
+        alpha = if (selectedLine) 1f else fade * (targetAlpha + (1f - targetAlpha) * focus)
         scaleX = targetScale + (1.02f - targetScale) * focus
         scaleY = targetScale + (1.02f - targetScale) * focus
-        // Sub-visible blur (<0.75dp) is skipped: a RenderEffect costs the same
-        // as a strong one but reads as sharp anyway.
-        val useBlur = !reduced && android.os.Build.VERSION.SDK_INT >= 31 && blurDp > .75f
-        compositingStrategy = if (useBlur) CompositingStrategy.Offscreen else CompositingStrategy.ModulateAlpha
-        renderEffect = if (useBlur) {
-            val px = with(density) { blurDp.dp.toPx() }
-            val key = (px * 4f).toInt()
-            blurCache.getOrPut(key) { BlurEffect(px, px, TileMode.Decal) }
-        } else null
     }.padding(horizontal=24.dp, vertical=6.dp)) {
         if (line.text.isNotBlank()) {
             val style = com.sonora.ui.theme.SonoraTextStyles.lyricActive
@@ -224,9 +196,13 @@ internal fun SyncedLine(
                         val now = frameClock?.position?.longValue ?: position()
                         drawLayer(glyphs)
                         drawFeatheredWordSweep(geometry, line.sungOffset(now), feather)
-                        if (glow != null) {
-                            line.wordTimings.firstOrNull { now >= it.startMs && now <= it.endMs }?.let { word ->
+                        val words = line.wordTimings
+                        if (glow != null) for (index in words.indices) {
+                            val word = words[index]
+                            if (word.startMs > now) break
+                            if (now <= word.endMs) {
                                 drawWordBloom(geometry, word, wordPulse(word, now), glyphs, glow)
+                                break
                             }
                         }
                     }
@@ -236,7 +212,8 @@ internal fun SyncedLine(
                 onTextLayout={ layout = it })
             Crossfade(reading, animationSpec = tween(160), label = "reading mode") { text ->
                 if (text != null) Text(text, Modifier.fillMaxWidth().graphicsLayer {
-                    if (active && line.hasTrueWordSync) {
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                    if (active && line.hasTrueWordSync && !reduced) {
                         val now = frameClock?.position?.longValue ?: position()
                         val first = line.wordTimings.firstOrNull()?.startMs ?: line.timeMs
                         val last = line.wordTimings.lastOrNull()?.endMs ?: first

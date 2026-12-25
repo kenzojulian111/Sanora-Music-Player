@@ -1,7 +1,6 @@
 ﻿package com.sonora.ui.nowplaying
 
 import android.content.Context
-import androidx.compose.ui.draw.blur
 import com.sonora.player.PlayerTheme
 import com.sonora.player.OfflineShuffleMode
 import androidx.compose.ui.text.style.TextAlign
@@ -45,6 +44,8 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.selected
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sonora.ui.components.liquidGlass
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -67,9 +68,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -112,7 +111,10 @@ internal fun QueueCanvas(
  onLyrics: ()->Unit,onCloseQueue: ()->Unit,white: Color,muted: Color,headerDrag: Modifier,
  lyrics: List<LyricLine>?,activeLine: Int,positionMs: () -> Long,onInnerListAtTop:(Boolean)->Unit,outputName: String,
  data: OfflineLyrics,mode:String,onRomaji: ()->Unit,onEdit:(String)->Unit,onProviders: ()->Unit,autoHideSuspended: Boolean,offlineShuffleMode: OfflineShuffleMode,
+ offsetMs: Long = 0L, lyricCredit: String? = null,
 ) {
+ val session by PlaybackRuntime.session.collectAsStateWithLifecycle()
+ val shuffled = session?.shuffleEnabled?.collectAsStateWithLifecycle()?.value ?: p.shuffle
  val firstUpcoming = remember(p.queue, p.currentId, p.queueIndex) { p.firstUpcoming }
  val upcoming = if (lyrics == null) remember(p.queue, firstUpcoming) { p.queue.drop(firstUpcoming) } else emptyList()
  val baseEntries=remember(upcoming,p.entryKeys,firstUpcoming) {
@@ -126,7 +128,7 @@ internal fun QueueCanvas(
  var preview by remember(baseEntries, firstUpcoming, p.currentId) { mutableStateOf<List<QueueRowEntry>?>(null) }
  val queueEntries = preview ?: baseEntries
  val localTracks = if (lyrics == null) remember(queueTracks) { queueTracks.associateBy { it.id } } else emptyMap()
- val listState=key(p.currentId, firstUpcoming, lyrics) { rememberLazyListState() }
+ val listState=key(p.currentId, firstUpcoming, lyrics, lyrics == null && shuffled) { rememberLazyListState() }
  LaunchedEffect(listState) {
   // An empty or non-scrolling list shouldn't hand touches to the player.
   snapshotFlow { !listState.canScrollBackward && listState.canScrollForward }.collect(onInnerListAtTop)
@@ -141,11 +143,31 @@ internal fun QueueCanvas(
  var touched by remember(listState) { mutableIntStateOf(0) }
  // Frame-rate adaptation must not turn an in-flight lyric glide into a jump.
  val reduced = LocalPersistentLyricsControls.current
- val lyricsFrameClock = if (lyrics?.getOrNull(activeLine)?.hasTrueWordSync == true) {
-  rememberLyricsFrameClock(p.currentId, positionMs, p.playing && !p.buffering)
+ val visible = rememberPlaybackVisible()
+ val lyricPosition = remember(positionMs, offsetMs) {
+  { effectiveLyricsPositionMs(positionMs(), offsetMs) }
+ }
+ val activeLyric = lyrics?.getOrNull(activeLine)
+ val lyricsFrameClock = if (activeLyric?.hasTrueWordSync == true && visible && !reduced) {
+  val item = activeLine + if (mode == "Original") 0 else 1
+  val needsFrames by remember(listState, item, activeLyric, lyricPosition) {
+   derivedStateOf(structuralEqualityPolicy()) {
+    val words = activeLyric.wordTimings
+    val now = lyricPosition()
+    words.isNotEmpty() && now >= words.first().startMs && now < words.last().endMs &&
+     listState.layoutInfo.visibleItemsInfo.any { it.index == item }
+   }
+  }
+  key(offsetMs) { rememberLyricsFrameClock(p.currentId, lyricPosition, p.playing && !p.buffering && needsFrames) }
  } else null
  val manualScrollActive = manuallyScrolling || (!following && listState.isScrollInProgress)
- LaunchedEffect(touched, autoHideSuspended, touching, manuallyScrolling, manualScrollActive, reduced, lyrics) {
+ LaunchedEffect(touched, autoHideSuspended, touching, manuallyScrolling, manualScrollActive, reduced, lyrics, p.playing, visible) {
+  if (!visible) return@LaunchedEffect
+  if (lyrics != null && (!p.playing || reduced || lyrics.isEmpty())) {
+   focused = false
+   dockVisible = true
+   return@LaunchedEffect
+  }
   // Playback-follow scroll is programmatic and must not keep the footer awake;
   // only a user browse drag/fling suspends this idle timer.
   if (lyrics != null && !focused && !autoHideSuspended && !touching &&
@@ -219,8 +241,8 @@ internal fun QueueCanvas(
   preview = preview?.toMutableList()?.apply { add(target.index, removeAt(heldIndex)) }
   heldIndex = target.index
  }
- LaunchedEffect(heldKey, listState) {
-  if (heldKey == null) return@LaunchedEffect
+ LaunchedEffect(heldKey, listState, visible) {
+  if (heldKey == null || !visible) return@LaunchedEffect
   val edge = 72f * density.density
   fun speed(): Float {
    val height = listState.layoutInfo.viewportEndOffset
@@ -247,6 +269,8 @@ internal fun QueueCanvas(
  ).pointerInput(listState) {
   awaitEachGesture {
    val down = awaitFirstDown(requireUnconsumed=false, pass=PointerEventPass.Initial)
+   // The first tap dismisses focus mode; it must not also seek the line underneath.
+   if (focused) down.consume()
    showControls()
    touching=true
    try {
@@ -258,7 +282,15 @@ internal fun QueueCanvas(
   }
  }
   var lyricsHeight by remember { mutableIntStateOf(0) }
-  Column(Modifier.fillMaxSize().then(watchTouches).topChromeInsets().navigationBarsPadding().padding(horizontal=20.dp).padding(bottom=12.dp)
+  val visibleHeight = remember { mutableIntStateOf(0) }
+  val readability = if (lyrics == null) Modifier else Modifier.drawWithCache {
+   val shade = Brush.verticalGradient(
+    0f to Color.Black.copy(alpha=.60f), .44f to Color.Black.copy(alpha=.55f),
+    1f to Color.Black.copy(alpha=.63f),
+   )
+   onDrawBehind { drawRect(shade) }
+  }
+  Column(Modifier.fillMaxSize().then(readability).then(watchTouches).topChromeInsets().navigationBarsPadding().padding(horizontal=20.dp).padding(bottom=12.dp)
    .onSizeChanged { if (lyrics != null) lyricsHeight = it.height - with(density) { 24.dp.roundToPx() } }) {
   Box(Modifier.fillMaxWidth().height(24.dp).then(headerDrag).semantics {
    contentDescription = "Drag player down"
@@ -298,7 +330,7 @@ internal fun QueueCanvas(
    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
     Text("Queue",style=MaterialTheme.typography.titleLarge.copy(fontWeight=FontWeight.Bold),color=white)
     val currentIsLocal = p.queue.getOrNull(p.queueIndex)?.uri?.let { !it.startsWith("ytm:") && !it.startsWith("addon:") } == true
-    val nextFrom = if (p.shuffle && currentIsLocal) "Next from: Local · " +
+    val nextFrom = if (shuffled && currentIsLocal) "Next from: Local · " +
         if (offlineShuffleMode == OfflineShuffleMode.BY_GENRE) "Genre shuffle" else "Random shuffle"
         else "Next from: " + p.album.ifBlank {"Local queue"}
     Text(if (selecting) "Choose a track to play next" else nextFrom,
@@ -311,7 +343,14 @@ internal fun QueueCanvas(
   }
   }
   }
-  if (lyrics != null) BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+  if (lyrics != null && lyrics.isEmpty()) {
+   Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement=Arrangement.Center,
+    horizontalAlignment=Alignment.CenterHorizontally) {
+    Text("Lyrics not found",style=MaterialTheme.typography.titleMedium,color=white)
+    TextButton(onClick=onProviders) { Text("Search manually", color=white) }
+   }
+  } else if (lyrics != null) BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds()
+   .onSizeChanged { visibleHeight.intValue = it.height }) {
    // Keep a tapped line in focus while the audio position catches up to the optimistic seek.
    var tappedFocus by remember(p.currentId, lyrics) { mutableIntStateOf(-1) }
    var tapFocusAt by remember(p.currentId, lyrics) { mutableLongStateOf(0L) }
@@ -325,8 +364,8 @@ internal fun QueueCanvas(
    val showReadings = mode != "Original"
    val firstLyricItem = if (showReadings) 1 else 0 // The reading hint is a separate list item.
    var editRowHeight by remember(listState, mode, activeLine) { mutableIntStateOf(0) }
-   LaunchedEffect(listState, following, focusedIndex, activeLine, mode, reduced) {
-    if (!following || !data.synced || focusedIndex !in lyrics.indices) return@LaunchedEffect
+   LaunchedEffect(listState, following, focusedIndex, activeLine, mode, reduced, visible) {
+    if (!visible || !following || !data.synced || focusedIndex !in lyrics.indices) return@LaunchedEffect
     val itemIndex = firstLyricItem + focusedIndex
     val gap = lyrics.getOrNull(focusedIndex + 1)?.let { it.timeMs - lyrics[focusedIndex].timeMs } ?: 1000L
     if (listState.layoutInfo.visibleItemsInfo.none { it.index == itemIndex }) listState.scrollToItem(itemIndex)
@@ -354,31 +393,16 @@ internal fun QueueCanvas(
       child.placeRelative(0, (constraints.maxHeight - height) / 2)
     }
    }
-   // Fade at the visible edges, before the taller pinned list is placed behind the controls.
-   LazyColumn(state=listState, modifier=Modifier.fillMaxSize()
-     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-     .drawWithCache {
-      val topF = (40.dp.toPx() / size.height.coerceAtLeast(1f)).coerceAtMost(.25f)
-      val botF = (88.dp.toPx() / size.height.coerceAtLeast(1f)).coerceAtMost(.4f)
-      val edgeMask = Brush.verticalGradient(
-       0f to Color.Transparent, topF to Color.Black,
-       (1f - botF) to Color.Black, 1f to Color.Transparent,
-       startY = 0f, endY = size.height,
-      )
-      onDrawWithContent {
-       drawContent()
-       drawRect(edgeMask, blendMode = BlendMode.DstIn)
-      }
-     }.then(viewport).nestedScroll(scrollControl),
+   // Row alpha handles the edge fade without a list-sized offscreen target.
+   LazyColumn(state=listState, modifier=Modifier.fillMaxSize().then(viewport).nestedScroll(scrollControl),
     // Symmetric padding: with top == bottom == anchor, the focused row can
     // actually reach the viewport centre. The previous bottom value
     // (fullHeight - anchor) collapsed to 0 when pinned, stranding the
     // active line near the top instead of the middle.
     contentPadding=PaddingValues(top=anchor,bottom=if(data.synced) anchor else 84.dp),
     verticalArrangement=Arrangement.spacedBy(10.dp)) {
-    if (lyrics.isEmpty()) item { Text("No lyrics here. Choose a lyrics provider.",style=MaterialTheme.typography.bodyMedium,color=muted) }
-    if(showReadings) item { Text("$mode · Suggested readings. Hold a word to edit.",color=muted,style=MaterialTheme.typography.labelSmall) }
-     itemsIndexed(lyrics) { index, line ->
+    if(showReadings) item(key="readings", contentType="hint") { Text("$mode · Suggested readings. Hold a word to edit.",color=muted,style=MaterialTheme.typography.labelSmall) }
+     itemsIndexed(lyrics, key={ index, _ -> index }, contentType={ _, _ -> "lyric" }) { index, line ->
      val itemIndex = firstLyricItem + index
      if(showReadings && index==activeLine) {
       val words by produceState(emptyList<String>(),line.text) { value=withContext(Dispatchers.Default) { JapaneseRomajiConverter.tokens(line.text).distinct() } }
@@ -387,12 +411,14 @@ internal fun QueueCanvas(
       }
      }
        SyncedLine(line, lyrics.getOrNull(index+1)?.timeMs, romanized[index], data.synced, index==activeLine,
-        index==focusedIndex, positionMs, lyricsFrameClock, { stagger.lagOf(itemIndex) },
-        listState, itemIndex, index==focusedIndex, browsing = manuallyScrolling || !following) {
+        index==focusedIndex, lyricPosition, if (index==activeLine) lyricsFrameClock else null, { stagger.lagOf(itemIndex) },
+        listState, itemIndex, index==focusedIndex, browsing = manuallyScrolling || !following,
+        visibleHeightPx = { visibleHeight.intValue }) {
        tappedFocus = index
        tapFocusAt = android.os.SystemClock.uptimeMillis()
-      lyricsFrameClock?.seek(line.timeMs.coerceIn(0,p.durationMs.coerceAtLeast(0)))
-      onSeek(line.timeMs.coerceIn(0,p.durationMs.coerceAtLeast(0)))
+      val target = lyricSeekPositionMs(line.timeMs, offsetMs, p.durationMs)
+      lyricsFrameClock?.seek(effectiveLyricsPositionMs(target, offsetMs))
+      onSeek(target)
       following=true
      }
     }
@@ -403,7 +429,7 @@ internal fun QueueCanvas(
    ) {
     val glass = Modifier.frostedCircle(fill = Color.White.copy(alpha = .12f))
     Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.SpaceBetween, verticalAlignment=Alignment.CenterVertically) {
-     IconButton(onProviders,glass.semantics { contentDescription="Lyrics provider" },
+     IconButton(onProviders,glass.semantics { contentDescription="Search lyrics or change provider" },
       colors=IconButtonDefaults.iconButtonColors(contentColor=Color.White)) { Glyph(Symbol.Globe) }
      if (!following && data.synced) TextButton({following=true;showControls()},glass) {
       Text("Follow lyrics",color=Color.White)
@@ -493,9 +519,9 @@ internal fun QueueCanvas(
     }
    }.padding(top=6.dp)) {
    if (lyrics == null && data.lines.isNotEmpty()) {
-    Text("ΓÖ¬ " + (data.lines.getOrNull(activeLine)?.text ?: "Lyrics"),Modifier.fillMaxWidth().padding(vertical = 12.dp).clickable(onClick=onLyrics),maxLines=1,overflow=TextOverflow.Ellipsis,color=muted)
+    Text("♪ " + (data.lines.getOrNull(activeLine)?.text ?: "Lyrics"),Modifier.fillMaxWidth().padding(vertical = 12.dp).clickable(onClick=onLyrics),maxLines=1,overflow=TextOverflow.Ellipsis,color=muted)
    }
-   if (lyrics != null) Text("Lyrics by "+data.source.label, Modifier.align(Alignment.CenterHorizontally).clickable(onClick=onProviders), style=MaterialTheme.typography.labelSmall, color=muted, maxLines=1, overflow=TextOverflow.Ellipsis)
+   if (!lyrics.isNullOrEmpty()) Text(lyricCredit ?: ("Lyrics by " + data.source.label + if (data.lowConfidence) " · Check match" else ""), Modifier.align(Alignment.CenterHorizontally).clickable(onClick=onProviders), style=MaterialTheme.typography.labelSmall, color=muted, maxLines=1, overflow=TextOverflow.Ellipsis)
    PlayerProgress(p.currentId, p.durationMs, positionMs, onSeek)
    Row(Modifier.fillMaxWidth().padding(vertical=2.dp),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically) {
     SkipButton(Symbol.Previous, onPrevious, 29.dp, Modifier.size(52.dp))
@@ -507,7 +533,7 @@ internal fun QueueCanvas(
       Row(Modifier.fillMaxWidth().height(44.dp),verticalAlignment=Alignment.CenterVertically) {
        PlayerSectionButton(Symbol.Lyrics,"Toggle lyrics",lyrics != null,onLyrics,white)
        Row(Modifier.weight(1f).padding(horizontal=20.dp).height(44.dp).frostedDeck(),verticalAlignment=Alignment.CenterVertically) {
-        PlayerDeckButton(Symbol.Shuffle,"Toggle shuffle",p.shuffle,onShuffle,Modifier.weight(1f).fillMaxHeight(),white)
+        PlayerDeckButton(Symbol.Shuffle,"Toggle shuffle",shuffled,onShuffle,Modifier.weight(1f).fillMaxHeight().semantics { selected = shuffled },white)
         Box(Modifier.width(.5.dp).height(24.dp).background(Color.White.copy(alpha=.18f)))
         Box(Modifier.weight(1f).fillMaxHeight()) {
          PlayerDeckButton(Symbol.Repeat,"Repeat mode "+p.repeatMode,p.repeatMode>0,onRepeat,Modifier.fillMaxSize(),white)

@@ -186,80 +186,68 @@ private fun postJson(url: String, body: String, headers: Map<String, String> = e
 // ---- lrc.red: Apple TTML filed by ISRC, with a matched free-text search ----
 
 private val LRC_RED_ISRC = Regex("""[A-Z]{2}[A-Z0-9]{3}\d{7}""")
-private val LRC_BRACKETED = Regex("""[(\[][^)\]]*[)\]]""")
-private val LRC_MARKS = Regex("""\p{Mn}+""")
-private val LRC_SPACES = Regex("""\s+""")
-private val LRC_ARTIST_SEPARATORS = Regex(
-    """\s*(?:,|&|;|/|\s+and\s+|\s+x\s+|\s+with\s+|\s+feat\.?\s+|\s+ft\.?\s+)\s*""", RegexOption.IGNORE_CASE,
-)
-private val LRC_VERSION_WORDS = setOf(
-    "live", "remix", "remixed", "mix", "acoustic", "unplugged", "instrumental",
-    "karaoke", "cappella", "acapella", "demo", "edit", "version", "cover",
-    "sped", "slowed", "reverb", "nightcore", "lofi", "orchestral", "extended",
-)
+internal data class LyricsResult(val raw: String, val lowConfidence: Boolean = false)
 
-private fun lrcNormalized(value: String): String =
-    java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFD)
-        .replace(LRC_MARKS, "").lowercase(Locale.ROOT)
-        .map { if (it.isLetterOrDigit()) it else ' ' }.joinToString("")
-        .replace(LRC_SPACES, " ").trim()
+private fun JSONObject.durationMs(): Long? =
+    optLong("duration_ms").takeIf { it > 0 } ?: optLong("durationInMillis").takeIf { it > 0 }
+        ?: optDouble("duration").takeIf { it.isFinite() && it > 0 }?.let { Math.round(it * 1000) }
 
-private fun lrcCoreOf(title: String): String =
-    lrcNormalized(title.replace(LRC_BRACKETED, " ").substringBefore(" - ")).ifEmpty { lrcNormalized(title) }
+private fun JSONObject.textOf(vararg names: String) = names.firstNotNullOfOrNull { nonBlank(it) }.orEmpty()
 
-private fun lrcVersionOf(title: String): Set<String> {
-    val extras = LRC_BRACKETED.findAll(title).joinToString(" ") { it.value } + " " + title.substringAfter(" - ", "")
-    return lrcNormalized(extras).split(' ').filter { it in LRC_VERSION_WORDS }.toSet()
+internal fun lrcRedCandidates(hits: org.json.JSONArray) = hits.objects().mapNotNull { hit ->
+    val isrc = hit.optString("isrc").uppercase(Locale.ROOT)
+    if (!LRC_RED_ISRC.matches(isrc)) null else LyricsCandidate(
+        hit.optString("title"), hit.textOf("artist", "artistName"), hit.textOf("album", "albumName"),
+        hit.durationMs(), isrc, synced = true,
+    )
+}.distinctBy { it.payload }.toList()
+
+internal fun biniCandidates(results: org.json.JSONArray) = results.objects().mapNotNull { hit ->
+    val url = hit.nonBlank("lyricsUrl") ?: return@mapNotNull null
+    LyricsCandidate(hit.textOf("track_name", "title"), hit.textOf("artist_name", "artist"),
+        hit.textOf("album_name", "album"), hit.durationMs(), url, synced = true)
+}.distinctBy { it.payload }.toList()
+
+/** Reject unverified responses before persisting them, including late enhanced-LRC word cues. */
+internal fun checkedRemoteLyrics(raw: String, durationMs: Long, strongArtistMatch: Boolean): LyricsResult {
+    val text = raw.trim()
+    require(text.isNotBlank() && text != "null" && text.length <= 1_048_576)
+    val lastCue = LrcParser.parse(text).maxOfOrNull { it.marks.lastOrNull()?.timeMs ?: it.timeMs }
+    require(lastCue == null || isLyricsCueSanityValid(lastCue, durationMs, strongArtistMatch)) { "Lyrics timing mismatch" }
+    return LyricsResult(text, lowConfidence = !strongArtistMatch)
 }
 
-private fun lrcArtistsOf(artist: String): Set<String> =
-    artist.split(LRC_ARTIST_SEPARATORS).map(::lrcNormalized).filter { it.isNotEmpty() }.toSet()
-
-/** The lrc.red hit that is this recording, or null if none of them is sure to be. */
-internal fun lrcRedBest(hits: org.json.JSONArray, title: String, artist: String, durationMs: Long): JSONObject? {
-    val wantedTitle = lrcCoreOf(title)
-    val wantedVersion = lrcVersionOf(title)
-    val wantedArtists = lrcArtistsOf(artist)
-    val seconds = durationMs / 1000.0
-    var bestHit: JSONObject? = null
-    var bestDistance = Double.MAX_VALUE
-    for (i in 0 until hits.length()) {
-        val hit = hits.optJSONObject(i) ?: continue
-        val isrc = hit.optString("isrc").uppercase(Locale.ROOT)
-        if (!LRC_RED_ISRC.matches(isrc)) continue
-        val name = hit.optString("title")
-        if (name.isBlank() || lrcCoreOf(name) != wantedTitle) continue
-        if (lrcVersionOf(name) != wantedVersion) continue
-        if (wantedArtists.isNotEmpty() && lrcArtistsOf(hit.optString("artist")).none { it in wantedArtists }) continue
-        val distance = if (durationMs > 0 && hit.has("duration")) kotlin.math.abs(hit.optDouble("duration") - seconds) else 0.0
-        if (distance > 3.0) continue
-        if (distance < bestDistance) { bestDistance = distance; bestHit = hit }
+/** Album-aware catalogues try album then artist. Single-field searches still score the returned album. */
+internal fun <T> LyricsLookup.searchCatalog(
+    includeAlbum: Boolean = false,
+    search: (LyricsQuery) -> List<LyricsCandidate<T>>,
+    download: (T) -> String,
+): LyricsResult {
+    var fallback: LyricsMatch<T>? = null
+    for (query in queries(includeAlbum)) {
+        val match = bestMatch(search(query)) ?: continue
+        if (match.evaluation.artistMatched) {
+            return checkedRemoteLyrics(download(match.candidate.payload), durationMs, true)
+        }
+        // Do not let an unrelated result shortcut a more specific query for a cover.
+        if (query.album.isNotBlank()) continue // check the unfiltered field before trusting a weak lead
+        if (fallback == null || match.evaluation.score > fallback.evaluation.score) fallback = match
+        if (!extractedOriginalArtist.isNullOrBlank() &&
+            normalizeLyricsKey(match.candidate.artist) == normalizeLyricsKey(extractedOriginalArtist)) break
     }
-    return bestHit
+    val match = fallback ?: error("Lyrics not found")
+    return checkedRemoteLyrics(download(match.candidate.payload), durationMs, false)
 }
 
-private fun lrcRedLyrics(track: Track): String {
-    val query = (track.title + " " + track.artist).trim()
-    val hits = JSONObject(get("https://lrc.red/search.json", "q" to query)).optJSONArray("hits")
-        ?: error("No lrc.red hits")
-    val best = lrcRedBest(hits, track.title, track.artist, track.durationMs) ?: error("No sure lrc.red match")
-    val isrc = best.getString("isrc").uppercase(Locale.ROOT)
-    return betterLyrics(get("https://lrc.red/s/$isrc.ttml"))
-}
+private fun lrcRedLyrics(lookup: LyricsLookup) = lookup.searchCatalog(search = { query ->
+    val hits = JSONObject(get("https://lrc.red/search.json", "q" to query.terms)).optJSONArray("hits")
+    hits?.let(::lrcRedCandidates).orEmpty()
+}) { isrc -> betterLyrics(get("https://lrc.red/s/$isrc.ttml")) }
 
-// ---- BiniLyrics: the same Apple catalogue, matched by recording ----
-
-private fun biniLyrics(track: Track): String {
-    val params = mutableListOf("track" to track.title, "artist" to track.artist)
-    if (track.album.isNotBlank()) params += "album" to track.album
-    val seconds = track.durationMs / 1000
-    if (seconds > 0) params += "duration" to seconds.toString()
-    val results = JSONObject(get("https://lyrics-api.binimum.org/", *params.toTypedArray())).optJSONArray("results")
-        ?: error("No BiniLyrics match")
-    val hit = results.optJSONObject(0) ?: error("No BiniLyrics match")
-    val document = hit.optString("lyricsUrl").takeIf { it.isNotBlank() } ?: error("No BiniLyrics document")
-    return betterLyrics(get(document))
-}
+private fun biniLyrics(lookup: LyricsLookup) = lookup.searchCatalog(search = { query ->
+    val hits = JSONObject(get("https://lyrics-api.binimum.org/", "track" to query.terms)).optJSONArray("results")
+    hits?.let(::biniCandidates).orEmpty()
+}) { url -> betterLyrics(get(url)) }
 
 // ---- PaxSenix: keyless Apple Music lyrics through the public proxy ----
 
@@ -273,13 +261,6 @@ private fun appleToken(): String? {
     val token = Regex("""eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+""").find(script)?.value
     cachedAppleToken = token
     return token
-}
-
-private fun textScore(candidate: String, wanted: String, exact: Int, partial: Int): Int = when {
-    candidate.isBlank() || wanted.isBlank() -> 0
-    candidate.equals(wanted, ignoreCase = true) -> exact
-    candidate.contains(wanted, ignoreCase = true) || wanted.contains(candidate, ignoreCase = true) -> partial
-    else -> 0
 }
 
 /** PaxSenix's structured Apple payload (syllables with stamps) as enhanced LRC, when it has one. */
@@ -321,37 +302,24 @@ internal fun appleTimedLyrics(raw: String): String? {
     return lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
 }
 
-private fun paxSenixLyrics(track: Track): String {
+private fun paxSenixLyrics(lookup: LyricsLookup): LyricsResult {
     val token = appleToken() ?: error("Apple token unavailable")
-    val search = JSONObject(
-        get(
-            "https://amp-api.music.apple.com/v1/catalog/us/search",
-            "term" to (track.title + " " + track.artist).trim(),
+    return lookup.searchCatalog(search = { query ->
+        val response = JSONObject(get(
+            "https://amp-api.music.apple.com/v1/catalog/us/search", "term" to query.terms,
             "types" to "songs", "limit" to "10", "l" to "en-US",
             headers = mapOf("Authorization" to "Bearer $token"),
-        )
-    )
-    val data = search.optJSONObject("results")?.optJSONObject("songs")?.optJSONArray("data")
-        ?: error("No Apple Music candidates")
-    var bestId: String? = null
-    var bestScore = -1
-    for (i in 0 until data.length()) {
-        val attrs = data.optJSONObject(i)?.optJSONObject("attributes") ?: continue
-        var score = textScore(attrs.optString("name"), track.title, 20, 10) +
-            textScore(attrs.optString("artistName"), track.artist, 15, 5)
-        val candidateMs = attrs.optLong("durationInMillis")
-        if (track.durationMs > 0 && candidateMs > 0) {
-            score += when {
-                kotlin.math.abs(candidateMs - track.durationMs) < 3_000 -> 10
-                kotlin.math.abs(candidateMs - track.durationMs) < 10_000 -> 5
-                else -> 0
-            }
-        }
-        if (score > bestScore) { bestScore = score; bestId = attrs.optString("id") }
+        ))
+        response.optJSONObject("results")?.optJSONObject("songs")?.optJSONArray("data")?.objects()?.mapNotNull { row ->
+            val attrs = row.optJSONObject("attributes") ?: return@mapNotNull null
+            val id = row.nonBlank("id") ?: return@mapNotNull null
+            LyricsCandidate(attrs.optString("name"), attrs.optString("artistName"), attrs.optString("albumName"),
+                attrs.durationMs(), id, synced = true)
+        }?.toList().orEmpty()
+    }) { id ->
+        val raw = get("https://lyrics.paxsenix.org/apple-music/lyrics", "id" to id, "ttml" to "true")
+        appleTimedLyrics(raw) ?: betterLyrics(raw)
     }
-    if (bestId.isNullOrBlank() || bestScore < 10) error("No sure Apple Music match")
-    val raw = get("https://lyrics.paxsenix.org/apple-music/lyrics", "id" to bestId, "ttml" to "true")
-    return appleTimedLyrics(raw) ?: betterLyrics(raw)
 }
 
 // ---- Musixmatch: signed web API, rich-sync preferred over line subtitles ----
@@ -459,14 +427,13 @@ internal fun mxmSubtitleToLrc(body: String): String {
     }.trim()
 }
 
-private fun musixmatchLyrics(track: Track): String {
-    val seconds = track.durationMs / 1000
+private fun musixmatchLyrics(lookup: LyricsLookup) = lookup.searchCatalog(search = { query ->
     val searchBody = mxmApiGet { token ->
-        val uri = "$MXM_BASE/track.search".toUri().buildUpon()
+        "$MXM_BASE/track.search".toUri().buildUpon()
             .appendQueryParameter("app_id", MXM_APP_ID)
             .appendQueryParameter("format", "json")
-            .appendQueryParameter("q_track", track.title)
-            .appendQueryParameter("q_artist", track.artist)
+            .appendQueryParameter("q_track", query.title)
+            .apply { if (query.artist.isNotBlank()) appendQueryParameter("q_artist", query.artist) }
             .appendQueryParameter("f_has_lyrics", "1")
             .appendQueryParameter("s_track_rating", "desc")
             .appendQueryParameter("quorum_factor", "1")
@@ -474,36 +441,18 @@ private fun musixmatchLyrics(track: Track): String {
             .appendQueryParameter("page", "1")
             .appendQueryParameter("usertoken", token)
             .build().toString()
-        uri
     } ?: error("Musixmatch search unavailable")
-    val trackList = JSONObject(searchBody).optJSONObject("message")?.optJSONObject("body")
-        ?.optJSONArray("track_list") ?: error("No Musixmatch match")
-    var best: JSONObject? = null
-    var bestScore = Double.NEGATIVE_INFINITY
-    for (i in 0 until trackList.length()) {
-        val candidate = trackList.optJSONObject(i)?.optJSONObject("track") ?: continue
-        val name = candidate.optString("track_name").lowercase(Locale.ROOT)
-        val wanted = track.title.lowercase(Locale.ROOT)
-        var score = when {
-            name == wanted -> 80.0
-            name.contains(wanted) || wanted.contains(name) -> 40.0
-            else -> 0.0
-        }
-        if (candidate.optString("artist_name").lowercase(Locale.ROOT)
-            .contains(track.artist.lowercase(Locale.ROOT))) score += 40.0
-        val length = candidate.optLong("track_length")
-        if (length > 0) {
-            val diff = kotlin.math.abs(length - seconds)
-            score += when {
-                diff <= 2 -> 30.0
-                diff <= 5 -> 15.0
-                diff <= 10 -> 5.0
-                else -> -20.0
-            }
-        }
-        if (score > bestScore) { bestScore = score; best = candidate }
-    }
-    val chosen = best ?: error("No Musixmatch match")
+    JSONObject(searchBody).optJSONObject("message")?.optJSONObject("body")?.optJSONArray("track_list")
+        ?.objects()?.mapNotNull { row ->
+            val candidate = row.optJSONObject("track") ?: return@mapNotNull null
+            if (candidate.optLong("track_id") <= 0) return@mapNotNull null
+            LyricsCandidate(candidate.optString("track_name"), candidate.optString("artist_name"),
+                candidate.optString("album_name"), candidate.optLong("track_length") * 1000, candidate,
+                synced = candidate.optInt("has_richsync") != 0 || candidate.optInt("has_subtitles") != 0)
+        }?.toList().orEmpty()
+}, download = ::musixmatchDownload)
+
+private fun musixmatchDownload(chosen: JSONObject): String {
     val trackId = chosen.optLong("track_id")
     if (chosen.optInt("has_richsync", 0) != 0) {
         val rich = mxmApiGet { token ->
@@ -642,65 +591,122 @@ private fun youTubeTranscriptLyrics(track: Track): String {
     }.sorted().joinToString("\n").takeIf { it.isNotBlank() } ?: error("No captions")
 }
 
-internal fun fetchLyrics(track: Track, source: LyricsSource): String {
-    val seconds = (track.durationMs/1000).toString()
-    val query = track.artist + " " + track.title
-    return when (source) {
-        LyricsSource.Local -> track.lyrics.orEmpty()
-        LyricsSource.Lrclib -> {
-            val json = try {
-                JSONObject(get("https://lrclib.net/api/get", "track_name" to track.title,
-                    "artist_name" to track.artist, "album_name" to track.album, "duration" to seconds))
-            } catch (_:java.io.FileNotFoundException) {
-                val results=org.json.JSONArray(get("https://lrclib.net/api/search", "track_name" to track.title,"artist_name" to track.artist))
-                (0 until results.length()).map {results.getJSONObject(it)}.first {
-                    it.optString("trackName").equals(track.title,true) && (track.durationMs<=0 || kotlin.math.abs(it.optLong("duration")-track.durationMs/1000)<=5)
-                }
-            }
-            (json.opt("syncedLyrics") as? String)?.takeIf { it.isNotBlank() } ?: json.getString("plainLyrics")
-        }
-        LyricsSource.Plus -> {
-            val rows = JSONObject(get("https://lyricsplus.prjktla.my.id/v2/lyrics/get", "title" to track.title,
-                "artist" to track.artist, "album" to track.album, "duration" to seconds)).getJSONArray("lyrics")
-            (0 until rows.length()).joinToString("\n") { i ->
-                plusLine(rows.getJSONObject(i))
-            }
-        }
-        LyricsSource.Better, LyricsSource.Portato -> {
-            val path = if (source == LyricsSource.Portato) "qq/getLyrics" else "getLyrics"
-            betterLyrics(get("https://lyrics-api.boidu.dev/$path", "s" to track.title,
-                "a" to track.artist, "d" to seconds, "al" to track.album))
-        }
-        LyricsSource.Unison -> {
-            val json = JSONObject(get("https://unison.boidu.dev/lyrics", "song" to track.title,
-                "artist" to track.artist, "duration" to seconds, "album" to track.album))
-            require(json.optBoolean("success"))
-            val data = json.getJSONObject("data")
-            val text = data.getString("lyrics")
-            if (data.optString("syncType").equals("plain", true)) text else betterLyrics(text)
-        }
-        LyricsSource.Kugou -> {
-            val hit = JSONObject(get("https://lyrics.kugou.com/search", "ver" to "1", "man" to "yes", "client" to "pc",
-                "keyword" to query, "duration" to track.durationMs.toString())).getJSONArray("candidates").getJSONObject(0)
-            val data = JSONObject(get("https://lyrics.kugou.com/download", "fmt" to "lrc", "charset" to "utf8",
-                "client" to "pc", "ver" to "1", "id" to hit.getString("id"), "accesskey" to hit.getString("accesskey")))
-            Base64.getMimeDecoder().decode(data.getString("content")).decodeToString()
-        }
-        LyricsSource.LrcRed -> lrcRedLyrics(track)
-        LyricsSource.Bini -> biniLyrics(track)
-        LyricsSource.PaxSenix -> paxSenixLyrics(track)
-        LyricsSource.Musixmatch -> musixmatchLyrics(track)
-        LyricsSource.YouTubeMusic -> youTubeMusicLyrics(track)
-        LyricsSource.YouTubeTranscript -> youTubeTranscriptLyrics(track)
-        LyricsSource.Genius -> {
-            val sections = JSONObject(get("https://genius.com/api/search/multi", "q" to query))
-                .getJSONObject("response").getJSONArray("sections")
-            val songs = (0 until sections.length()).map { sections.getJSONObject(it) }.first { it.optString("type") == "song" }
-            val path = songs.getJSONArray("hits").getJSONObject(0).getJSONObject("result").getString("path")
-            require(path.startsWith('/'))
-            val page = get("https://genius.com$path")
-            Regex("""<div[^>]*data-lyrics-container="true"[^>]*>(.*?)</div>""", RegexOption.DOT_MATCHES_ALL)
-                .findAll(page).joinToString("\n") { Html.fromHtml(it.groupValues[1], Html.FROM_HTML_MODE_COMPACT).toString() }
-        }
-    }.trim().also { require(it.isNotBlank() && it != "null" && it.length <= 1_048_576) }
+private fun org.json.JSONArray.objects() = (0 until length()).asSequence().mapNotNull { optJSONObject(it) }
+
+private fun JSONObject.nonBlank(key: String) = (opt(key) as? String)?.takeIf { it.isNotBlank() }
+
+internal data class ManualLyricCandidate(
+    val title: String, val artist: String, val album: String, val durationMs: Long, val raw: String, val id: String,
+)
+
+/** Manual picks are deliberately not filtered by artist, title or timing. */
+internal fun manualLyricCandidates(results: org.json.JSONArray): List<ManualLyricCandidate> =
+    results.objects().mapNotNull { row ->
+        if (row.optBoolean("instrumental")) return@mapNotNull null
+        val raw = row.nonBlank("syncedLyrics") ?: row.nonBlank("plainLyrics") ?: return@mapNotNull null
+        ManualLyricCandidate(row.textOf("trackName", "name"), row.textOf("artistName"), row.textOf("albumName"),
+            row.durationMs() ?: 0L, raw, row.optString("id"))
+    }.toList()
+
+private fun lrclib(query: LyricsQuery): List<ManualLyricCandidate> {
+    require(query.title.isNotBlank())
+    val fields = buildList {
+        add("track_name" to query.title)
+        if (query.artist.isNotBlank()) add("artist_name" to query.artist)
+        if (query.album.isNotBlank()) add("album_name" to query.album)
+    }
+    return manualLyricCandidates(org.json.JSONArray(get("https://lrclib.net/api/search", *fields.toTypedArray())))
+}
+
+internal fun searchManualLyrics(title: String, artist: String): List<ManualLyricCandidate> =
+    lrclib(LyricsQuery(title.trim(), artist.trim(), ""))
+
+internal fun lrclibCandidates(rows: List<ManualLyricCandidate>) = rows.map {
+    LyricsCandidate(it.title, it.artist, it.album, it.durationMs, it.raw, synced = it.raw.trimStart().startsWith('['))
+}
+
+private fun lrclibLyrics(lookup: LyricsLookup) = lookup.searchCatalog(
+    includeAlbum = true, search = { lrclibCandidates(lrclib(it)) }, download = { it },
+)
+
+private fun lyricsBody(raw: String): String {
+    val lines = LrcParser.parse(raw)
+    return normalizeLyricsKey(if (lines.isEmpty()) raw else lines.joinToString(" ") { it.text })
+}
+
+// Some single-result providers send bare TTML. A query is not evidence of a match:
+// only accept untagged lyrics if the text agrees with an independently matched recording.
+private fun singleDocument(source: LyricsSource, lookup: LyricsLookup): LyricsResult {
+    val query = lookup.queries(includeAlbum = false).firstOrNull() ?: error("Missing track metadata")
+    val seconds = (lookup.durationMs / 1000).toString()
+    val response = if (source == LyricsSource.Plus) {
+        get("https://lyricsplus.prjktla.my.id/v2/lyrics/get", "title" to query.title,
+            "artist" to query.artist, "album" to lookup.album, "duration" to seconds)
+    } else {
+        val path = if (source == LyricsSource.Portato) "qq/getLyrics" else "getLyrics"
+        get("https://lyrics-api.boidu.dev/$path", "s" to query.title, "a" to query.artist, "d" to seconds)
+    }
+    val json = if (response.trimStart().startsWith('{')) JSONObject(response) else null
+    val raw = if (source == LyricsSource.Plus) {
+        val rows = requireNotNull(json).getJSONArray("lyrics")
+        (0 until rows.length()).joinToString("\n") { plusLine(rows.getJSONObject(it)) }
+    } else betterLyrics(response)
+    val meta = json?.optJSONObject("metadata") ?: json?.optJSONObject("track") ?: json
+    val title = meta?.textOf("title", "trackName", "track_name", "name").orEmpty()
+    val artist = meta?.textOf("artist", "artistName", "artist_name").orEmpty()
+    val duration = meta?.durationMs()
+    val strong = if (title.isNotBlank() && artist.isNotBlank() && duration != null) {
+        val verdict = evaluateLyricsCandidate(title, artist, duration, lookup)
+        require(verdict.accepted && (verdict.artistMatched || lookup.isCover))
+        verdict.artistMatched
+    } else {
+        val verified = lrclibLyrics(lookup)
+        val text = lyricsBody(raw)
+        require(text.isNotEmpty() && text == lyricsBody(verified.raw))
+        !verified.lowConfidence
+    }
+    return checkedRemoteLyrics(raw, lookup.durationMs, strong)
+}
+
+internal fun fetchLyrics(track: Track, source: LyricsSource, lookup: LyricsLookup): String =
+    fetchLyricsMatch(track, source, lookup).raw
+
+internal fun fetchLyricsMatch(track: Track, source: LyricsSource, lookup: LyricsLookup): LyricsResult = when (source) {
+    LyricsSource.Local -> LyricsResult(track.lyrics.orEmpty().trim().also { require(it.isNotBlank() && it.length <= 1_048_576) })
+    // YouTube lyrics and captions are already tied to this video ID, not a title search.
+    LyricsSource.YouTubeMusic -> checkedRemoteLyrics(youTubeMusicLyrics(track), lookup.durationMs, true)
+    LyricsSource.YouTubeTranscript -> checkedRemoteLyrics(youTubeTranscriptLyrics(track), lookup.durationMs, true)
+    LyricsSource.Unison -> error("Only saved Unison lyrics are available.")
+    LyricsSource.Lrclib -> lrclibLyrics(lookup)
+    LyricsSource.Plus, LyricsSource.Better, LyricsSource.Portato -> singleDocument(source, lookup)
+    LyricsSource.Kugou -> lookup.searchCatalog(search = { query ->
+        JSONObject(get("https://lyrics.kugou.com/search", "ver" to "1", "man" to "yes", "client" to "pc",
+            "keyword" to query.terms)).getJSONArray("candidates").objects().map { hit ->
+            LyricsCandidate(hit.optString("song"), hit.textOf("singer", "artist"), hit.textOf("album"),
+                hit.optLong("duration"), hit, synced = true)
+        }.toList()
+    }) { hit ->
+        val data = JSONObject(get("https://lyrics.kugou.com/download", "fmt" to "lrc", "charset" to "utf8",
+            "client" to "pc", "ver" to "1", "id" to hit.getString("id"), "accesskey" to hit.getString("accesskey")))
+        Base64.getMimeDecoder().decode(data.getString("content")).decodeToString()
+    }
+    LyricsSource.LrcRed -> lrcRedLyrics(lookup)
+    LyricsSource.Bini -> biniLyrics(lookup)
+    LyricsSource.PaxSenix -> paxSenixLyrics(lookup)
+    LyricsSource.Musixmatch -> musixmatchLyrics(lookup)
+    LyricsSource.Genius -> lookup.searchCatalog(search = { query ->
+        val sections = JSONObject(get("https://genius.com/api/search/multi", "q" to query.terms))
+            .getJSONObject("response").getJSONArray("sections")
+        val songs = sections.objects().first { it.optString("type") == "song" }
+        songs.getJSONArray("hits").objects().mapNotNull { it.optJSONObject("result") }.mapNotNull { hit ->
+            val path = hit.nonBlank("path") ?: return@mapNotNull null
+            LyricsCandidate(hit.optString("title"), hit.optJSONObject("primary_artist")?.optString("name").orEmpty(),
+                hit.optJSONObject("album")?.optString("name").orEmpty(), hit.durationMs(), path)
+        }.toList()
+    }) { path ->
+        require(path.startsWith('/'))
+        val page = get("https://genius.com$path")
+        Regex("""<div[^>]*data-lyrics-container="true"[^>]*>(.*?)</div>""", RegexOption.DOT_MATCHES_ALL)
+            .findAll(page).joinToString("\n") { Html.fromHtml(it.groupValues[1], Html.FROM_HTML_MODE_COMPACT).toString() }
+    }
 }

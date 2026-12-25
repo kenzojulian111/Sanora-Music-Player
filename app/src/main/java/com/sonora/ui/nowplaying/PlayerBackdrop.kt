@@ -34,13 +34,16 @@ internal data class PlayerArtwork(
     val topLuminance: Float = 0f,
 ) {
     companion object {
-        private val cache = android.util.LruCache<Int, PlayerArtwork>(24)
+        private val cache = android.util.LruCache<Int, PlayerArtwork>(3)
         fun from(cover: Bitmap): PlayerArtwork {
             val generation = cover.generationId
             return cache.get(generation) ?: sample(cover).also { cache.put(generation, it) }
         }
 
-        private fun sample(cover: Bitmap): PlayerArtwork {
+        fun paletteFor(cover: Bitmap): ArtworkPalette =
+            cache.get(cover.generationId)?.palette ?: samplePalette(cover) ?: ArtworkPalette.Neutral
+
+        private fun samplePalette(cover: Bitmap): ArtworkPalette? {
             // Vote by hue so opposite colours on a cover don't average to grey.
             val sample = cover.scale(32, 32)
             val pixels = IntArray(32 * 32)
@@ -55,8 +58,13 @@ internal data class PlayerArtwork(
                 }
             }
             val hue = votes.indices.maxBy { votes[it] }
-            if (votes[hue] < 5f) return PlayerArtwork()
+            if (votes[hue] < 5f) return null
             val seed = ColorUtils.HSLToColor(floatArrayOf(hue * 15f, .72f, .5f))
+            return ArtworkPalette.from(Color(seed))
+        }
+
+        private fun sample(cover: Bitmap): PlayerArtwork {
+            val palette = samplePalette(cover) ?: return PlayerArtwork()
             // Full-bleed backdrop wash: 96px downscale + two separable box-blur
             // passes (off the main thread via the caller's dispatcher), cached
             // per track by generationId above. Upscaled 1.25x at draw time so
@@ -81,7 +89,7 @@ internal data class PlayerArtwork(
                 topCount++
             }
             val topLuminance = if (topCount > 0) (topSum / topCount / 255.0).toFloat() else 0f
-            return PlayerArtwork(ArtworkPalette.from(Color(seed)), wash, bottomLuminance, topLuminance)
+            return PlayerArtwork(palette, wash, bottomLuminance, topLuminance)
         }
     }
 }
@@ -127,7 +135,7 @@ private fun boxBlur(pixels: IntArray, w: Int, h: Int, radius: Int) {
 }
 
 @Composable
-internal fun PlayerBackdrop(artwork: PlayerArtwork, modifier: Modifier = Modifier, drift: (() -> Float)? = null) {
+internal fun PlayerBackdrop(artwork: PlayerArtwork, modifier: Modifier = Modifier, portraitPoster: Boolean = false, lyrics: Boolean = false, drift: (() -> Float)? = null) {
     val reduced = LocalReducedEffects.current
     // Layer 0: full-bleed blurred artwork over the canvas colour. No opaque
     // dominant-colour fill anywhere: controls sit directly on the wash.
@@ -153,9 +161,7 @@ internal fun PlayerBackdrop(artwork: PlayerArtwork, modifier: Modifier = Modifie
                     ),
                 )
             }
-            // Layer 2 (readability scrims only, never a tint slab):
-            // top 120dp black 35% -> transparent; bottom adaptive 20%..52%
-            // based on the sampled bottom luminance of this artwork.
+            if (lyrics) return@Box // QueueCanvas owns the full-height lyrics scrim.
             // Ultra-light adaptive top scrim: only when the artwork's top
             // strip is very bright; never a permanent dark band.
             val topAlpha = if (art.topLuminance > .65f) ((art.topLuminance - .65f) / .35f * .16f).coerceIn(0f, .16f) else 0f
@@ -164,11 +170,19 @@ internal fun PlayerBackdrop(artwork: PlayerArtwork, modifier: Modifier = Modifie
                     .height(88.dp)
                     .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = topAlpha), Color.Transparent))),
             )
-            val bottomAlpha = .10f + .20f * (((art.bottomLuminance - .35f) / .65f).coerceIn(0f, 1f))
-            Box(
-                Modifier.align(androidx.compose.ui.Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(.38f)
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = bottomAlpha)))),
-            )
+            // Draw below inset-aware controls, all the way to the physical bottom edge.
+            val bottomAlpha = if (portraitPoster) .13f else .10f + .20f * ((art.bottomLuminance - .35f) / .65f).coerceIn(0f, 1f)
+            val bottom = androidx.compose.runtime.remember(bottomAlpha) {
+                Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    .24f to Color.Black.copy(alpha = bottomAlpha * .14f),
+                    .55f to Color.Black.copy(alpha = bottomAlpha * .56f),
+                    .83f to Color.Black.copy(alpha = bottomAlpha * .92f),
+                    1f to Color.Black.copy(alpha = bottomAlpha),
+                )
+            }
+            Box(Modifier.align(androidx.compose.ui.Alignment.BottomCenter).fillMaxWidth()
+                .fillMaxHeight(if (portraitPoster) .52f else .38f).background(bottom))
         }
     }
 }

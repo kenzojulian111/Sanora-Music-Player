@@ -94,16 +94,21 @@ object LrcParser {
                 })
             }
         }.take(10_000).sortedBy { it.timeMs }.toList().let { parsed ->
-            parsed.mapIndexed { index, line ->
+            // Walk backwards so simultaneous lines share the next strictly later cue.
+            // Avoid copying the entire remaining list once per line.
+            val result = parsed.toMutableList()
+            var nextStart: Long? = null
+            for (index in parsed.indices.reversed()) {
+                val line = parsed[index]
+                val following = parsed.getOrNull(index + 1)
+                if (following != null && following.timeMs > line.timeMs) nextStart = following.timeMs
                 val last = line.marks.lastOrNull()
-                val nextStart = parsed.drop(index + 1).firstOrNull { it.timeMs > line.timeMs }?.timeMs
-                if (last == null || last.offset >= line.text.length || nextStart == null || nextStart <= last.timeMs) line
-                else {
-                    val closedMarks = line.marks + LyricMark(nextStart, line.text.length)
-                    val words = timedWords(line.text, closedMarks)
-                    line.copy(marks=closedMarks, wordTimings=words, hasTrueWordSync=isTrueWordSync(words))
-                }
+                if (last == null || last.offset >= line.text.length || nextStart == null || nextStart <= last.timeMs) continue
+                val closedMarks = line.marks + LyricMark(nextStart, line.text.length)
+                val words = timedWords(line.text, closedMarks)
+                result[index] = line.copy(marks=closedMarks, wordTimings=words, hasTrueWordSync=isTrueWordSync(words))
             }
+            result
         }
     }
 

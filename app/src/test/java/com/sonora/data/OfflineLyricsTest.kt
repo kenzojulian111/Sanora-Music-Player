@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OfflineLyricsTest {
+    @Test fun simultaneousCuesShareTheNextDistinctEndTime() {
+        val rows = LrcParser.parse("[00:01]<00:01>a\n[00:01]<00:01>b\n[00:03]<00:03>c")
+        assertEquals(listOf(3_000L, 3_000L, 3_000L), rows.map { it.marks.last().timeMs })
+        assertEquals(listOf(2, 2, 1), rows.map { it.marks.size })
+    }
+
     @Test fun enhancedLyricsPreserveWordsAndRepeatWithOffset() {
         val lines = LrcParser.parse("[offset:-100]\n[00:01][00:11]<00:01>hello <00:02>world<00:03>")
         assertEquals(listOf(900L,10900L), lines.map { it.timeMs })
@@ -43,15 +49,67 @@ class OfflineLyricsTest {
         assertEquals(LyricsSource.entries.size, LyricsSource.entries.map { it.id }.distinct().size)
     }
 
-    @Test fun lrcRedBestMatchesCoreTitleVersionArtistAndLength() {
+    @Test fun lrcRedBestMatchesCoreTitleVersionAndLength() {
         val hits = org.json.JSONArray("""
             [{"isrc":"GBAHT2400001","title":"Bohemian Rhapsody (2011 A Cappella Mix)","artist":"Queen","duration":356.5},
              {"isrc":"GBAHT2400002","title":"Bohemian Rhapsody","artist":"Queen","duration":352.0}]
         """.trimIndent())
-        val best = lrcRedBest(hits, "Bohemian Rhapsody", "Queen", 352_000)
-        assertEquals("GBAHT2400002", best?.getString("isrc"))
+        val lookup = LyricsLookup("Bohemian Rhapsody", 352_000, "Queen", "A Night at the Opera")
+        val candidates = lrcRedCandidates(hits)
+        assertEquals("GBAHT2400002", lookup.bestMatch(candidates)?.candidate?.payload)
         // A live cut must not match the studio recording.
-        assertNull(lrcRedBest(hits, "Bohemian Rhapsody (Live)", "Queen", 352_000))
+        assertNull(lookup.copy(title = "Bohemian Rhapsody (Live)").bestMatch(candidates))
+    }
+
+    @Test fun manualSearchKeepsResultsOutsideAutoCoverTolerance() {
+        val title = lyricsTitle("Yellow (Cover by Another Singer)")
+        assertEquals("Yellow", title)
+        assertEquals("Yellow", lyricsTitle("Yellow [Acoustic Cover]"))
+        assertEquals("Under Cover", lyricsTitle("Under Cover"))
+        val hits = org.json.JSONArray("""
+            [{"trackName":"Yellow Submarine","duration":200,"syncedLyrics":"wrong"},
+             {"trackName":"Yellow","duration":200,"plainLyrics":"plain"},
+             {"id":123,"trackName":"Yellow","artistName":"Coldplay","duration":269,"syncedLyrics":"original"},
+             {"trackName":"Yellow","duration":320,"syncedLyrics":"long"}]
+        """)
+        val manual = manualLyricCandidates(hits)
+        assertEquals(4, manual.size)
+        val original = manual.single { it.id == "123" }
+        assertEquals(269_000L, original.durationMs)
+        assertEquals("original", original.raw)
+        val auto = LyricsLookup(title, 200_000L, "Another Singer", "Covers", true, "Coldplay")
+        assertNull(auto.bestMatch(lrclibCandidates(listOf(original))))
+        val candidates = lrclibCandidates(manual)
+        assertEquals("plain", auto.bestMatch(candidates)?.candidate?.payload)
+        assertEquals("long", auto.copy(durationMs = 315_000L).bestMatch(candidates)?.candidate?.payload)
+        assertNull(auto.copy(title = "Blue").bestMatch(candidates))
+    }
+
+    @Test fun searchStripsDelimitedCreditsFromVideoAndFileTitles() {
+        val song = Track("test", "", "Coldplay - Yellow (Cover by Someone)", "Coldplay", "Parachutes", 60_000, null, null)
+        assertEquals("Yellow", song.lyricsSearchTitle())
+        assertEquals("Yellow", song.copy(artist = "Someone").lyricsSearchTitle())
+        assertEquals("Yellow", song.copy(artist = "Someone", album = "Yellow").lyricsSearchTitle())
+        assertEquals("Yellow", song.copy(title = "Coldplay - Yellow", album = "Yellow").lyricsSearchTitle())
+        assertEquals("Yellow", song.copy(title = "03. Coldplay – Yellow | Parachutes [Official Video]").lyricsSearchTitle())
+        assertEquals("Yellow", song.copy(title = "Yellow - Cover by New Singer").lyricsSearchTitle())
+        assertEquals("Yellow", song.copy(title = "Yellow (feat. Anyone) [Parachutes]").lyricsSearchTitle())
+        assertEquals("恋", song.copy(title = "【歌ってみた cover】恋（Coldplay）").lyricsSearchTitle())
+        assertEquals("1989", song.copy(title = "Coldplay - 1989").lyricsSearchTitle())
+        assertEquals("Under Cover", song.copy(title = "Coldplay - Under Cover").lyricsSearchTitle())
+        assertEquals("Yellow", song.copy(title = "Yellow", artist = "An unrelated singer", album = "Another release").lyricsSearchTitle())
+        assertEquals("Some - Real Title", song.copy(title = "Some - Real Title").lyricsSearchTitle())
+    }
+
+    @Test fun timingAdjustsWordsAndLinesRelativeToCueWithoutChangingOriginal() {
+        val raw = lyricLines("[01:02]<01:02>hi <01:03>there<01:04>")
+        val line = LyricsTiming(500, 1100).applyTo(raw, 60_000).single()
+        assertEquals(2700L, line.timeMs)
+        assertEquals(3800L, line.marks[1].timeMs)
+        assertEquals(4900L, line.wordTimings.last().endMs)
+        assertEquals(0L, LyricsTiming(-3000).applyTo(raw, 60_000).single().timeMs)
+        assertEquals(62000L, LyricsTiming().applyTo(raw).single().timeMs)
+        assertEquals(-1L, LyricsTiming(500).applyTo(lyricLines("plain")).single().timeMs)
     }
 
     @Test fun musixmatchSubtitleAndRichSyncConvertToEnhancedLrc() {

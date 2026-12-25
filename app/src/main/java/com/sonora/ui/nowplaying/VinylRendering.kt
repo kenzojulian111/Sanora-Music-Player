@@ -1,8 +1,11 @@
 package com.sonora.ui.nowplaying
 
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.unit.dp
 import kotlin.math.*
 
@@ -85,7 +88,22 @@ private fun DrawScope.drawGrooveOverlay(
     drawCircle(cache.rimSheen, r * 0.985f, c, style = Stroke(r * 0.014f))
 }
 
-internal fun DrawScope.drawArm(pivot: Offset, length: Float, unit: Float, shadow: Color?) {
+/** Record metal, cartridge and contact shadow once. The outer layer alone tracks playback. */
+internal fun Modifier.tonearmDrawing(geometry: TonearmGeometry, origin: TransformOrigin) = drawWithCache {
+    val pivot = Offset(origin.pivotFractionX * size.width, origin.pivotFractionY * size.height)
+    val unit = geometry.unit * density
+    val length = geometry.length * density
+    val arm = obtainGraphicsLayer().apply {
+        record {
+            val shadow = pivot + Offset(.012f, .016f) * unit
+            rotate(90f, shadow) { drawArm(shadow, length, unit, Color.Black.copy(.33f)) }
+            rotate(90f, pivot) { drawArm(pivot, length, unit, null) }
+        }
+    }
+    onDrawBehind { drawLayer(arm) }
+}
+
+private fun DrawScope.drawArm(pivot: Offset, length: Float, unit: Float, shadow: Color?) {
     val tip = pivot + Offset(length, 0f)
     val bend = 13f
     val radians = bend * (PI / 180).toFloat()

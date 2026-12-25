@@ -1,6 +1,8 @@
 package com.sonora.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -9,41 +11,85 @@ internal data class OfflineLyrics(
     val source: LyricsSource = LyricsSource.Local,
     val lines: List<LyricLine> = emptyList(),
     val romanized: Map<Int,String> = emptyMap(),
+    val lowConfidence: Boolean = false,
 ) {
     val synced get() = lines.firstOrNull()?.timeMs?.let { it >= 0 } == true
     val hasTrueWordSync get() = lines.any { it.hasTrueWordSync }
 }
 
+// Keep invalidation and commits atomic across the player and the separate lockscreen Activity.
+// Network requests and automatic romanization never hold a lock.
+private val cacheLocks = Array(16) { Mutex() }
+private fun cacheLock(id: String) = cacheLocks[id.hashCode() and (cacheLocks.size - 1)]
+
+/** null means automatic matching is allowed. Empty content is an explicit stop, never a fallback. */
+internal suspend fun LibraryDao.prepareLyrics(
+    store: LyricsOverrideStore, track: Track, romaji: Boolean = false, furigana: Boolean = false,
+): OfflineLyrics? = withContext(Dispatchers.IO) {
+    cacheLock(track.id).withLock {
+        val meta = store.meta(track.id)
+        when {
+            meta.isNone -> OfflineLyrics()
+            meta.isManual -> {
+                val raw = store.readManualLyrics(track.id) ?: return@withLock OfflineLyrics()
+                loadLyrics(track.copy(lyrics = raw), LyricsSource.Local, romaji = romaji, furigana = furigana)
+            }
+            else -> {
+                if (meta.matcherVersion < LYRICS_MATCHER_VERSION) {
+                    invalidateLyrics(track.id)
+                    store.markAutoMatched(track.id)
+                }
+                null
+            }
+        }
+    }
+}
+
+internal suspend fun LibraryDao.replaceLyrics(
+    store: LyricsOverrideStore, trackId: String, raw: String?, sourceId: String?,
+) = withContext(Dispatchers.IO) {
+    cacheLock(trackId).withLock {
+        // Invalidate before switching modes: a cancelled write must not expose stale readings.
+        invalidateLyrics(trackId)
+        when (sourceId) {
+            null -> store.clearOverride(trackId)
+            "none" -> store.setNone(trackId)
+            else -> store.saveManualLyrics(trackId, requireNotNull(raw), sourceId)
+        }
+    }
+}
+
 /** Provider try-order for automatic detection: word-synced sources first, plain-text last. */
 internal val autoLyricsOrder = listOf(
     LyricsSource.Plus, LyricsSource.LrcRed, LyricsSource.Bini, LyricsSource.PaxSenix,
-    LyricsSource.Better, LyricsSource.Portato, LyricsSource.Musixmatch, LyricsSource.Unison,
-    LyricsSource.YouTubeTranscript, LyricsSource.Lrclib, LyricsSource.Kugou,
-    LyricsSource.YouTubeMusic, LyricsSource.Genius,
+    LyricsSource.Better, LyricsSource.Portato, LyricsSource.Musixmatch,
+    LyricsSource.Lrclib, LyricsSource.Kugou, LyricsSource.Genius,
 )
 
 /**
- * Automatic lyrics: the local/embedded lyrics when the track has them,
- * otherwise every online provider in [autoLyricsOrder] until one answers with
- * usable lines. Cached results are reused, so a second visit to a song only
- * touches the network for providers that have never answered for it.
+ * Normal playback prefers local and cached lyrics. An explicit title search must
+ * query providers, even if a different recording is already saved for this track.
  */
 internal suspend fun LibraryDao.loadLyricsAuto(
     track: Track,
     romaji: Boolean = false,
     furigana: Boolean = false,
     refresh: Boolean = false,
+    lookup: LyricsLookup = LyricsLookup.fromTrack(track),
+    store: LyricsOverrideStore? = null,
 ): OfflineLyrics {
-    val local = loadLyrics(track, LyricsSource.Local, fetch = false, romaji = romaji, furigana = furigana)
-    if (local.lines.any { it.text.isNotBlank() }) return local
+    if (!refresh) {
+        val local = loadLyrics(track, LyricsSource.Local, romaji = romaji, furigana = furigana, lookup = lookup, store = store)
+        if (local.lines.any { it.text.isNotBlank() }) return local
+    }
     var lastError: Exception? = null
-    var lineOnlyFallback: OfflineLyrics? = null
+    var fallback: OfflineLyrics? = null
     for (source in autoLyricsOrder) {
         try {
-            val loaded = loadLyrics(track, source, fetch = true, romaji = romaji, refresh = refresh, furigana = furigana)
+            val loaded = loadLyrics(track, source, fetch = true, romaji = romaji, refresh = refresh, furigana = furigana, lookup = lookup, store = store)
             if (loaded.lines.any { it.text.isNotBlank() }) {
-                if (loaded.hasTrueWordSync) return loaded
-                if (lineOnlyFallback == null) lineOnlyFallback = loaded
+                if (!loaded.lowConfidence && loaded.hasTrueWordSync) return loaded
+                if (fallback == null || loaded.matchRank > fallback.matchRank) fallback = loaded
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
@@ -51,21 +97,35 @@ internal suspend fun LibraryDao.loadLyricsAuto(
             lastError = failure
         }
     }
-    return lineOnlyFallback ?: throw (lastError ?: error("No lyrics found"))
+    return fallback ?: throw (lastError ?: error("No lyrics found"))
 }
+
+private val OfflineLyrics.matchRank: Int
+    get() = (if (lowConfidence) 0 else 3) + when {
+        hasTrueWordSync -> 2
+        synced -> 1
+        else -> 0
+    }
 
 internal fun lyricLines(raw: String) = LrcParser.parse(raw).ifEmpty {
     raw.lineSequence().map(String::trim).filter { it.isNotEmpty() && it.length <= 16_384 }
         .take(10_000).map { LyricLine(-1, it) }.toList()
 }
 
-internal suspend fun LibraryDao.loadLyrics(track: Track, source: LyricsSource, fetch: Boolean = false, romaji:Boolean=false, refresh:Boolean=false, furigana:Boolean=false) = withContext(Dispatchers.IO) {
+internal suspend fun LibraryDao.loadLyrics(
+    track: Track, source: LyricsSource, fetch: Boolean = false, romaji: Boolean = false,
+    refresh: Boolean = false, furigana: Boolean = false,
+    lookup: LyricsLookup = LyricsLookup.fromTrack(track),
+    store: LyricsOverrideStore? = null,
+) = withContext(Dispatchers.IO) {
     val cached = cachedLyrics(track.id, source.id)?.takeIf { source != LyricsSource.Local || it.rawLyrics == track.lyrics }
-    val raw = cached?.takeUnless { refresh }?.rawLyrics ?: when {
-        source == LyricsSource.Local -> track.lyrics.orEmpty()
-        fetch -> fetchLyrics(track, source)
+    val result = when {
+        cached != null && !refresh -> LyricsResult(cached.rawLyrics, store?.isLowConfidence(track.id, source.id) == true)
+        source == LyricsSource.Local -> LyricsResult(track.lyrics.orEmpty())
+        fetch -> fetchLyricsMatch(track, source, lookup)
         else -> error("Unavailable offline")
     }
+    val raw = result.raw
     val lines = lyricLines(raw)
     if (lines.none { it.text.isNotBlank() }) return@withContext OfflineLyrics(source)
     val restored = cached?.takeIf { it.rawLyrics == raw }?.let { row -> runCatching {
@@ -83,14 +143,22 @@ internal suspend fun LibraryDao.loadLyrics(track: Track, source: LyricsSource, f
             if(text!=line.text) put(index,text)
         } }
     } else emptyMap()
-    if (cached?.rawLyrics != raw || (romaji && restored==null)) {
+    if (cached?.rawLyrics != raw || refresh || (romaji && restored == null)) {
         val json = JSONArray()
         romanized.forEach { (index,text) -> json.put(JSONObject().put("index",index).put("text",text)) }
-        val payload=if(romaji) JSONObject().put("ipadic-v2",json).toString() else ""
+        val payload = if (romaji) JSONObject().put("ipadic-v2",json).toString() else cached?.takeIf { it.rawLyrics == raw }?.romajiJson.orEmpty()
         val rawSize = raw.toByteArray().size
         if (rawSize < 1_800_000) {
             val readings = payload.takeIf { rawSize + it.toByteArray().size < 1_800_000 }.orEmpty()
-            putCachedLyrics(CachedLyricsEntity(track.id, source.id, raw, readings, System.currentTimeMillis()))
+            val row = CachedLyricsEntity(track.id, source.id, raw, readings, System.currentTimeMillis())
+            if (store == null) putCachedLyrics(row) else cacheLock(track.id).withLock {
+                val current = store.meta(track.id)
+                // A slow provider request may complete after a manual replacement or opt-out.
+                if (!current.isManual && !current.isNone) {
+                    putCachedLyrics(row)
+                    store.setLowConfidence(track.id, source.id, result.lowConfidence)
+                }
+            }
         } else if (source != LyricsSource.Local) error("Lyrics too large for offline storage")
     }
     val overrides = if (furigana || romaji) readings(track.id).associate { it.token to it.kana } else emptyMap()
@@ -100,5 +168,5 @@ internal suspend fun LibraryDao.loadLyrics(track: Track, source: LyricsSource, f
             if(text!=line.text) put(index,text)
         } }
     }
-    OfflineLyrics(source, lines, display)
+    OfflineLyrics(source, lines, display, result.lowConfidence)
 }

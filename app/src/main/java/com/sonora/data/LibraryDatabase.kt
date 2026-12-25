@@ -4,14 +4,27 @@ import android.content.Context
 import androidx.room.*
 import kotlinx.coroutines.flow.Flow
 
+// The Room row stores one URI. Keep this discriminator private to persisted YTM rows;
+// local URIs, playback IDs and the resolver's canonical watch URI are unchanged.
+private const val YTM_OMV_SUFFIX = "?type=OMV"
+
 @Entity(tableName="tracks",indices=[Index("folder")])
 data class TrackEntity(@PrimaryKey val id: String,val uri: String,val title: String,val artist: String,val album: String,
  val durationMs: Long,val mimeType: String?,val artworkUri: String?,val sampleRate: Int,val bitDepth: Int?,val channelCount: Int,
  val folder: String,val startFrame: Long,val endFrame: Long?,val lyrics: String?,val pictureOffset: Long?,val pictureLength: Int,
  val totalSamples: Long,val fileSize: Long,val albumArtist: String,val trackNumber: Int?,@ColumnInfo(defaultValue="''") val genre: String="",val year: String?=null,val modified: Long=0,val md5: String?=null,val replayGain: String?=null,
- val discNumber: Int?=null,val discTotal: Int?=null,val replayGainAlbum: String?=null,val embeddedLyrics: String?=null,@ColumnInfo(defaultValue="0") val addedAt: Long=0) {
- fun track()=Track(id,uri,title,artist,album,durationMs,mimeType,artworkUri,sampleRate,bitDepth,channelCount,folder,startFrame,endFrame,lyrics ?: embeddedLyrics,pictureOffset,pictureLength,totalSamples,fileSize,albumArtist,trackNumber,genre,year,modified,discNumber,discTotal,replayGain,replayGainAlbum,addedAt)
- companion object { fun from(t: Track,modified: Long=t.modified,md5: String?=null,gain: String?=t.replayGainTrack,gainAlbum: String?=t.replayGainAlbum,embeddedLyrics: String?=t.lyrics)=TrackEntity(t.id,t.uri,t.title,t.artist,t.album,t.durationMs,t.mimeType,t.artworkUri,t.sampleRate,t.bitDepth,t.channelCount,t.folder,t.startFrame,t.endFrame,t.lyrics,t.pictureOffset,t.pictureLength,t.totalSamples,t.fileSize,t.albumArtist,t.trackNumber,t.genre,t.year,modified,md5,gain,t.discNumber,t.discTotal,gainAlbum,embeddedLyrics,t.addedAt) }
+ val discNumber: Int?=null,val discTotal: Int?=null,val replayGainAlbum: String?=null,val embeddedLyrics: String?=null,@ColumnInfo(defaultValue="0") val addedAt: Long=0,@ColumnInfo(defaultValue="0") val isDownloaded: Boolean=false) {
+ fun track(): Track {
+  val video = if (!isDownloaded && uri.endsWith(YTM_OMV_SUFFIX))
+   uri.removeSuffix(YTM_OMV_SUFFIX).takeIf { it.isYtmSourceFor(id) } else null
+  return Track(id,video ?: uri,title,artist,album,durationMs,mimeType,artworkUri,sampleRate,bitDepth,channelCount,folder,startFrame,endFrame,lyrics ?: embeddedLyrics,pictureOffset,pictureLength,totalSamples,fileSize,albumArtist,trackNumber,genre,year,modified,discNumber,discTotal,replayGain,replayGainAlbum,addedAt,videoUri=video,isDownloaded=isDownloaded)
+ }
+ companion object {
+  fun from(t: Track,modified: Long=t.modified,md5: String?=null,gain: String?=t.replayGainTrack,gainAlbum: String?=t.replayGainAlbum,embeddedLyrics: String?=t.lyrics): TrackEntity {
+   val uri = if (t.isYtmMusicVideo()) t.uri + YTM_OMV_SUFFIX else t.uri
+   return TrackEntity(t.id,uri,t.title,t.artist,t.album,t.durationMs,t.mimeType,t.artworkUri,t.sampleRate,t.bitDepth,t.channelCount,t.folder,t.startFrame,t.endFrame,t.lyrics,t.pictureOffset,t.pictureLength,t.totalSamples,t.fileSize,t.albumArtist,t.trackNumber,t.genre,t.year,modified,md5,gain,t.discNumber,t.discTotal,gainAlbum,embeddedLyrics,t.addedAt,t.isDownloaded)
+  }
+ }
 }
 @DatabaseView("SELECT album AS name, albumArtist AS artist, COUNT(*) AS trackCount FROM tracks GROUP BY album, albumArtist")
 data class AlbumEntity(val name: String,val artist: String,val trackCount: Int)
@@ -19,7 +32,7 @@ data class AlbumEntity(val name: String,val artist: String,val trackCount: Int)
 data class ArtistEntity(val name: String,val trackCount: Int)
 @Entity(tableName="history") data class PlayHistoryEntity(@PrimaryKey val trackId: String,val playCount: Long=0,val totalListenedMs: Long=0,val lastPlayedAt: Long=0)
 @Entity(tableName="favorites") data class FavoriteEntity(@PrimaryKey val trackId: String)
-@Entity(tableName="playlists") data class PlaylistEntity(@PrimaryKey val id: String,val name: String,val pinned: Boolean=false)
+@Entity(tableName="playlists") data class PlaylistEntity(@PrimaryKey val id: String,val name: String,val pinned: Boolean=false,val coverUrl: String?=null,val origin: String?=null)
 @Entity(tableName="playlist_tracks",primaryKeys=["playlistId","trackId"]) data class PlaylistTrackEntity(val playlistId: String,val trackId: String,val position: Int)
 @Entity(tableName="folders") data class ScannedFolderEntity(@PrimaryKey val uri: String,val name: String)
 @Entity(tableName="cached_lyrics",primaryKeys=["trackId","providerId"],indices=[Index("trackId")])
@@ -32,6 +45,8 @@ data class ReadingOverride(val trackId:String,val token:String,val kana:String)
  @Upsert suspend fun saveReading(value:ReadingOverride)
  @Delete suspend fun deleteReading(value:ReadingOverride)
  @Query("SELECT * FROM cached_lyrics WHERE trackId=:trackId AND providerId=:providerId") suspend fun cachedLyrics(trackId:String,providerId:String):CachedLyricsEntity?
+ // Discard the auto-matcher's raw text and its romanization together. User files are separate.
+ @Query("DELETE FROM cached_lyrics WHERE trackId=:trackId") suspend fun invalidateLyrics(trackId:String)
  @Query("SELECT * FROM tracks WHERE id=:id") suspend fun trackById(id:String):TrackEntity?
  @Query("SELECT * FROM tracks WHERE id IN (:ids)") suspend fun tracksByIds(ids:List<String>):List<TrackEntity>
  @Query("SELECT providerId FROM cached_lyrics WHERE trackId=:id") suspend fun cachedProviderIds(id:String):List<String>
@@ -71,8 +86,9 @@ data class ReadingOverride(val trackId:String,val token:String,val kana:String)
  @Query("DELETE FROM folders WHERE uri=:uri") suspend fun removeFolder(uri: String)
  @Query("DELETE FROM tracks WHERE id IN (:ids)") suspend fun remove(ids: List<String>)
 }
-@Database(entities=[TrackEntity::class,ScannedFolderEntity::class,PlayHistoryEntity::class,FavoriteEntity::class,PlaylistEntity::class,PlaylistTrackEntity::class,com.sonora.data.history.PlaybackHistoryEntity::class,CachedLyricsEntity::class,ReadingOverride::class,ImportedPlaylistEntity::class,ImportedPlaylistTrackEntity::class],views=[AlbumEntity::class,ArtistEntity::class],version=10,exportSchema=true)
+@Database(entities=[TrackEntity::class,ScannedFolderEntity::class,PlayHistoryEntity::class,FavoriteEntity::class,PlaylistEntity::class,PlaylistTrackEntity::class,com.sonora.data.history.PlaybackHistoryEntity::class,CachedLyricsEntity::class,ReadingOverride::class,ImportedPlaylistEntity::class,ImportedPlaylistTrackEntity::class,DownloadRecord::class,YtmPlaylistCache::class],views=[AlbumEntity::class,ArtistEntity::class],version=12,exportSchema=true)
 abstract class LibraryDatabase: RoomDatabase() {
+ abstract fun cache(): AppCacheDao
  abstract fun imports(): ImportDao
  abstract fun library(): LibraryDao
  abstract fun history(): com.sonora.data.history.PlaybackHistoryDao
@@ -160,6 +176,19 @@ abstract class LibraryDatabase: RoomDatabase() {
    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
     // Every folder operation (scan, removal, per-folder counts) queries by folder.
     db.execSQL("CREATE INDEX IF NOT EXISTS index_tracks_folder ON tracks(folder)")
+   }
+  },object: androidx.room.migration.Migration(10,11) {
+   override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+    db.execSQL("ALTER TABLE tracks ADD COLUMN isDownloaded INTEGER NOT NULL DEFAULT 0")
+   }
+  },object: androidx.room.migration.Migration(11,12) {
+   override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+    db.execSQL("CREATE TABLE IF NOT EXISTS download_records (uri TEXT NOT NULL PRIMARY KEY, videoId TEXT NOT NULL, trackId TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL, durationMs INTEGER NOT NULL, artworkUri TEXT, mimeType TEXT, folder TEXT NOT NULL, completedAt INTEGER NOT NULL)")
+    db.execSQL("CREATE TABLE IF NOT EXISTS ytm_playlist_cache (accountKey TEXT NOT NULL, browseId TEXT NOT NULL, title TEXT NOT NULL, thumbnail TEXT, subtitle TEXT NOT NULL, trackCount INTEGER, songsJson TEXT, updatedAt INTEGER NOT NULL, source TEXT NOT NULL, PRIMARY KEY(accountKey,browseId))")
+    db.execSQL("ALTER TABLE playlists ADD COLUMN coverUrl TEXT")
+    db.execSQL("ALTER TABLE playlists ADD COLUMN origin TEXT")
+    // Completed WorkManager output URIs are recovered into the registry at launch.
+    db.execSQL("UPDATE tracks SET isDownloaded = 0")
    }
   })
  }
