@@ -35,6 +35,15 @@ Hasil berlaku untuk worktree `feat/direct-usb-uac` di commit awal `b63cb1505eaaf
 | U8 | 2026-12-25 | Windows x64 dan Android arm64 | — | PCM, FLAC referensi, URB simulasi | Tanpa I/O USB | — | — | PASS native | MSVC termasuk ASan UAC dan 3 executable arm64, 2.990.262 assertion runtime pada build terisolasi. |
 | U8 | 2026-12-25 | 2312DRA50G tanpa DAC | — | APK QA arm64-v8a | — | 254 dtk debug, 14 dtk QA | — | PASS build dan instalasi | Snapshot kode dari index, SHA-256 lokal dan terpasang identik. |
 | U8 | 2026-12-25 | AB13X (001F:0B21) | 1.0 | 48000 / S16LE | — | — | Belum diukur | MENUNGGU | Belum ada tes fisik dengan DAC pada U8. LEPAS IEM sebelum tes pertama. |
+| U9 | 2026-12-25 | Mock dan FLAC lokal | 1.0 | 44,1/16, 48/24, 96/24 | 16 × 8 ms simulasi | — | — | PASS unit/native | Posisi 64-bit, generasi, pause, seek, batas gapless, Retry di kedua sisi transisi. |
+| U10 | 2026-12-25 | Endpoint sintetis FS/HS | 1.0 | Async eksplisit 10.14 / 16.16 | 4 slot IN, 16 OUT | — | Injeksi error | PASS unit/native | Uji loss dan recovery, guard bandwidth. AB13X Adaptive tidak memiliki feedback. |
+| U11 | 2026-12-25 | Mock layanan dan fokus | — | AudioFocus, izin, WakeLock | — | Waktu virtual | — | PASS unit | Pause USB, callback usang, interupsi dan cleanup. Uji layar mati tertunda. |
+| U12 | 2026-12-25 | PCM → FLAC → PCM di RAM | — | 5 layout stereo | 2.880 frame/kasus | — | — | PASS native | Byte cocok di luar ramp untuk kondisi unity yang diuji. Tidak ada pengukuran DAC. |
+| U13 | 2026-12-25 | Simulasi | — | Raw, Overview, CPU, PSS | — | — | — | PASS unit dan self-test | Pisahkan estimasi antrean PCM sumber dan kapasitas bus. Perbandingan 2 menit masih menunggu DAC. |
+| U14 | 2026-12-25 | Mock dan descriptor | 1.0 | Identitas IF/alt/EP dan revisi | 120 siklus simulasi | — | — | PASS unit | Tidak ada quirk aktif. Uji kabel dan DAC kedua masih terbuka. |
+| U15 | 2026-12-25 | Checkout terisolasi | — | JVM dan debug arm64-v8a | — | 55 dtk | — | PASS build/unit | 511/511, 128 tugas dieksekusi. Dua suite host dan tiga executable arm64 lulus tanpa DAC. |
+| U15 | 2026-12-25 | 2312DRA50G tanpa DAC | — | APK QA, arm64-v8a | — | 11 dtk build QA | — | PASS instalasi | SHA-256 APK lokal cocok dengan base.apk di HP. |
+| U8–U15 | 2026-12-25 | AB13X dan DAC kedua | — | Uji fisik lanjutan | — | — | Tidak diukur | MENUNGGU | LEPAS IEM. FU, tombol, reattach, audio, fokus, OTG, profil dan soak belum diverifikasi. |
 
 ## Keputusan U1 dan persiapan U2 · 25 Desember 2026
 
@@ -247,7 +256,7 @@ Informasi sebelum pembatasan tes tanpa DAC berasal dari enumerasi Android terdah
 - [ ] Saat OFF, periksa alt 0, release, CONNECT/GETDRIVER, USB FD kembali 0, jeda aman atau lanjut sesuai rute, dan suara aplikasi lain lewat AB13X tanpa replug. Periksa tidak ada dua output bersamaan.
 - [ ] Saat ON kembali, cocokkan sesi, descriptor, GET_CUR, URB sukses dan `adb shell dumpsys media.audio_flinger` berdasarkan UID QA. Simpan Copy Report saat aktif dan sesudah OFF. Jangan simpulkan kualitas keluaran listrik dari snapshot mixer.
 
-**STOP U8.** Tunggu persetujuan eksplisit sebelum U9.
+**Catatan historis U8.** Pengguna kemudian mengizinkan implementasi lanjutan dan tes tanpa DAC. Konfirmasi perangkat keras tetap terbuka.
 
 ### Daftar perubahan U8
 
@@ -298,6 +307,119 @@ core-audio/src/test/java/com/sonora/core/audio/usb/UsbMusicSessionTest.kt
 core-audio/src/test/java/com/sonora/core/audio/usb/UsbVolumeTest.kt
 docs/UAC_ENGINEERING_REVIEW.md
 docs/UAC_U1_AUDIT.md
+~~~
+
+## U9–U15 · Pengujian tanpa DAC · 25 Desember 2026
+
+**LEPAS IEM sebelum tes pertama.** Pada U3, FU 2 AB13X terbaca 0,0 dB. Periksa target awal −35 dB, ramp 20 ms dan volume media Android sebelum beralih rute. Hardware volume memerlukan pilihan eksplisit dan verifikasi. Jangan menaikkan gain demi menguji klaim bit-perfect.
+
+Pengguna mengizinkan pengerjaan berlanjut setelah U8 dengan pengujian tanpa DAC. Persetujuan ini melanjutkan implementasi, sementara seluruh kotak uji perangkat keras U8 tetap terbuka. Batas pekerjaan yang terdefinisi pada master prompt dan lampiran adalah U15. [Tinjauan teknik, cara menguji dan proposal selector](docs/UAC_RELEASE_REVIEW.md) memuat prosedur U9–U15 dan syarat sebelum rilis.
+
+### Hasil per tahap
+
+| Tahap | Perubahan dan bukti otomatis | Belum terukur pada perangkat audio |
+|---|---|---|
+| U9 | Penghitung decoded, submitted, completed, discarded dan timeline, origin sesi dan posisi lagu per generasi. Integrasi FLAC menguji posisi, antisipasi lagu yang sama formatnya, pelepasan lookahead dan penolakan rate berbeda. Review menemukan Retry berpotensi memakai URI lama bila completion terakhir melewati batas track sebelum poll 100 ms. Snapshot akhir dan rekonsiliasi generasi kini memilih lagu yang sesuai. Dua cabang kondisi diuji. Preopen dibatasi ke FLAC lokal teridentifikasi agar probe jaringan tidak menahan pause. | Sinkronisasi lirik, scrub berat, gapless yang terdengar dan timeout nyata di batas lagu. |
+| U10 | Unit memvalidasi topologi, interval dan kapasitas. C++ menguji paket rusak, hilang, outlier, kunci ulang, cancel saat prime parsial dan rate terfilter. Perubahan jumlah frame utuh per paket mengikuti feedback tanpa SRC. Worker memakai FD tunggal dan slot praalokasi. | Async IN pada DAC yang benar-benar memilikinya, drift dan suara selama 30–60 menit. |
+| U11 | PlaybackInterruptionsTest 5/5 dan EngineCoordinatorTest 50/50 mencakup fokus, jeda, lease, rute, status Media3 saat menunggu USB, Retry dan pergantian backend. Setelah interupsi USB, Play harus diminta kembali. WakeLock memiliki batas waktu. | Layar mati 15 menit, alarm, panggilan, Battery Saver, pemulihan proses dan kebijakan HyperOS. |
+| U12 | Vektor stereo asli sebelum encoding dibandingkan dengan hasil renderer melalui libFLAC dan ring I32. S16, S24 packed, S24 dalam 32, S32 dan pelebaran 16 ke 24 lulus. Mode DSP memeriksa gain, clipping, EQ dan reset. Bukti exact dibatasi pada paket hasil render yang memenuhi syarat, di luar transisi. | Transfer listrik, pemrosesan internal DAC, pengaruh knob, FU dan uji dengar. |
+| U13 | UsbFrameClockTest 3/3, UsbTelemetryTest 3/3. Raw dan Overview membedakan sumber data, hitungan URB, error dan durasi musik. Regresi mencakup 16 URB masih aktif dengan 0 ms PCM ketika mengirim hening. Self-test skrip CPU dan PSS lulus. | Snapshot selama streaming revisi ini dan dua run nyata masing-masing 2 menit pada Direct USB dan Oboe. |
+| U14 | UsbQuirksTest 4/4, profil sempit berbukti dengan tabel produksi kosong. UsbMusicSessionTest 29/29 termasuk 120 siklus mock bergantian attached dan detached, close dua kali, tanpa kontrol setelah close atau claim mic/HID. | Ulangi U2–U11 dengan DAC kedua dan kabel OTG pembanding. |
+| U15 | Build dari clone terpisah, pemeriksaan checksum, lisensi dan atribusi, integrasi native, instalasi QA. Tidak ada penambahan libusb atau perubahan internal Oboe dan AudioTrack. DoP lama tetap diblokir. | Soak beberapa jam, replug berulang, tren resource saat memakai DAC, regresi keluaran fisik dan audit calon tag rilis. |
+
+### Hasil build dan reproduksi
+
+1. **Unit.** Build bertahap mencatat 498 tes hingga U12, 503 hingga U13 dan 508 hingga U14. Kesalahan kompilasi literal multiline Kotlin pada pengembangan sudah diperbaiki. Sesudah review batas track dan label antrean, pengulangan akhir terisolasi menghasilkan 294 tes app dan 217 core, 0 error, 0 gagal, 0 skip. Termasuk OutputNegotiationTest 9/9 dan StreamNegotiatorTest 13/13. Prototype NO-SOURCE. Total berdasarkan XML testDebugUnitTest.
+2. **Native dan integrasi.** Windows x64 MSVC 2022 untuk UAC dengan AddressSanitizer serta tes primitif lulus. Tiga executable Android arm64 berjalan di 2312DRA50G lewat ADB nirkabel. Uji runtime terakhir menghasilkan 3.053.969 assertion, termasuk PCM referensi, pause/resume, seek, EOF, input terpotong/rusak, stall, 12 siklus lifecycle, FD dan thread. Pesan bitreader pendek berasal dari kasus input rusak. Simulasi URB dan tes FLAC berjalan tanpa membuka output audio.
+3. **Build dan statis.** Checkpoint U8 `3f647cc637825ce4dc4136cba99c8d17fe93202e` → U9–U14 `fac5f0c44ae56da38dea8ef7f3d1be9c14ea988a` → koreksi `6cffc7640f489fbfbae14f506e881d3abfbf60a7` → pemeriksaan runtime U15 `16b92e964f97ec671f99bdd40289d67cda93cb7d`. Build pertama di clone bersih 102 detik, pengulangan dengan semua tugas setelah koreksi 55 detik. QA 11 detik. Peringatan mencakup layout URB GNU pada header legacy dan API Android deprecated. Diff diperiksa sebelum commit. Edit lokal terpisah pada usb_iso_out.h, UsbAudioRouteManager.kt dan UsbAudioProbeTest.kt serta cache .android-user/ dan .gradle-user/ tidak dimasukkan. Clone build hanya berisi sumber tercatat. Referensi ada di luar repo.
+4. **Perangkat tanpa DAC.** Tanda tangan debug valid, paket `com.sonora.streamingqa` hanya arm64-v8a. Instalasi pembaruan sukses. SHA-256 lokal dan base.apk terpasang identik, `5790C9492F7D3BFFC34A0A25CD09259D6823649A419BB7B92FC377CB5590F02D`. Artefak lokal `app/build/outputs/apk/uac-u15/SONORA-U15-test.apk`. Path paket harian tetap sama. Tidak ada perintah Play.
+5. **Belum diuji.** Tidak ada hasil DAC baru. Empat snapshot AudioFlinger U7 tetap bukti historis. Belum ada pengukuran mixer, volume, tombol, pemulihan driver, kebocoran transport live, speaker, 3,5 mm, Bluetooth atau audio analog di build ini. Rilis dan penggabungan selector resmi masih menunggu verifikasi fisik.
+
+### Audit sumber dan perintah
+
+Temurin 17.0.21.1, Gradle 8.13, SDK compile app 37 dan core 36, target app 36, NDK 27.2.12479018, CMake 3.22.1. Verifikasi terhadap checkout MagosVox `71d82fd14a1a93d28b0807c5744dfe901df9cf21` lulus untuk empat file sesudah pengecualian komentar atribusi, LICENSE dan NOTICE. U10 menghubungkan feedback.cpp ke library native, tanpa mengubah sumber vendor. [Verifier](scripts/verify-uac-sources.ps1) mencatat hash masing-masing. Git tree FLAC 1.5.0 `335965b6b63c42b3082b689e4c9dcd3643d578b7` dan Oboe 1.11.2 `2729f2d7c522d319071d8fc217d4855798f06978` adalah identitas pohon sumber SONORA. SHA-256 wrapper JAR `81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f`. Arsip Gradle diunduh terpisah dari URL wrapper dan byte ZIP cocok dengan pin `20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78`. Pemeriksaan offline mencocokkan 165 artefak runtime debug eksternal unik dengan [snapshot QA](docs/UAC_QA_RUNTIME.sha256). Snapshot mencatat dependensi yang terpakai dan membantu mendeteksi perubahan selanjutnya. Penilaian distribusi final tetap terpisah.
+
+Perintah host dijalankan dari checkout build bersih dengan ANDROID_HOME terisi. Gunakan Developer Command Prompt x64 untuk cl. Perintah executable Android dijalankan di direktori sementara dengan TMPDIR dan tiga fixture yang sama dengan U8. Verifikasi package, ABI dan tanda tangan sebelum memasang APK QA.
+
+~~~text
+./gradlew.bat testDebugUnitTest assembleDebug --console=plain --max-workers=4
+./gradlew.bat testDebugUnitTest assembleDebug --rerun-tasks --console=plain --max-workers=4
+cl /nologo /utf-8 /std:c++17 /EHsc /O2 /fsanitize=address /Zi /Icore-audio/third_party/MagosVox-libuac/native/src core-audio/src/test/cpp/uac_math_tests.cpp core-audio/third_party/MagosVox-libuac/native/src/packet_sizer.cpp core-audio/third_party/MagosVox-libuac/native/src/feedback.cpp /Fe:sonora_uac_tests.exe /link /STACK:8388608
+sonora_uac_tests.exe
+cl /nologo /utf-8 /std:c++17 /EHsc /O2 core-audio/src/main/cpp/native_tests.cpp /Fe:sonora_native_tests.exe /link /STACK:8388608
+sonora_native_tests.exe
+./sonora_uac_tests
+./sonora_native_tests
+./sonora_core_tests --usb-music
+./sonora_core_tests test-16-44100.flac test-24-48000.flac test-24-96000.flac
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/profile-usb.ps1 -SelfTest
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify-uac-sources.ps1 -DistributionZip build/gradle-8.13-bin.zip
+./gradlew.bat --offline -I scripts/uac-runtime-checksums.gradle :app:checkUsbQaRuntime :app:assembleDebug -PisolatedQa=true --max-workers=3 --console=plain
+aapt dump badging SONORA-U15-test.apk
+apksigner verify --print-certs SONORA-U15-test.apk
+adb install -r SONORA-U15-test.apk
+adb shell pm path com.sonora.streamingqa
+adb shell sha256sum <path-base.apk>
+git diff --check
+git diff --cached --check
+git diff --name-only 3f647cc HEAD
+~~~
+
+### Daftar perubahan U9–U15
+
+Daftar kumulatif terhadap checkpoint U8. Tahap-tahap ini berbagi kode transport, router dan renderer.
+
+~~~text
+README.md
+THIRD_PARTY_NOTICES.md
+UAC_TEST_LOG.md
+app/src/main/java/com/sonora/playback/EngineCoordinator.kt
+app/src/main/java/com/sonora/playback/PlaybackInterruptions.kt
+app/src/main/java/com/sonora/playback/PlaybackService.kt
+app/src/main/java/com/sonora/playback/SonoraSessionPlayer.kt
+app/src/main/java/com/sonora/ui/nowplaying/DirectUsbControls.kt
+app/src/main/java/com/sonora/ui/nowplaying/SignalPathSheet.kt
+app/src/test/java/com/sonora/playback/EngineCoordinatorTest.kt
+app/src/test/java/com/sonora/playback/PlaybackInterruptionsTest.kt
+core-audio/src/main/cpp/CMakeLists.txt
+core-audio/src/main/cpp/core_runtime_tests.cpp
+core-audio/src/main/cpp/engine.cpp
+core-audio/src/main/cpp/usb_feedback.h
+core-audio/src/main/cpp/usb_music_feed.h
+core-audio/src/main/cpp/usb_music_renderer.h
+core-audio/src/main/cpp/usb_packet_plan.h
+core-audio/src/main/cpp/usb_tone.cpp
+core-audio/src/main/cpp/usb_tone_queue.h
+core-audio/src/main/java/com/sonora/core/audio/DeviceAudioProfileStore.kt
+core-audio/src/main/java/com/sonora/core/audio/NativeEngine.kt
+core-audio/src/main/java/com/sonora/core/audio/NativeFlacPlaybackEngine.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/DirectUsbRuntime.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/DirectUsbSink.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/UsbAudioDescriptors.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/UsbFeedback.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/UsbFrameClock.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/UsbMusicSession.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/UsbQuirks.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/UsbRatePlan.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/UsbTelemetry.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/UsbToneSetup.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/UsbTransportFailure.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/UsbVolumeController.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/UsbVolumeWorker.kt
+core-audio/src/test/cpp/uac_math_tests.cpp
+core-audio/src/test/cpp/usb_feedback_tests.h
+core-audio/src/test/java/com/sonora/core/audio/usb/DirectUsbRuntimeTest.kt
+core-audio/src/test/java/com/sonora/core/audio/usb/UsbFeedbackTest.kt
+core-audio/src/test/java/com/sonora/core/audio/usb/UsbFrameClockTest.kt
+core-audio/src/test/java/com/sonora/core/audio/usb/UsbMusicSessionTest.kt
+core-audio/src/test/java/com/sonora/core/audio/usb/UsbQuirksTest.kt
+core-audio/src/test/java/com/sonora/core/audio/usb/UsbTelemetryTest.kt
+core-audio/third_party/MagosVox-libuac/UPSTREAM.md
+docs/UAC_QA_RUNTIME.sha256
+docs/UAC_RELEASE_REVIEW.md
+scripts/profile-usb.ps1
+scripts/uac-runtime-checksums.gradle
+scripts/verify-uac-sources.ps1
 ~~~
 
 ## Catatan reproduksi U1

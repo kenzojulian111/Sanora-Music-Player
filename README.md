@@ -87,7 +87,7 @@ later with a normal in-place update and keep your library and sign-ins.
 | Now Playing | Original player with lyrics and queue | Choose Default, Vinyl or Poster, with a two-pane landscape view and blurred music-video backgrounds |
 | Playlists | Build playlists from local tracks | Import public Spotify playlists without a Spotify login and match tracks by title, artist and duration across local, Qobuz, addon and YouTube Music sources |
 | Sources | Local music folders | Local FLAC first, then Qobuz (FLAC), user-configured addons (FLAC/AAC), YouTube Music streaming, and shared Google Drive links pasted or imported in Search |
-| Audio engine | Native libFLAC to Direct PCM or AAudio; other supported formats use Media3 | Keeps native FLAC, adds a local/addon lossy PCM bridge, 64-bit-float DSP with PCM24/32 and Bit-Perfect bypass, plus U7 Direct USB for supported UAC1 DACs with read-only hardware volume |
+| Audio engine | Native libFLAC to Direct PCM or AAudio; other supported formats use Media3 | Keeps native FLAC, adds a local/addon lossy PCM bridge, 64-bit-float DSP with PCM24/32 and Bit-Perfect bypass, plus Direct USB for supported UAC1 DACs with optional verified Feature Unit control |
 
 Spotify supplies the track list. Playback depends on a match in your library or a connected service.
 
@@ -112,9 +112,9 @@ The **Hi-Res** badge identifies FLAC files with a bit depth of at least 24 bits 
 | FLAC decode | Native libFLAC engine | Native libFLAC engine retained |
 | DSP precision | Original EQ and output processing | Double-precision internal DSP; packed PCM24 and integer PCM32; Bit-Perfect mode bypasses EQ/DSP/replay gain |
 | Other local/addon audio | Media3 fallback | Local MP3/Opus/AAC and lossy addon streams can decode through MediaCodec into the native PCM ring and output path |
-| Output routes | Direct PCM through AudioTrack or AAudio through Oboe | Same Android routes, plus U7 Direct USB for compatible UAC1 playback interfaces |
+| Output routes | Direct PCM through AudioTrack or AAudio through Oboe | Same Android routes, plus Direct USB for compatible UAC1 playback interfaces |
 | Rate negotiation | Android output formats and supported-rate fallbacks | Native/direct routes require the source rate; USB clock rate is set and read back where supported, with no rate conversion |
-| DAC controls | Android route volume | Direct USB starts at −35 dB software gain and reads hardware volume where supported |
+| DAC controls | Android route volume | Direct USB starts at −35 dB with a 20 ms ramp. Hardware volume requires explicit opt-in and readback |
 | DSD | No DSF/DFF or DoP support | DSF/DFF demux and DoP packing foundations; DSD playback is not yet connected to the playback pipeline |
 | Signal Path | Source and Android client stream details | Adds discovered USB DAC descriptors, capabilities and Bit-Perfect evidence |
 
@@ -122,7 +122,7 @@ The **Hi-Res** badge identifies FLAC files with a bit depth of at least 24 bits 
 
 ![Feature comparison of the UAPP, SONORA v1.2.5 and Poweramp audio engines, including decode paths, DSP, direct USB, PCM, DSD, rate handling and DAC controls. This is not a sound-quality score.](docs/diagrams/audio-engine-feature-comparison-uapp-sonora-poweramp.svg)
 
-The comparison combines SONORA's implementation with the developers' published specifications for [UAPP](https://www.extreamsd.com/index.php/products/usb-audio-player-pro), [UAPP on Google Play](https://play.google.com/store/apps/details?id=com.extreamsd.usbaudioplayerpro), and [Poweramp](https://powerampapp.com/). Their published sample-rate and DSD ceilings depend on the DAC and output route; they have not been tested on this phone. SONORA's DSD/DoP components are not connected to playback, and its USB path has not been verified with a physical DAC.
+The comparison combines SONORA's implementation with the developers' published specifications for [UAPP](https://www.extreamsd.com/index.php/products/usb-audio-player-pro), [UAPP on Google Play](https://play.google.com/store/apps/details?id=com.extreamsd.usbaudioplayerpro), and [Poweramp](https://powerampapp.com/). Their published sample-rate and DSD ceilings depend on the DAC and output route; they have not been tested on this phone. SONORA's DSD/DoP components are not connected to playback, and the [AB13X observations](UAC_TEST_LOG.md) apply to the specific builds tested.
 
 ### Historical playback benchmark: v1.0 vs v1.2.1
 
@@ -161,7 +161,7 @@ After a warm-up, we reset `gfxinfo` before each scenario. We cycled through Home
 | [Neutron](https://neutroncode.com/apps/player) | Direct USB output and 32/64-bit audio processing | You use parametric EQ, crossfeed or a network library. |
 | [Poweramp](https://powerampapp.com/) | AAudio, Hi-Res and USB Exclusive Driver | You switch between devices with different EQ presets. |
 
-This is an engine capability comparison, not a performance or sound-quality benchmark. SONORA's USB path has not been tested here with a physical DAC; UAPP and Poweramp specifications are from their developers.
+This is an engine capability comparison, not a performance or sound-quality benchmark. For SONORA, see the [limits of the USB tests](docs/UAC_RELEASE_REVIEW.md). UAPP and Poweramp specifications are from their developers.
 
 <details>
 <summary>Original v1.0 audio and QA results</summary>
@@ -170,7 +170,7 @@ This is an engine capability comparison, not a performance or sound-quality benc
 
 </details>
 
-**Known limitations** · U7 streams native FLAC to compatible UAC1 Adaptive or Synchronous stereo PCM endpoints. Hardware volume is read-only. UAC2/UAC3 and devices requiring asynchronous feedback cannot play in Direct USB mode yet. DSD/DoP playback, native high-resolution decoding for WAV, AIFF, ALAC, and APE, and UPnP/DLNA, SMB, or WebDAV library sources are not yet available. Bit-perfect status describes software/system evidence. SONORA cannot measure the physical DAC bit stream. Google Drive links must be shared as anyone-with-the-link, and very large files may hit Drive's download-warning page.
+**Known limitations** · Direct USB streams native FLAC to compatible UAC1 stereo PCM endpoints. The AB13X exercised Adaptive mode on earlier builds. Synchronous and asynchronous playback with explicit feedback still need hardware validation. UAC2/UAC3 support is limited to diagnostics. Implicit feedback is unsupported. DSD/DoP playback, native high-resolution decoding for WAV, AIFF, ALAC, and APE, and UPnP/DLNA, SMB, or WebDAV library sources are not yet available. Bit-perfect status describes software/system evidence. SONORA cannot measure the physical DAC bit stream. Google Drive links must be shared as anyone-with-the-link, and very large files may hit Drive's download-warning page.
 
 ## Build from source
 
@@ -207,11 +207,11 @@ This is layout and interaction inspiration, not a copy of their code. SONORA's p
 
 ## Acknowledgments & References
 
-The Direct USB branch includes four C++ files for packet sizing and feedback from [MagosVox/libuac](https://github.com/MagosVox/libuac/tree/71d82fd14a1a93d28b0807c5744dfe901df9cf21) at `71d82fd14a1a93d28b0807c5744dfe901df9cf21`. Only attribution and license comments changed. The [MPL-2.0 sources and GPL-3.0 distribution notes](core-audio/third_party/MagosVox-libuac/UPSTREAM.md) include instructions for the standalone native tests. U4 uses the packet sizer for an explicit 440 Hz debug test on the verified AB13X profile. Feedback remains test-only. U7 uses the same packet sizer for native FLAC playback. The legacy USB output and DoP remain disabled.
+The Direct USB branch includes four C++ files for packet sizing and feedback from [MagosVox/libuac](https://github.com/MagosVox/libuac/tree/71d82fd14a1a93d28b0807c5744dfe901df9cf21) at `71d82fd14a1a93d28b0807c5744dfe901df9cf21`. Only attribution and license comments changed. The [MPL-2.0 sources and GPL-3.0 distribution notes](core-audio/third_party/MagosVox-libuac/UPSTREAM.md) include instructions for the standalone native tests. U4 uses the packet sizer for an explicit 440 Hz debug test on the verified AB13X profile. U7 uses the same packet sizer for native FLAC playback. U10 links the feedback decoder and filter for eligible asynchronous endpoints. The legacy USB output and DoP remain disabled.
 
-**Remove IEMs before the first playback or tone test.** The AB13X hardware gain measured 0 dB. Each U7 USB stream starts at −35 dB with a 20 ms software ramp. Android media volume does not control this stream. Audio Pipeline → Raw provides the switch, gain slider and live report. Stop playback before running the separate U4 tone at −40 dB. See the [test log](UAC_TEST_LOG.md).
+**Remove IEMs before the first playback or tone test.** The AB13X hardware gain measured 0 dB. Each music session starts at a target of −35 dB with a 20 ms ramp. Audio Pipeline → Raw provides the access button, switch, volume control and live report. Hardware control is opt-in per attachment. Test volume keys and driver handover with IEMs removed. Stop playback before running the separate U4 tone at −40 dB. See the [test log](UAC_TEST_LOG.md).
 
-Direct USB defaults to ON. While a playback DAC is detected, SONORA sends native FLAC through usbfs only at the source sample rate. Missing permission, unsupported sources or formats, and transport failures stop playback. SONORA does not retry through the Android mixer. The AB13X accepts 48 kHz S16LE stereo only. A 48 kHz/24-bit track keeps its sample rate and is packed to 16 bits. Other rates require a DAC that supports them. The software gain changes sample values, so the stream is not guaranteed bit-perfect. When Direct USB is switched off or the DAC is disconnected, Android routing is available again and may resample.
+Direct USB defaults to ON. While a playback DAC is detected, SONORA sends native FLAC through usbfs only at the source sample rate. Missing permission, unsupported sources or formats, and transport failures stop playback. SONORA does not retry through the Android mixer. The AB13X accepts 48 kHz S16LE stereo only. A 48 kHz/24-bit track keeps its sample rate and is packed to 16 bits. Other rates require a DAC that supports them. Non-unity software gain and fades change sample values. Raw reports integer passthrough only for eligible rendered packets. Android routing becomes available when Direct USB is switched off or disconnected and may resample. Unplug pauses by default. See the [USB release review](docs/UAC_RELEASE_REVIEW.md) for remaining physical checks, the position estimate and the two-minute profiler.
 
 The [Direct USB study](docs/UAC_U1_AUDIT.md) consulted [ostrichbat2k/libusbdac](https://github.com/ostrichbat2k/libusbdac) for descriptors and fallback, [johnneerdael/usbdac](https://github.com/johnneerdael/usbdac) for interface ownership and volume safety, and [nExtCamera/libuac](https://github.com/nExtCamera/libuac) for Android file descriptors. These projects and [libusb](https://github.com/libusb/libusb) remain references only. SONORA uses Android `UsbDeviceConnection` with native usbfs. See [third-party notices](THIRD_PARTY_NOTICES.md#direct-usb-source-import-u3) and the [test log](UAC_TEST_LOG.md).
 

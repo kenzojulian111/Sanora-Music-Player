@@ -18,7 +18,7 @@ The complete covered source is in [native/src](native/src). SONORA distributes t
 
 ## Tests
 
-The Android build compiles both implementations into the standalone `sonora_uac_tests` executable. The tests use synthetic input and perform no USB I/O. Starting in U4, the app links `packet_sizer.cpp` into `sonora_native` for the 440 Hz test on Full-Speed USB. U7 also uses it for FLAC playback and for the `sonora_core_tests --usb-music` integration test. Feedback stays in the test executable. SONORA uses Android `UsbDeviceConnection` and native usbfs. No upstream transport, JNI, Kotlin, build scripts or libusb were imported.
+The Android build compiles both implementations into the standalone `sonora_uac_tests` executable. The tests use synthetic input and perform no USB I/O. Starting in U4, the app links `packet_sizer.cpp` into `sonora_native` for the 440 Hz test on Full-Speed USB. U7 also uses it for FLAC playback and for the `sonora_core_tests --usb-music` integration test. From U10, `sonora_native` also links `feedback.cpp` for explicit feedback on eligible asynchronous UAC1 streams. The usbfs IN queue, validation and timeout handling are SONORA code. SONORA uses Android `UsbDeviceConnection` and native usbfs. No upstream transport, JNI, Kotlin, build scripts or libusb were imported.
 
 To run the same [tests](../../src/test/cpp/uac_math_tests.cpp) on a host with a C++17 compiler, run these commands from the repository root.
 
