@@ -395,7 +395,7 @@ internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, tra
 }
 
 @Composable
-internal fun PlayerThemeSheet(applied: PlayerTheme, cover: Bitmap?, title: String, artist: String, videoAvailable: Boolean?, dismiss: () -> Unit, apply: (PlayerTheme) -> Unit) {
+internal fun PlayerThemeSheet(applied: PlayerTheme, cover: Bitmap?, title: String, artist: String, videoNotice: String?, dismiss: () -> Unit, apply: (PlayerTheme) -> Unit) {
     val choices = PlayerTheme.entries
     val pager = rememberPagerState(initialPage = applied.ordinal) { choices.size }
     val scope = rememberCoroutineScope()
@@ -420,14 +420,13 @@ internal fun PlayerThemeSheet(applied: PlayerTheme, cover: Bitmap?, title: Strin
                 HorizontalPager(pager, Modifier.height(height), pageSize = PageSize.Fixed(width), pageSpacing = 8.dp,
                     contentPadding = PaddingValues(horizontal = (maxWidth - width) / 2)) { index ->
                     val theme = choices[index]
-                    val videoDisabled = theme == PlayerTheme.Video && videoAvailable != true
                     val shape = RoundedCornerShape(18.dp)
                     Box(Modifier.fillMaxSize().graphicsLayer {
                         val distance = abs(pager.currentPage - index + pager.currentPageOffsetFraction).coerceAtMost(1f)
                         scaleX = if (reduced) 1f else 1f - distance * .05f
                         scaleY = scaleX
-                        alpha = (1f - distance * .25f) * if (videoDisabled) .58f else 1f
-                    }.clip(shape).dockGlass(shape, deckBackdrop).clickable(enabled = !videoDisabled) { select(index) }
+                        alpha = 1f - distance * .25f
+                    }.clip(shape).dockGlass(shape, deckBackdrop).clickable { select(index) }
                         .border(2.dp, if (index == pager.currentPage) Color.White else Color.Transparent, shape)) {
                         CoverBitmap(cover, Modifier.fillMaxWidth().fillMaxHeight(if (theme == PlayerTheme.Default) .65f else 1f), 0.dp)
                         Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(
@@ -435,10 +434,32 @@ internal fun PlayerThemeSheet(applied: PlayerTheme, cover: Bitmap?, title: Strin
                             Color.Transparent, Color.Black.copy(.62f),
                         ))))
                         if (theme == PlayerTheme.Vinyl) VinylDeck(cover, true, Modifier.fillMaxWidth().height(height * .58f), suspended = true)
-                        if (theme == PlayerTheme.Cassette) VinylDeck(cover, true, Modifier.fillMaxWidth().height(height * .58f), suspended = true, cassette = true)
+                        // Old VinylDeck cassette preview merged into unified Cassette reel preview below.
+                        if (theme == PlayerTheme.Cassette) Column(Modifier.align(Alignment.Center), horizontalAlignment=Alignment.CenterHorizontally) {
+                            Canvas(Modifier.size(width * 0.72f, height * 0.42f)) {
+                                val c = Offset(size.width * 0.75f, size.height * 0.30f)
+                                val s = Offset(size.width * 0.25f, size.height * 0.70f)
+                                val r = size.minDimension * 0.14f
+                                val tapePath = Path().apply {
+                                    moveTo(c.x - r * 0.5f, c.y - r * 0.5f)
+                                    cubicTo(size.width * 0.45f, size.height * 0.35f, size.width * 0.35f, size.height * 0.55f, s.x - r * 0.5f, s.y - r * 0.5f)
+                                }
+                                drawPath(tapePath, Color(0xFF8B6B4F), style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                                drawCircle(Color(0xFFB9C2CC), r, s)
+                                drawCircle(Color(0xFF4E3520), r * 0.55f, s)
+                                drawCircle(Color.Black.copy(alpha = 0.30f), r * 0.12f, s)
+                                drawCircle(Color(0xFFB9C2CC), r, c)
+                                cover?.let { bm ->
+                                    val coverSize = r * 1.1f
+                                    drawImage(bm.asImageBitmap(), dstOffset = androidx.compose.ui.unit.IntOffset((c.x - coverSize / 2f).toInt(), (c.y - coverSize / 2f).toInt()), dstSize = androidx.compose.ui.unit.IntSize(coverSize.toInt().coerceAtLeast(1), coverSize.toInt().coerceAtLeast(1)), alpha = 0.9f)
+                                }
+                                drawCircle(Color(0xFF1A1A1E), r * 0.10f, c)
+                            }
+                            // Single unified Cassette mode label in bottom tab bar.
+                        }
                         if (theme == PlayerTheme.Video) Column(Modifier.align(Alignment.Center), horizontalAlignment=Alignment.CenterHorizontally) {
                             Text("VIDEO", color=Color.White, style=MaterialTheme.typography.titleLarge)
-                            Text(if (videoAvailable == false) "No music video available" else "Music video", color=Color.White.copy(.72f), style=MaterialTheme.typography.labelSmall)
+                            Text(videoNotice ?: "Music video", color=Color.White.copy(.72f), style=MaterialTheme.typography.labelSmall)
                         }
                         if (height >= 200.dp) Column(Modifier.align(Alignment.BottomStart).padding(horizontal = width * .09f).padding(bottom = height * .23f)) {
                             Column(Modifier.liquidGlass(RoundedCornerShape(12.dp), Color(0xB818181C))
@@ -476,10 +497,9 @@ internal fun PlayerThemeSheet(applied: PlayerTheme, cover: Bitmap?, title: Strin
                     }
                 }
             }
-            if (videoAvailable == false) Text("No music video available for this track.", Modifier.padding(horizontal=16.dp), color=Color.White.copy(.72f), style=MaterialTheme.typography.bodySmall)
             Row(Modifier.align(Alignment.End).padding(end = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(dismiss) { Text("Cancel", color = Color.White) }
-                Button({ apply(choices[pager.currentPage]) }, enabled = !pager.isScrollInProgress && (choices[pager.currentPage] != PlayerTheme.Video || videoAvailable == true),
+                Button({ apply(choices[pager.currentPage]) }, enabled = !pager.isScrollInProgress,
                     colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)) { Text("Apply") }
             }
         }

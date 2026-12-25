@@ -3,6 +3,7 @@ package com.sonora.data
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.IOException
+import kotlinx.coroutines.test.runTest
 
 class SpotifyPublicPlaylistParserTest {
     private val parser = SpotifyPublicPlaylistParser
@@ -33,9 +34,9 @@ class SpotifyPublicPlaylistParserTest {
         assertNull(tracks.first().isrc)
     }
 
-    @Test fun missingMetadataUsesPublicPage() {
+    @Test fun missingMetadataUsesOembedWithoutReplacingTrackList() {
         val result = parser.parse(url) {
-            if (it == url) """<meta content="A &amp; B" property="og:title"><meta property='og:image' content='cover'>"""
+            if (it.contains("/oembed?")) """{"title":"A & B","thumbnail_url":"cover"}"""
             else fixture.replace("name", "missing").replace("coverArt", "missingCover")
         }
         assertEquals("A & B", result.first.title)
@@ -46,6 +47,71 @@ class SpotifyPublicPlaylistParserTest {
     @Test fun blockedEmbedFailsClearly() {
         val error = runCatching { parser.parse(url) { "<html/>" } }.exceptionOrNull()
         assertTrue(error is IOException && error.message.orEmpty().contains("PLAYLIST_FETCH_BLOCKED"))
+    }
+
+    @Test fun acceptsPlaylistUrlsAndUris() {
+        val id = "37i9dQZF1DXcBWIGoYBM5M"
+        listOf(url, "$url?si=abc", "https://open.spotify.com/intl-id/playlist/$id?si=123",
+            "spotify:playlist:$id", "  $url  ").forEach { assertEquals(url, parser.normalize(it)) }
+        assertEquals("https://spotify.link/abc123", parser.normalize("https://spotify.link/abc123"))
+    }
+
+    @Test fun rejectsWrongKindsAndMalformedOrSpoofedHosts() {
+        listOf("", "http://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M",
+            url.replace("playlist", "track"), url.replace("playlist", "album"),
+            url.replace("open.spotify.com", "open.spotify.com.evil.test"),
+            url.replace("open.spotify.com", "open.spotify.com@evil.test"),
+            "spotify:track:37i9dQZF1DXcBWIGoYBM5M", "spotify:playlist:short",
+            "https://spotify.link/", "https://spotify.link:8443/test").forEach {
+            assertTrue(it, runCatching { parser.normalize(it) }.isFailure)
+        }
+    }
+
+    @Test fun missingPrivateOrEmptyTrackListNeverCreatesEmptyPlaylist() {
+        for (html in listOf(fixture.replace("trackList", "privateList"),
+            """<script id="__NEXT_DATA__">{"props":{"pageProps":{"state":{"data":{"entity":{"name":"Private","trackList":[]}}}}}}</script>""")) {
+            val error = runCatching { parser.parse(url) { html } }.exceptionOrNull()
+            assertEquals(SpotifyPublicPlaylistParser.PRIVATE, error?.message)
+        }
+    }
+
+    @Test fun readsArtistArraysAndDurationMs() {
+        val html = """<script id="__NEXT_DATA__">{"props":{"pageProps":{"state":{"data":{"entity":{
+            "name":"Test","trackList":[{"title":"Song","artists":[{"name":"One"},{"name":"Two"}],"durationMs":180001}]
+        }}}}}}</script>"""
+        val row = parser.parse(url) { if (it.contains("oembed")) "{}" else html }.second.single()
+        assertEquals("One, Two", row.artist)
+        assertEquals(180001L, row.durationMs)
+    }
+
+    @Test fun shortLinksResolveOnlyThroughApprovedHttpsDestinations() = runTest {
+        val result = parser.fetchPreview("https://spotify.link/abc") { target ->
+            if (target.contains("spotify.link")) SpotifyPublicPlaylistParser.Reply(302, url + "?si=abc", "")
+            else SpotifyPublicPlaylistParser.Reply(200, null, fixture)
+        }
+        assertEquals("Mix", result.playlist.title)
+        for (redirect in listOf("https://evil.test/playlist", "http://open.spotify.com/playlist/test",
+            "https://open.spotify.com:8443/playlist/test", "file:///etc/passwd")) {
+            val failure = runCatching { parser.fetchPreview("https://spotify.link/abc") {
+                SpotifyPublicPlaylistParser.Reply(302, redirect, "")
+            } }.exceptionOrNull()
+            assertTrue(redirect, failure is IllegalArgumentException)
+        }
+    }
+
+    @Test fun unavailablePlaylistShowsPrivateMessageAndNeverReturnsEmptySuccess() = runTest {
+        for (status in listOf(403, 404)) {
+            val failure = runCatching { parser.fetchPreview(url) { SpotifyPublicPlaylistParser.Reply(status, null, "") } }.exceptionOrNull()
+            assertEquals(SpotifyPublicPlaylistParser.PRIVATE, failure?.message)
+        }
+    }
+
+    @Test fun knownTruncationHasAnExplicitPreviewNotice() = runTest {
+        val result = parser.fetchPreview(url) {
+            SpotifyPublicPlaylistParser.Reply(200, null, fixture.replace("\"name\":\"Mix\"", "\"totalCount\":220,\"name\":\"Mix\""))
+        }
+        assertEquals(2, result.tracks.size)
+        assertEquals("Spotify public preview returned the first 2 tracks (private or larger playlists may be limited).", result.notice)
     }
 
     @Test(expected = IllegalArgumentException::class)

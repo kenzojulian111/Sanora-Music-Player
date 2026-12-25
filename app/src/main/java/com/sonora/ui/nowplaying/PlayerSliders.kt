@@ -10,6 +10,7 @@ import androidx.compose.foundation.interaction.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -31,19 +32,25 @@ import com.sonora.ui.Glyph
 import com.sonora.ui.Symbol
 import com.sonora.ui.time
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
 internal fun PlayerProgress(
     id: String?, duration: Long, position: () -> Long, seek: (Long) -> Unit,
-    curved: Boolean = false, tint: Color = Color.White, compact: Boolean = false,
+    tint: Color = Color.White, compact: Boolean = false,
 ) = key(id, duration) {
     val end = duration.coerceAtLeast(1)
     var preview by remember { mutableStateOf<Long?>(null) }
     var pending by remember { mutableStateOf<Long?>(null) }
-    val now = position().coerceIn(0, end)
-    val shown = preview ?: pending ?: now
+    val currentPosition by rememberUpdatedState(position)
+    val shown = remember { derivedStateOf { preview ?: pending ?: currentPosition().coerceIn(0, end) } }
+    val elapsed by remember { derivedStateOf(structuralEqualityPolicy()) { shown.value / 1000L } }
+    val remaining by remember { derivedStateOf(structuralEqualityPolicy()) { (end - shown.value) / 1000L } }
+    val atEnd by remember { derivedStateOf(structuralEqualityPolicy()) { shown.value == end } }
     // Live scrubbing reopens the source for streamed tracks (each Opus/WebM
     // seek decodes from the beginning), so those only seek on release.
     val liveSeek = id?.startsWith("ytm:") != true && id?.startsWith("addon:") != true
@@ -53,15 +60,18 @@ internal fun PlayerProgress(
     var lastLiveSeekMs by remember { mutableLongStateOf(0L) }
     // Hold the release point until the first matching engine update or a failed seek times out.
     pending?.let { target ->
-        val landed = abs(target - now) < 500
-        LaunchedEffect(target, landed) {
-            if (!landed) delay(if (liveSeek) 4000 else 10_000)
+        LaunchedEffect(target) {
+            withTimeoutOrNull(if (liveSeek) 4000L else 10_000L) {
+                snapshotFlow { currentPosition() }.first { abs(target - it) < 500 }
+            }
             pending = null
         }
     }
     Column {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            ElasticSlider("Playback position", shown.toFloat() / end, duration > 0, modifier = if (compact) Modifier.height(32.dp) else Modifier, curved = curved, tint = tint,
+            val control = preview ?: pending ?: if (atEnd) end else elapsed * 1000L
+            ElasticSlider("Playback position", control.toFloat() / end, duration > 0, modifier = if (compact) Modifier.height(32.dp) else Modifier, tint = tint,
+                playhead = { shown.value.toFloat() / end },
                 idleThickness = 6.dp, activeThickness = 10.dp,
                 onChange = { value ->
                     val target = (value.toDouble() * end).toLong()
@@ -76,24 +86,24 @@ internal fun PlayerProgress(
                 },
                 onFinish = { preview?.let { pending = it; seek(it) }; preview = null })
             // While dragging, the target time floats above the thumb (spec §6.5).
-            if (preview != null) {
-                val fraction = (shown.toFloat() / end).coerceIn(0f, 1f)
+            preview?.let { target ->
+                val fraction = (target.toFloat() / end).coerceIn(0f, 1f)
                 val bubbleX = (maxWidth * fraction - 24.dp).coerceIn(0.dp, (maxWidth - 48.dp).coerceAtLeast(0.dp))
                 Box(
                     Modifier.align(Alignment.TopStart).offset(x = bubbleX, y = (-20).dp)
                         .background(Color.White.copy(alpha = .92f), androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                 ) {
-                    Text(time(shown), style = MaterialTheme.typography.labelSmall, color = Color.Black)
+                    Text(time(target), style = MaterialTheme.typography.labelSmall, color = Color.Black)
                 }
             }
         }
-        if (!compact) Row(if (curved) Modifier.fillMaxWidth().height(20.dp).padding(horizontal=10.dp) else Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (!compact) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val style = MaterialTheme.typography.labelMedium
             val color = Color.White.copy(alpha = .8f)
-            Text(remember(shown / 1000) { time(shown) }, Modifier, style = style, color = color)
+            Text(remember(elapsed) { time(elapsed * 1000L) }, Modifier, style = style, color = color)
             Spacer(Modifier.weight(1f))
-            Text(remember((end - shown) / 1000) { "-" + time(end - shown) }, Modifier, style = style, color = color)
+            Text(remember(remaining) { "-" + time(remaining * 1000L) }, Modifier, style = style, color = color)
         }
     }
 }
@@ -141,7 +151,7 @@ internal fun HardwareVolume(compact: Boolean = false) {
 @Composable
 private fun ElasticSlider(
     label: String, value: Float, enabled: Boolean, modifier: Modifier = Modifier,
-    curved: Boolean = false, tint: Color = Color.White,
+    playhead: (() -> Float)? = null, tint: Color = Color.White,
     idleThickness: androidx.compose.ui.unit.Dp = 6.dp, activeThickness: androidx.compose.ui.unit.Dp = 10.dp,
     onChange: (Float) -> Unit, onFinish: () -> Unit,
 ) {
@@ -151,7 +161,16 @@ private fun ElasticSlider(
     val expand by animateFloatAsState(if (dragged || pressed) 1f else 0f, tween(120), label = "slider thickness")
     var pull by remember { mutableFloatStateOf(0f) }
     val stretch by animateFloatAsState(pull, if (dragged) snap() else spring(.94f, 640f), label = "slider stretch")
-    val fill by animateFloatAsState(value, if (pressed || dragged) snap() else tween(120, easing = LinearEasing), label = "slider fill")
+    val currentValue by rememberUpdatedState(value)
+    val currentPlayhead by rememberUpdatedState(playhead)
+    val fill = remember { Animatable(Snapshot.withoutReadObservation { playhead?.invoke() ?: value }) }
+    val tracking = pressed || dragged
+    LaunchedEffect(tracking) {
+        snapshotFlow { currentPlayhead?.invoke() ?: currentValue }.collectLatest { target ->
+            if (tracking || (abs(target - fill.value) > .05f && currentPlayhead != null)) fill.snapTo(target)
+            else fill.animateTo(target, tween(120, easing = LinearEasing))
+        }
+    }
     val currentOnChange by rememberUpdatedState(onChange)
     val currentOnFinish by rememberUpdatedState(onFinish)
     val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Rtl
@@ -160,12 +179,17 @@ private fun ElasticSlider(
             if (!enabled) return@pointerInput
             val reach = 20.dp.toPx()
             awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
+                val down = awaitFirstDown(pass = PointerEventPass.Initial)
                 val width = size.width.toFloat().coerceAtLeast(1f)
                 var lastFraction = -1f
                 while (true) {
                     val pointer = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
-                    if (!pointer.pressed) break
+                    if (!pointer.pressed || pointer.isConsumed) break
+                    if (lastFraction < 0f) {
+                        val moved = pointer.position - down.position
+                        if (moved.getDistance() < viewConfiguration.touchSlop) continue
+                        if (abs(moved.y) > abs(moved.x)) break
+                    }
                     val x = pointer.position.x
                     val over = x - x.coerceIn(0f, size.width.toFloat())
                     pull = if (dragged) over * .55f / (1f + abs(over) * .55f / reach) else 0f
@@ -180,25 +204,13 @@ private fun ElasticSlider(
         },
         thumb = {},
         track = {
-            Canvas(Modifier.fillMaxWidth().height(if (curved) 64.dp else 12.dp).graphicsLayer {
+            Canvas(Modifier.fillMaxWidth().height(12.dp).graphicsLayer {
                 transformOrigin = TransformOrigin(if (stretch > 0f) 0f else 1f, .5f)
                 scaleX = 1f + abs(stretch) / size.width.coerceAtLeast(1f)
                 scaleY = 1f - .18f * abs(stretch) / 20.dp.toPx()
             }) {
-                val thickness = if (curved) 2.dp.toPx() else
-                    (idleThickness + (activeThickness - idleThickness) * expand).toPx()
-                val fraction = if (pressed || dragged) value else fill
-                if (curved) {
-                    fun arc(t: Float, color: Color) {
-                        val path = androidx.compose.ui.graphics.Path()
-                        path.moveTo(0f, size.height * .9f)
-                        path.quadraticTo(size.width * t / 2, size.height * .9f, size.width * t, size.height * (.9f - .8f * t * t))
-                        drawPath(path, color, style = androidx.compose.ui.graphics.drawscope.Stroke(thickness))
-                    }
-                    arc(1f, Color.White.copy(.35f))
-                    arc(fraction, Color.White)
-                    return@Canvas
-                }
+                val thickness = (idleThickness + (activeThickness - idleThickness) * expand).toPx()
+                val fraction = if (tracking) currentPlayhead?.invoke() ?: value else fill.value
                 val start = thickness / 2
                 val end = size.width - start
                 val rtl = layoutDirection == LayoutDirection.Rtl

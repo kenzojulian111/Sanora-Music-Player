@@ -241,6 +241,7 @@ class PoTokenWebView private constructor(
         // overwrite each other's continuation and orphan one caller.
         val requestKey = "$identifier#${requestCounter.incrementAndGet()}"
         return try {
+            resumeWebView()
             withTimeout(GENERATE_TIMEOUT_MS) {
                 withContext(Dispatchers.Main) {
                     suspendCancellableCoroutine { cont ->
@@ -274,6 +275,8 @@ class PoTokenWebView private constructor(
             poTokenContinuations.remove(requestKey)
             Log.e(TAG, "PO-token generation timed out after ${GENERATE_TIMEOUT_MS}ms")
             throw PoTokenException("poToken generation timed out after ${GENERATE_TIMEOUT_MS}ms")
+        } finally {
+            pauseWebView()
         }
     }
 
@@ -362,6 +365,24 @@ class PoTokenWebView private constructor(
     }
 
     @MainThread
+    /** Pauses the hidden WebView so its renderer/RenderThread stops drawing
+ *  work while no token is being minted (it otherwise lives for the whole
+ *  process lifetime, which showed up as extra RenderThreads in profiling). */
+    fun pauseWebView() {
+        runCatching {
+            webView.stopLoading()
+            webView.onPause()
+            webView.pauseTimers()
+        }.onFailure { Log.w(TAG, "PO-token WebView pause failed type=${it::class.simpleName ?: "unknown"}") }
+    }
+
+    fun resumeWebView() {
+        runCatching {
+            webView.resumeTimers()
+            webView.onResume()
+        }.onFailure { Log.w(TAG, "PO-token WebView resume failed type=${it::class.simpleName ?: "unknown"}") }
+    }
+
     private fun destroyWebView() {
         runCatching {
             webView.clearHistory()

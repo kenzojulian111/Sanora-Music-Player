@@ -1,6 +1,8 @@
 package com.sonora.ui.lockscreen
 
 import android.app.KeyguardManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
@@ -15,12 +17,31 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sonora.data.LibraryDatabase
 import com.sonora.data.Track
 import com.sonora.data.loadLyricsAuto
+import com.sonora.data.loadLyrics
+import com.sonora.data.lyricOrigin
+import com.sonora.data.LyricsTiming
+import com.sonora.data.LyricsSource
 import com.sonora.playback.PlaybackConnection
 import com.sonora.ui.rememberCoverBitmap
 import com.sonora.ui.theme.SonoraAppMotion
 import com.sonora.ui.theme.SonoraTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+private const val LOCK_ART_SIZE = 512
+
+// A session can carry externally supplied artwork, not just SONORA's 512px JPEG.
+// Check its dimensions before allocating pixels for the fallback.
+private fun decodeSessionArtwork(bytes: ByteArray): Bitmap? {
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    if (options.outWidth <= 0 || options.outHeight <= 0) return null
+    val edge = maxOf(options.outWidth, options.outHeight)
+    options.inJustDecodeBounds = false
+    options.inSampleSize = 1
+    while (edge > LOCK_ART_SIZE.toLong() * options.inSampleSize) options.inSampleSize *= 2
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+}
 
 /**
  * Full-screen player shown over the system keyguard.
@@ -32,6 +53,7 @@ import kotlinx.coroutines.withContext
 class LockscreenActivity : ComponentActivity() {
     private lateinit var connection: PlaybackConnection
     private lateinit var keyguard: KeyguardManager
+    private var systemScaleObserver: android.database.ContentObserver? = null
     // The user may unlock with fingerprint/pattern instead of our gesture:
     // the overlay must not stay on top of an unlocked device.
     private val userPresent = object : android.content.BroadcastReceiver() {
@@ -59,6 +81,7 @@ class LockscreenActivity : ComponentActivity() {
             android.content.IntentFilter(android.content.Intent.ACTION_USER_PRESENT),
             androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         val preferences = getSharedPreferences("sonora_playback_settings", MODE_PRIVATE)
+        systemScaleObserver = SonoraAppMotion.followSystemScale(this)
         SonoraAppMotion.speed = preferences.getFloat("animationSpeed", 1f)
         connection = PlaybackConnection(this)
         setContent {
@@ -95,7 +118,7 @@ class LockscreenActivity : ComponentActivity() {
                     }
                 }
             }
-            val embedded = rememberCoverBitmap(track, 720)
+            val embedded = rememberCoverBitmap(track?.takeIf { it.id == playback.currentId }, LOCK_ART_SIZE)
             // track.lyrics is only filled for library rows. Streamed tracks
             // (YouTube Music, addons, Drive) have none, so the lockscreen asks
             // the same auto loader Now Playing uses: embedded first, then the
@@ -104,24 +127,31 @@ class LockscreenActivity : ComponentActivity() {
                 val current = track ?: return@produceState
                 value = current.lyrics
                 val dao = LibraryDatabase.get(applicationContext).library()
-                val loaded = withContext(Dispatchers.IO) {
-                    runCatching { dao.loadLyricsAuto(current) }.getOrNull()
+                val lrc = withContext(Dispatchers.IO) {
+                    val prefs = getSharedPreferences("lyrics", MODE_PRIVATE)
+                    val selected = LyricsSource.entries.find { it.id == prefs.getString(current.id, null) }
+                    runCatching {
+                        val loaded = selected?.let { dao.loadLyrics(current, it) } ?: dao.loadLyricsAuto(current)
+                        val timing = LyricsTiming.read(prefs, loaded.source.id + ":" + current.id)
+                        loaded.copy(lines = timing.applyTo(loaded.lines, current.lyricOrigin(loaded.source)))
+                    }.getOrNull()?.takeIf { result -> result.lines.any { it.text.isNotBlank() } }?.toLrc()
                 } ?: return@produceState
-                if (loaded.lines.any { it.text.isNotBlank() }) value = loaded.toLrc()
+                value = lrc
             }
             // Restart when artwork finishes loading as well as when the track
             // changes. Otherwise the session's previous notification artwork
             // can win the race and remain on the lockscreen for the whole song.
-            val cover by produceState<android.graphics.Bitmap?>(embedded, playback.currentId, embedded) {
+            val cover by produceState<Bitmap?>(embedded, playback.currentId, embedded) {
                 value = embedded
                 if (embedded != null || playback.currentId == null) return@produceState
                 // The service publishes the notification artwork on the
-                // session; use it when the queue entry carried no artwork.
+                // session. Give the local cache a chance to finish first.
+                kotlinx.coroutines.delay(100)
                 repeat(12) {
-                    val bytes = withContext(Dispatchers.Main) { connection.artworkData() }
+                    val bytes = connection.artworkData()
                     if (bytes != null) {
                         value = withContext(Dispatchers.Default) {
-                            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            decodeSessionArtwork(bytes)
                         }
                         return@produceState
                     }
@@ -129,6 +159,11 @@ class LockscreenActivity : ComponentActivity() {
                 }
             }
             var theme by remember { mutableStateOf(LockscreenThemeStore.load(this@LockscreenActivity)) }
+            val liked = if (theme == LockscreenTheme.DISC) {
+                val favorites by remember { LibraryDatabase.get(applicationContext).library().observeFavorites() }
+                    .collectAsStateWithLifecycle(emptyList())
+                playback.currentId in favorites
+            } else false
             val archiveName = remember {
                 getSharedPreferences("sonora_local_profile", MODE_PRIVATE)
                     .getString("displayName", null)
@@ -155,6 +190,7 @@ class LockscreenActivity : ComponentActivity() {
                     onSeek = connection::seek,
                     onRepeat = connection::repeat,
                     onShuffle = connection::shuffle,
+                    liked = liked,
                     onFavorite = connection::favorite,
                     lyrics = lyrics,
                     archiveName = archiveName,
@@ -175,6 +211,7 @@ class LockscreenActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        systemScaleObserver?.let(contentResolver::unregisterContentObserver)
         runCatching { unregisterReceiver(userPresent) }
         if (::connection.isInitialized) connection.close()
         super.onDestroy()

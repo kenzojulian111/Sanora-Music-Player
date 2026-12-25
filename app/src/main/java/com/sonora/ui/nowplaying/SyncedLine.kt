@@ -160,6 +160,9 @@ internal fun SyncedLine(
         val row = info.visibleItemsInfo.firstOrNull { it.index == itemIndex }
         val itemY = row?.let { it.offset - info.viewportStartOffset + it.size / 2f } ?: focalY
         val focus = focusMix.value.coerceIn(0f, 1f)
+        // The selected/active line itself is always solid white; the
+        // 42% unsung dimming lives only inside the word sweep below.
+        val selectedLine = active && highlighted
         var targetBlur = 0f
         var targetAlpha = 1f
         var targetScale = 1f
@@ -181,7 +184,7 @@ internal fun SyncedLine(
         targetAlpha += (.75f - targetAlpha) * browse
         if (browsing) targetBlur += (.5f - targetBlur) * .72f
         val blurDp = targetBlur * (1f - focus)
-        alpha = targetAlpha + (1f - targetAlpha) * focus
+        alpha = if (selectedLine) 1f else targetAlpha + (1f - targetAlpha) * focus
         scaleX = targetScale + (1.02f - targetScale) * focus
         scaleY = targetScale + (1.02f - targetScale) * focus
         // Sub-visible blur (<0.75dp) is skipped: a RenderEffect costs the same

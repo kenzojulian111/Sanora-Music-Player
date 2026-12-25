@@ -29,7 +29,7 @@ public:
  std::atomic<uint32_t> providerTimeouts{0};
  std::atomic<State> state{Idle};
  uint64_t total=0,base=0,generation=0,actual=0;
- unsigned rate=0,channels=0,bits=0;
+ std::atomic<unsigned> rate{0},channels{0},bits{0};
  const char* openError="none";
  bool seekable=false;
  // True when fed by writePcm() (streamed decode) instead of a FLAC Source.
@@ -97,7 +97,7 @@ public:
  uint64_t timelineOffset=0,hardwareOffset=0,hardwareOrigin=0;
  std::thread worker;
  ~DecoderCore() { close(); }
- static const char* name(State s) { static const char* names[]={"Idle","Prepared","Playing","Paused","Draining","Stopped","Error"};return names[s]; }
+ static const char* name(State s) { static const char* names[]={"Idle","Prepared","Playing","Paused","Draining","Stopped","Error"};return (s>=Idle && s<=Error)?names[s]:"Unknown"; }
  static FLAC__StreamDecoderWriteStatus write(const FLAC__StreamDecoder*,const FLAC__Frame* f,const FLAC__int32* const data[],void* context) {
   auto& s=*static_cast<Source*>(context);
   auto& e=s.owner;
@@ -122,7 +122,18 @@ public:
   s.nextFrame+=h.blocksize;
   return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE;
  }
- void gate() { gated.store(true);while(consumers.load()!=0) std::this_thread::sleep_for(std::chrono::microseconds(100)); }
+ // Bounded gate: a wedged realtime callback (device disconnect mid-callback)
+ // must not spin the JNI control thread forever holding the control mutex.
+ // Returns false on timeout; callers propagate OutputError.
+ bool gate() {
+  gated.store(true);
+  const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+  while(consumers.load()!=0) {
+   if(std::chrono::steady_clock::now()>=deadline) return false;
+   std::this_thread::sleep_for(std::chrono::microseconds(100));
+  }
+  return true;
+ }
  void haltWorker() { ++producerGeneration;if(worker.joinable()) worker.join(); }
  void launch() {
   worker=std::thread([this,token=producerGeneration.load()] {
@@ -224,9 +235,18 @@ public:
   return static_cast<int>(frames);
  }
  int pcmSeek(uint64_t target) {
-  gate();++producerGeneration;
+  if(!gate()) return OutputError;
+  ++producerGeneration;
   // A PCM producer may be mid-push; reset only after it has left the ring.
-  while(producers.load(std::memory_order_acquire)) std::this_thread::yield();
+  // Bounded for the same reason as gate(): a producer wedged in a push must
+  // not deadlock seek/close on the control thread.
+  {
+   const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+   while(producers.load(std::memory_order_acquire)) {
+    if(std::chrono::steady_clock::now()>=deadline) return OutputError;
+    std::this_thread::yield();
+   }
+  }
   ring.resetQuiescent();eof=false;failed=false;
   if(total && target>total) target=total;
   generation++;base=actual=target;submitted=decoded=target;timelineOffset=0;hardwareOffset=0;hardwareOrigin=target;boundaryPending=false;
@@ -251,7 +271,8 @@ public:
  }
  int pause() {
   if(state!=Playing && state!=Draining) return InvalidState;
-  gate();state=Paused;return Ok;
+  if(!gate()) return OutputError;
+  state=Paused;return Ok;
  }
  int resume() {
   // A PCM seek already resumes when it was playing, so a controller's
@@ -269,7 +290,7 @@ public:
  int seek(int64_t requested) {
   const int valid=canSeek();if(valid!=Ok) return valid;
   if(!activeSource) return InvalidState;
-  const auto previous=state.load();gate();haltWorker();
+  const auto previous=state.load();if(!gate()) return OutputError;haltWorker();
   const auto target=clampSeek(requested,total);
   generation++;ring.resetQuiescent();eof=false;failed=false;timelineOffset=hardwareOffset=hardwareOrigin=0;hardwareOrigin=target;base=actual=target;submitted=target;decoded=target;
   auto* decoder=activeSource->decoder;

@@ -100,8 +100,9 @@ class YtmAuthStore(context: Context) {
     }
 
     @Synchronized
-    fun sessions(): List<YtmAccountSession> {
-        val root = readPlain()
+    fun sessions(): List<YtmAccountSession> = parseSessions(readPlain())
+
+    private fun parseSessions(root: JSONObject): List<YtmAccountSession> {
         val array = root.optJSONArray("sessions") ?: return emptyList()
         return buildList {
             for (i in 0 until array.length()) {
@@ -163,6 +164,7 @@ class YtmAuthStore(context: Context) {
             )
         }
         writePlain(JSONObject().put("sessions", array).put("activeAccountId", activeAccountId))
+        changes.value = changes.value + 1
     }
 
     @Synchronized
@@ -170,8 +172,11 @@ class YtmAuthStore(context: Context) {
 
     @Synchronized
     fun activeSession(): YtmAccountSession? {
-        val all = sessions()
-        return all.firstOrNull { it.accountId == activeAccountId() } ?: all.firstOrNull()
+        // Resolve the selected account and the sessions from a single snapshot.
+        val root = readPlain()
+        val activeId = root.optString("activeAccountId")
+        val all = parseSessions(root)
+        return all.firstOrNull { it.accountId == activeId } ?: all.firstOrNull()
     }
 
     /** The session + profile requests should be made as right now. */
@@ -263,6 +268,7 @@ class YtmAuthStore(context: Context) {
     }
 
     companion object {
+        val changes = kotlinx.coroutines.flow.MutableStateFlow(0L)
         /**
          * Whether a cookie header carries a secret InnerTube requests can be
          * signed with. Matched on the cookie *name*: `__Secure-3PAPISID`

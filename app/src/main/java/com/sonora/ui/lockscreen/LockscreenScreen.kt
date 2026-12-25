@@ -40,10 +40,17 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.sonora.playback.PlaybackState
+import com.sonora.playback.PlaybackRuntime
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sonora.ui.CoverBitmap
 import com.sonora.ui.Glyph
+import com.sonora.ui.SkipButton
 import com.sonora.ui.Symbol
+import com.sonora.ui.nowplaying.PlayerArtwork
+import com.sonora.ui.nowplaying.PlayerBackdrop
 import com.sonora.ui.theme.LocalReducedEffects
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.sonora.ui.time
 import kotlinx.coroutines.delay
 import java.time.LocalDateTime
@@ -73,8 +80,9 @@ internal fun LockscreenScreen(
     lyrics: String? = null,
     archiveName: String = "SONORA",
     onFavorite: () -> Unit = {},
+    liked: Boolean = false,
 ) {
-    val palette = remember(cover) { cover?.let(LockscreenPalette::from) ?: LockscreenPalette.Neutral }
+    val palette = if (theme == LockscreenTheme.DISC) LockscreenPalette.Neutral else remember(cover) { cover?.let(LockscreenPalette::from) ?: LockscreenPalette.Neutral }
     val hasTrack = playback.currentId != null
     var picker by remember { mutableStateOf(false) }
     val threshold = with(LocalDensity.current) { 96.dp.toPx() }
@@ -103,8 +111,16 @@ internal fun LockscreenScreen(
                 )
             },
     ) {
-        Crossfade(palette to cover, animationSpec = tween(if (LocalReducedEffects.current) 0 else 620), label = "lockscreen artwork") { (tint, artwork) ->
-            LockscreenBackdrop(tint, artwork, poster = theme == LockscreenTheme.POSTER, flat = theme == LockscreenTheme.DISC)
+        if (theme == LockscreenTheme.DISC) {
+            val artwork by produceState(PlayerArtwork(), cover) {
+                value = withContext(Dispatchers.Default) { cover?.let(PlayerArtwork::from) ?: PlayerArtwork() }
+            }
+            PlayerBackdrop(artwork, Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
+                Color.Black.copy(alpha = .38f), Color.Black.copy(alpha = .25f), Color.Black.copy(alpha = .38f),
+            ))))
+        } else Crossfade(palette to cover, animationSpec = tween(if (LocalReducedEffects.current) 0 else 620), label = "lockscreen artwork") { (tint, artwork) ->
+            LockscreenBackdrop(tint, artwork, poster = theme == LockscreenTheme.POSTER)
         }
         BoxWithConstraints(
             Modifier.fillMaxSize()
@@ -126,6 +142,7 @@ internal fun LockscreenScreen(
                 onNext = onNext,
                 onPrevious = onPrevious,
                 onRepeat = onRepeat,
+                liked = liked,
                 onFavorite = onFavorite,
                 onSeek = onSeek,
             )
@@ -192,31 +209,7 @@ internal fun LockscreenScreen(
 }
 
 @Composable
-private fun LockscreenBackdrop(palette: LockscreenPalette, cover: Bitmap?, poster: Boolean = false, flat: Boolean = false) {
-    if (flat && cover != null) {
-        // Live blurred-artwork backdrop with a soft dark readability scrim
-        // (Black 25%–38% vertical gradient) so the Liquid Glass buttons
-        // genuinely refract the artwork glow behind them.
-        val wash = remember(cover) { cover.scale(6, 6) }
-        Box(Modifier.fillMaxSize()) {
-            Image(wash.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
-                alpha = if (palette.light) 0.22f else 0.34f)
-            Box(Modifier.fillMaxSize().background(
-                Brush.verticalGradient(
-                    listOf(
-                        Color.Black.copy(alpha = 0.30f),
-                        Color.Black.copy(alpha = 0.20f),
-                        Color.Black.copy(alpha = 0.38f),
-                    ),
-                    startY = 0f, endY = 1f,
-                )))
-        }
-        return
-    }
-    if (flat) {
-        Box(Modifier.fillMaxSize().background(palette.top))
-        return
-    }
+private fun LockscreenBackdrop(palette: LockscreenPalette, cover: Bitmap?, poster: Boolean = false) {
     Box(
         Modifier.fillMaxSize().background(
             Brush.verticalGradient(listOf(palette.top, palette.middle, palette.bottom)),
@@ -396,6 +389,8 @@ private fun LockTransport(
     onRepeat: () -> Unit,
     onShuffle: () -> Unit,
 ) {
+    val session = PlaybackRuntime.session.collectAsStateWithLifecycle().value
+    val shuffled = session?.shuffleEnabled?.collectAsStateWithLifecycle()?.value ?: playback.shuffle
     Row(
         Modifier.fillMaxWidth().padding(top = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -403,14 +398,10 @@ private fun LockTransport(
     ) {
         IconButton(
             onShuffle,
-            colors = IconButtonDefaults.iconButtonColors(contentColor = if (playback.shuffle) palette.accent else palette.secondary),
-            modifier = Modifier.semantics { contentDescription = if (playback.shuffle) "Turn shuffle off" else "Turn shuffle on" },
+            colors = IconButtonDefaults.iconButtonColors(contentColor = if (shuffled) palette.accent else palette.secondary),
+            modifier = Modifier.semantics { contentDescription = if (shuffled) "Turn shuffle off" else "Turn shuffle on" },
         ) { Glyph(Symbol.Shuffle, Modifier.size(20.dp)) }
-        IconButton(
-            onPrevious,
-            colors = IconButtonDefaults.iconButtonColors(contentColor = palette.text),
-            modifier = Modifier.semantics { contentDescription = "Previous track" },
-        ) { Glyph(Symbol.Previous, Modifier.size(28.dp)) }
+        SkipButton(Symbol.Previous, onPrevious, 28.dp, colors = IconButtonDefaults.iconButtonColors(contentColor = palette.text))
         Box(
             Modifier.size(70.dp).clip(CircleShape).background(palette.accent)
                 .clickable(onClickLabel = if (playback.playing) "Pause" else "Play", onClick = onToggle)
@@ -421,11 +412,7 @@ private fun LockTransport(
                 Glyph(if (playback.playing) Symbol.Pause else Symbol.Play, Modifier.size(30.dp))
             }
         }
-        IconButton(
-            onNext,
-            colors = IconButtonDefaults.iconButtonColors(contentColor = palette.text),
-            modifier = Modifier.semantics { contentDescription = "Next track" },
-        ) { Glyph(Symbol.Next, Modifier.size(28.dp)) }
+        SkipButton(Symbol.Next, onNext, 28.dp, colors = IconButtonDefaults.iconButtonColors(contentColor = palette.text))
         Box(contentAlignment = Alignment.Center) {
             IconButton(
                 onRepeat,

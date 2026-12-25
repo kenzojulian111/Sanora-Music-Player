@@ -38,9 +38,21 @@ class IsoPacketSizer {
     uint64_t acc = 0;
     uint64_t targetRateQ16 = 0;  // frames/second in Q16.16, feedback-steered
     int feedbackShift = 0;
+    int feedbackCandidateShift = 0;
+    int feedbackCandidateHits = 0;
+    uint32_t feedbackRejected = 0;
     bool feedbackShiftLocked = false;
     uint64_t denom() const { return static_cast<uint64_t>(serviceRate) << 16; }
 public:
+    void resetFeedback() {
+        feedbackShift = 0;
+        feedbackCandidateShift = 0;
+        feedbackCandidateHits = 0;
+        feedbackRejected = 0;
+        feedbackShiftLocked = false;
+        if (rate) targetRateQ16 = static_cast<uint64_t>(rate) << 16;
+    }
+    uint32_t rejectedFeedbackCount() const { return feedbackRejected; }
     // packetsPerSecond: data packets per second (1000 FS, 8000>>shift HS).
     // referencePerSecond: feedback reference cadence (1000 FS, 8000 HS).
     // shift is retained for call-site symmetry; the rate-domain accumulator
@@ -51,8 +63,7 @@ public:
         serviceRate = packetsPerSecond;
         referenceRate = referencePerSecond;
         acc = 0;
-        feedbackShift = 0;
-        feedbackShiftLocked = false;
+        resetFeedback();
         targetRateQ16 = static_cast<uint64_t>(rate) << 16;
     }
     void configure(uint32_t sourceRate, uint32_t packetsPerSecond) {
@@ -84,18 +95,36 @@ public:
             int shift = 0;
             while (f < nominalRefQ16 - nominalRefQ16 / 4 && shift < 24) { f <<= 1; shift++; }
             while (f > nominalRefQ16 + nominalRefQ16 / 2 && shift > -24) { f >>= 1; shift--; }
-            feedbackShift = shift;
-            feedbackShiftLocked = true;
+            const uint64_t lo = nominalRefQ16 * 95 / 100, hi = nominalRefQ16 * 105 / 100;
+            if (!f || f < lo || f > hi) {
+                feedbackRejected++;
+                feedbackCandidateHits = 0;
+                return;
+            }
+            if (feedbackCandidateHits > 0 && feedbackCandidateShift == shift) {
+                feedbackCandidateHits++;
+                if (feedbackCandidateHits >= 2) {
+                    feedbackShift = shift;
+                    feedbackShiftLocked = true;
+                }
+            } else {
+                feedbackCandidateShift = shift;
+                feedbackCandidateHits = 1;
+            }
+            // Apply valid in-range feedback immediately, but only lock the shift
+            // after two consecutive agreeing reports.
+            targetRateQ16 = f * referenceRate;
+            return;
         } else if (feedbackShift >= 0) {
             f <<= feedbackShift;
         } else {
             f >>= -feedbackShift;
         }
-        if (!f) return;
+        if (!f) { feedbackRejected++; return; }
         // A real DAC crystal is within a few hundred ppm; anything beyond a
         // few percent is a misaligned/garbled report, not a clock.
         const uint64_t lo = nominalRefQ16 * 95 / 100, hi = nominalRefQ16 * 105 / 100;
-        if (f < lo || f > hi) return;
+        if (f < lo || f > hi) { feedbackRejected++; return; }
         // f is frames per reference interval in Q16.16; scale to frames/sec.
         targetRateQ16 = f * referenceRate;
     }
@@ -235,6 +264,12 @@ public:
     bool flush() {
         if (!ready || failed.load(std::memory_order_acquire)) return false;
         stop();
+        if (reapedCount.load(std::memory_order_acquire) < submittedCount.load(std::memory_order_acquire)) {
+            reason = "Timed out draining in-flight USB URBs";
+            failed.store(true, std::memory_order_release);
+            return false;
+        }
+        feedbackShiftLockedReset();
         return submitAll();
     }
 
@@ -289,7 +324,13 @@ private:
     bool ready = false;
     bool primed = false;
 
-    void feedbackShiftLockedReset() { primed = false; }
+    void feedbackShiftLockedReset() {
+        primed = false;
+        sizer.resetFeedback();
+    }
+public:
+    uint32_t rejectedFeedback() const { return sizer.rejectedFeedbackCount(); }
+private:
 
     bool submitData(IsoUrb& u) {
         if (ioctl(fd, USBDEVFS_SUBMITURB, &u.urb) < 0) {

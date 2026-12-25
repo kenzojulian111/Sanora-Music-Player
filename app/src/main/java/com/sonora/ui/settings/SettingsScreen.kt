@@ -22,6 +22,7 @@ import com.sonora.player.SonoraSettings
 import com.sonora.player.OfflineShuffleMode
 import com.sonora.ui.*
 import com.sonora.ui.library.albumKey
+import com.sonora.ui.nowplaying.OutputBackendSelector
 import com.sonora.ui.nowplaying.SignalPathSheet
 import com.sonora.ui.theme.SonoraAnimationSpeeds
 import com.sonora.ui.theme.sonoraAnimationSpeedLabel
@@ -36,7 +37,6 @@ import kotlinx.coroutines.withContext
 fun SettingsScreen(
     library: LibraryState,
     signal: AudioSignalPathDiagnostics,
-    backend: OutputBackend,
     settings: SonoraSettings,
     backupStatus: String,
     onBack: () -> Unit,
@@ -60,15 +60,7 @@ fun SettingsScreen(
     var signalSheet by remember { mutableStateOf(false) }
     var removeTarget by remember { mutableStateOf<String?>(null) }
     var section by remember { mutableStateOf<String?>(null) }
-    var downloadTree by remember { mutableStateOf(context.getSharedPreferences("sonora_downloads", android.content.Context.MODE_PRIVATE).getString("tree_uri", null)) }
-    val chooseDownloadTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) runCatching {
-            context.contentResolver.takePersistableUriPermission(uri,
-                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            context.getSharedPreferences("sonora_downloads", android.content.Context.MODE_PRIVATE).edit().putString("tree_uri", uri.toString()).apply()
-            downloadTree = uri.toString()
-        }
-    }
+    var searchQuery by remember { mutableStateOf("") }
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -140,19 +132,8 @@ fun SettingsScreen(
             if (section == "engine") item {
                 SettingsGroup("AUDIO QUALITY & ENGINE", "Choose how SONORA opens local FLAC files.") {
                     Text("Preferred native backend", style = MaterialTheme.typography.titleSmall)
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        listOf(OutputBackend.Auto to "Auto", OutputBackend.AAudio to "AAudio (Oboe)", OutputBackend.DirectPcm to "Direct PCM").forEachIndexed { index, (value, label) ->
-                                SegmentedButton(backend == value, { onBackend(value) }, SegmentedButtonDefaults.itemShape(index, 3)) {
-                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
-                    Text(when (backend) {
-                        OutputBackend.Auto -> "Automatically selects the best backend for your track and output device."
-                        OutputBackend.AAudio -> "Balanced compatibility for speakers, Bluetooth, and 48 kHz streams."
-                        OutputBackend.DirectPcm -> "Low-latency direct hardware path when supported by your device or DAC."
-                    }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    OutlinedButton({ studio=true }) { Text("AutoEQ Studio") }
+                    OutputBackendSelector(onBackend, showStatus = true)
+                    OutlinedButton({ studio=true }) { Text("EQ Advanced") }
                     SettingToggle("Engine routing mode", if (settings.forceMedia3Fallback) "Force Media3 fallback for diagnostic comparison" else "Auto: native FLAC with Media3 fallback", settings.forceMedia3Fallback) {
                         onSettings(settings.copy(forceMedia3Fallback = it))
                     }
@@ -169,17 +150,7 @@ fun SettingsScreen(
             }
             if (section == "library") item {
                 SettingsGroup("DOWNLOADS", "Download YouTube Music audio as the original compressed stream.") {
-                    Text("Storage location", style = MaterialTheme.typography.titleSmall)
-                    Text(downloadTree?.let { "SD card · ${androidx.documentfile.provider.DocumentFile.fromTreeUri(context, android.net.Uri.parse(it))?.name ?: "Selected folder"}" }
-                        ?: "Internal storage · Music/SONORA", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    OutlinedButton({ chooseDownloadTree.launch(downloadTree?.let(android.net.Uri::parse)) }, Modifier.fillMaxWidth()) {
-                        Glyph(Symbol.Folder, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(if (downloadTree == null) "Choose SD card folder" else "Change SD card folder")
-                    }
-                    if (downloadTree != null) TextButton({
-                        runCatching { context.contentResolver.releasePersistableUriPermission(android.net.Uri.parse(downloadTree!!), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
-                        context.getSharedPreferences("sonora_downloads", android.content.Context.MODE_PRIVATE).edit().remove("tree_uri").apply()
-                        downloadTree = null
-                    }) { Text("Use internal storage") }
+                    com.sonora.ui.library.DownloadStorageCard(library.folders)
                     Text("Original OPUS/AAC stream is saved without re-encoding.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -352,7 +323,7 @@ fun SettingsScreen(
         }
     }
 
-    if (signalSheet) SignalPathSheet(signal, backend, onBackend, bitrate) { signalSheet = false }
+    if (signalSheet) SignalPathSheet(signal, onBackend, bitrate) { signalSheet = false }
     removeTarget?.let { uri ->
         val folder = library.folders.firstOrNull { it.uri == uri }?.name ?: "folder"
         AlertDialog(

@@ -1,8 +1,8 @@
 package com.sonora
 
-import android.media.session.MediaSession
-import android.media.session.PlaybackState
 import android.net.Uri
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
@@ -13,8 +13,6 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 class StreamingTest {
     @get:Rule val ui = createComposeRule()
@@ -57,21 +55,24 @@ class StreamingTest {
     }
 
     @Test fun sessionCapabilities() {
-        val session = MediaSession(context, "fixture")
-        val play = CountDownLatch(1)
-        try {
-            session.setCallback(object : MediaSession.Callback() {
-                override fun onPlay() { play.countDown() }
-            }, android.os.Handler(android.os.Looper.getMainLooper()))
-            session.setPlaybackState(PlaybackState.Builder().setActions(PlaybackState.ACTION_PLAY)
-                .setState(PlaybackState.STATE_PAUSED, 0, 0f).build())
-            ui.setContent { SonoraTheme { RemotePlayer(session.controller, "Fixture", PlayerTheme.Poster) } }
-            ui.onNodeWithText("Title unavailable").assertExists()
-            ui.onNodeWithContentDescription("Next in Fixture").assertIsNotEnabled()
-            ui.onNodeWithContentDescription("Play Fixture").performClick()
-            assertTrue(play.await(3, TimeUnit.SECONDS))
-            session.release()
-            ui.waitUntil(3000) { ui.onAllNodesWithText("Session ended", substring = true).fetchSemanticsNodes().isNotEmpty() }
-        } finally { session.release() }
+        val playing = mutableStateOf(false)
+        var connected = true
+        ui.setContent { SonoraTheme { Column {
+            ExternalNowPlaying("Fixture", PlayerTheme.Poster, title = null, artist = null, art = null,
+                playing = playing.value, duration = 0L, position = 0L, previous = null, next = null, seek = null,
+                toggle = {
+                    check(connected) { "Session ended" }
+                    playing.value = !playing.value
+                })
+        } } }
+        ui.onNodeWithText("Title unavailable").assertExists()
+        ui.onNodeWithContentDescription("Next in Fixture").assertIsNotEnabled()
+        ui.onNodeWithContentDescription("Previous in Fixture").assertIsNotEnabled()
+        ui.onNodeWithContentDescription("Play Fixture").performClick()
+        ui.onNodeWithContentDescription("Pause Fixture").assertIsEnabled()
+        ui.runOnIdle { connected = false }
+        ui.onNodeWithContentDescription("Pause Fixture").performClick()
+        ui.onNodeWithText("Control unavailable. Open Fixture to reconnect.").assertExists()
+        ui.onNodeWithContentDescription("Pause Fixture").assertIsEnabled()
     }
 }

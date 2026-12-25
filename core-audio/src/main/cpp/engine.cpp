@@ -289,6 +289,30 @@ extern "C" JNIEXPORT jint JNICALL JNI_FN(writePcm)(JNIEnv* env,jobject,jobject b
  }
  return static_cast<jint>(frames);
 }
+extern "C" JNIEXPORT jint JNICALL JNI_FN(writePcm24Packed)(JNIEnv* env,jobject,jobject buffer) {
+ // Producer thread (DSD DoP injection). Accepts packed 24-bit little-endian frames
+ // so the 8-bit 0x05/0xFA DoP marker and 16 DSD bits stay bit-exact.
+ if(!buffer) return -1;
+ const auto address=env->GetDirectBufferAddress(buffer);
+ const auto capacity=env->GetDirectBufferCapacity(buffer);
+ if(!address || !engine.core.channels || capacity<0) return -1;
+ const auto* bytes=static_cast<const uint8_t*>(address);
+ const uint32_t frames=static_cast<uint32_t>(capacity/(3*engine.core.channels));
+ std::array<int32_t,4096> scratch{};
+ uint32_t done=0;
+ while(done<frames) {
+  const uint32_t n=std::min(frames-done,1024u);
+  for(uint32_t i=0;i<n*engine.core.channels;i++) {
+   const size_t at=static_cast<size_t>(done*engine.core.channels+i)*3;
+   const int32_t raw=static_cast<int32_t>(bytes[at]) | (static_cast<int32_t>(bytes[at+1])<<8) | (static_cast<int32_t>(static_cast<int8_t>(bytes[at+2]))<<16);
+   scratch[i]=alignPcm(raw,24);
+  }
+  const int written=engine.core.writePcm(scratch.data(),n);
+  if(written<0) return written;
+  done+=n;
+ }
+ return static_cast<jint>(frames);
+}
 extern "C" JNIEXPORT void JNICALL JNI_FN(pcmEof)(JNIEnv*,jobject) {engine.core.pcmEof();}
 extern "C" JNIEXPORT void JNICALL JNI_FN(pcmFail)(JNIEnv* env,jobject) {engine.core.pcmFail();}
 extern "C" JNIEXPORT jint JNICALL JNI_FN(pcmSeek)(JNIEnv*,jobject,jlong target) {std::lock_guard<std::mutex> l(control);return engine.seekPcm(target);}

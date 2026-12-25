@@ -20,6 +20,7 @@ internal object NativeEngine {
     external fun openPcm(rate: Int, channels: Int, totalFrames: Long): Boolean
     external fun prefillPcm(targetMs: Int)
     external fun writePcm(buffer: java.nio.ByteBuffer): Int
+    external fun writePcm24Packed(buffer: java.nio.ByteBuffer): Int
     external fun pcmEof()
     external fun pcmFail()
     external fun pcmSeek(targetFrame: Long): Int

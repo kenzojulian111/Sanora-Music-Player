@@ -46,7 +46,7 @@ android {
   minSdk = 26
   targetSdk = 36
   versionCode = 10
-  versionName = "1.5.0"
+  versionName = "1.2"
   ndk {
    // Two release variants: ARM64-only (default) and Universal (all ABIs).
    // build-release.ps1 builds both; -PsonoraUniversal=true selects Universal.
@@ -85,6 +85,7 @@ android {
 
 }
 dependencies {
+ implementation("io.coil-kt:coil-compose:2.7.0")
  implementation("androidx.browser:browser:1.10.0")
  // Keep Room's generated serializers and their default interface methods in the same DEX.
  debugImplementation("androidx.room:room-migration:2.8.4")

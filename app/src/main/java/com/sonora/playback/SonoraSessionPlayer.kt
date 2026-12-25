@@ -4,13 +4,13 @@ package com.sonora.playback
 
 import android.os.Looper
 import androidx.media3.common.*
-import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import com.sonora.core.audio.EngineState
 import com.sonora.data.Track
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -19,16 +19,20 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
  private val requestFocus: ()->Boolean, private val recordListening: (Track?,Long,Long)->Unit = {_,_,_->},
  private val abandonFocus: ()->Unit = {}): SimpleBasePlayer(Looper.getMainLooper()) {
  private val controls=Mutex()
- private var items=emptyList<MediaItem>()
- private var index=0
+ private val queue=SessionQueue<MediaItem>(scope, { it.mediaMetadata.extras?.getString("queueEntry") }, ::shuffleOrder)
+ internal val queueState=queue.state
+ internal val shuffleEnabled=queue.shuffleEnabled
+ private val items get()=queueState.value.items
+ private var index: Int
+  get()=queueState.value.index
+  set(value) { queue.select(value) }
  private var ready=false
  private var prepared=false
  private var opening=false
  private var repeat=REPEAT_MODE_OFF
- private var shuffle=false
- /** Order before shuffle physically reordered [items]; restored when it is turned off. */
- private var preShuffleItems: List<MediaItem>?=null
+ private val shuffle get()=queueState.value.shuffleEnabled
  private var queuedIndex: Int?=null
+ private var nextRevision=coordinator.outputRevision.value
  private var nextAttempted=false
  private var historyId: String?=null
  private var historyAt=android.os.SystemClock.elapsedRealtime()
@@ -43,7 +47,8 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
   val cfg = item.localConfiguration
   return Track(id, cfg?.uri?.toString().orEmpty(), meta.title?.toString().orEmpty(),
    meta.artist?.toString().orEmpty(), meta.albumTitle?.toString().orEmpty(),
-   coordinator.progress.value.durationMs, cfg?.mimeType, meta.artworkUri?.toString(), folder = "Streamed")
+   coordinator.progress.value.durationMs, cfg?.mimeType, meta.artworkUri?.toString(), folder = "Streamed",
+   videoUri = cfg?.uri?.toString()?.takeIf { item.isYtmMusicVideo() })
  }
  private var playVersion=0L
  private var sourceVersion=0L
@@ -61,6 +66,12 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
  private var errorText: String? = null
  private var sessionError: PlaybackException? = null
  init {
+  scope.launch { coordinator.outputRevision.drop(1).collect { controls.withLock {
+   // Reopening a renderer discards its decoder's lookahead, not the session queue.
+   if(nextRevision!=coordinator.outputRevision.value) {
+    queuedIndex=null;nextAttempted=false
+   }
+  }}}
   scope.launch {coordinator.transitions.collect {event -> controls.withLock {
    val next=queuedIndex
    if(next!=null && items.getOrNull(next)?.localConfiguration?.uri==event.uri) {
@@ -111,12 +122,14 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
    delay(100)
   }
  }}
+ private fun nextCandidate(): Int? = if(repeat==REPEAT_MODE_ONE) index else queueState.value.adjacent(1,repeat==REPEAT_MODE_ALL)
  private suspend fun preopenNext() {
   if (!PlaybackRuntime.gaplessPreopen.value || !prepared || !ready || nextAttempted || queuedIndex!=null || coordinator.focusSuppressed.value) return
   if (coordinator.state.value!=EngineState.Playing && coordinator.state.value!=EngineState.Draining) return
   nextAttempted=true
+  nextRevision=coordinator.outputRevision.value
   // Short files can be fully decoded before the last two wall-clock seconds.
-  val candidate=if(repeat==REPEAT_MODE_ONE) index else if(index+1<items.size) index+1 else if(repeat==REPEAT_MODE_ALL) 0 else return
+  val candidate=nextCandidate() ?: return
   val next=items.getOrNull(candidate) ?: return
   if ((next.mediaMetadata.extras?.getLong("startMs",0) ?: 0)!=0L || (items[index].mediaMetadata.extras?.getLong("endMs",-1) ?: -1)>=0) return
   val config=next.localConfiguration ?: return
@@ -124,6 +137,7 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
   // no URL to pre-open. The next track opens on demand at the boundary.
   if(config.uri.scheme=="ytm" || config.uri.scheme=="addon" || items[index].localConfiguration?.uri?.scheme=="ytm" || items[index].localConfiguration?.uri?.scheme=="addon") return
   val result=coordinator.setNextTrack(config.uri,config.mimeType)
+  nextRevision=coordinator.outputRevision.value
   if(result.isSuccess) queuedIndex=candidate
   android.util.Log.i("SonoraSessionPlayer", "queue-next index=$candidate success=${result.isSuccess} reason=${result.exceptionOrNull()?.message}")
  }
@@ -154,7 +168,7 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
    playlistData=items.mapIndexed { i,item -> val currentCover=cover?.takeIf {i==index && item.mediaId==coverId}
     val display=if(currentCover==null) item else item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon()
      .setArtworkData(currentCover,MediaMetadata.PICTURE_TYPE_FRONT_COVER).build()).build()
-    MediaItemData.Builder(item.entryKey(i)).setMediaItem(display)
+    MediaItemData.Builder(queueState.value.entryKeys[i]).setMediaItem(display)
     .setIsSeekable(i==index && canSeek).setDurationUs(if(i==index && duration>0) duration*1000 else C.TIME_UNSET).build() }
   }
   val result=State.Builder().setAvailableCommands(commands)
@@ -181,7 +195,7 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
   val uri=item.localConfiguration?.uri ?: return
   queuedIndex=null;nextAttempted=false;opening=true
   prepared=false
-  val result=try {coordinator.openTrack(uri,PlaybackRuntime.fallback.value,item.localConfiguration?.mimeType)} finally {opening=false}
+  val result=try {coordinator.openTrack(uri,PlaybackRuntime.fallback.value,item.localConfiguration?.mimeType,item.isYtmMusicVideo())} finally {opening=false}
   if(version!=sourceVersion) return
   prepared=result.isSuccess
   if(result.isSuccess) {
@@ -203,14 +217,21 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
   coordinator.pause()
   abandonFocus()
  }
- override fun handleSetMediaItems(mediaItems: List<MediaItem>,startIndex: Int,startPositionMs: Long): ListenableFuture<*> {
+ override fun handleSetMediaItems(mediaItems: List<MediaItem>,startIndex: Int,startPositionMs: Long): ListenableFuture<*> =
+  replaceQueue(mediaItems,startIndex,startPositionMs,startShuffled=false)
+ internal fun playShuffled(media: List<MediaItem>) {
+  if(media.isNotEmpty()) replaceQueue(media,0,0,startShuffled=true)
+ }
+ private fun replaceQueue(mediaItems: List<MediaItem>,startIndex: Int,startPositionMs: Long,startShuffled: Boolean): ListenableFuture<*> {
   val version=++sourceVersion
+  val requestedPlay=playVersion
   seekVersion++
   coordinator.cancelPendingOpen()
   return action {
-   items=mediaItems;preShuffleItems=null;index=if(items.isEmpty()) 0 else startIndex.coerceIn(0,items.lastIndex);prepared=false
-   queuedIndex=null;nextAttempted=false
    if(version!=sourceVersion) return@action
+   queue.replace(mediaItems,startIndex,startShuffled)
+   prepared=false;queuedIndex=null;nextAttempted=false
+   if(startShuffled && requestedPlay==playVersion) ready=true
    if(items.isNotEmpty()) open(startPositionMs.takeIf {it!=C.TIME_UNSET} ?: 0) else {pauseSession();coordinator.release()}
   }
  }
@@ -219,15 +240,10 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
   return action {if(version==sourceVersion && !prepared && items.isNotEmpty()) open()}
  }
  override fun handleAddMediaItems(index: Int,mediaItems: List<MediaItem>): ListenableFuture<*> = action {
-  if(mediaItems.isEmpty()) return@action
-  val position=(coordinator.progress.value.positionMs-startMs()).coerceAtLeast(0)
-  val committed=queuedIndex!=null
-  val insertion=index.coerceIn(0,items.size)
-  val wasEmpty=items.isEmpty()
-  items=items.toMutableList().apply {addAll(insertion,mediaItems)}
-  if(!wasEmpty && insertion<=this@SonoraSessionPlayer.index) this@SonoraSessionPlayer.index+=mediaItems.size
-  queuedIndex=null;nextAttempted=false
-  if(committed) open(position)
+  editOrder { queue.insert(index,mediaItems,index==this@SonoraSessionPlayer.index+1 && index<items.size) }
+ }
+ internal fun enqueueItems(media: List<MediaItem>, next: Boolean) {
+  action { editOrder { queue.insert(if(next) index+1 else items.size,media,next) } }
  }
  override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
   // A noisy or user pause must revoke play even while a suspended open holds controls.
@@ -247,21 +263,43 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
    if(version!=seekVersion || items.isEmpty()) return@action
    val target=mediaItemIndex.coerceIn(0,items.lastIndex)
    val ms=positionMs.takeIf {it!=C.TIME_UNSET} ?: 0
-   // A committed decoder boundary must be discarded by reopen before a manual seek/skip.
-   if(!prepared || queuedIndex!=null || target!=index) {index=target;open(ms)} else coordinator.seekToMs(ms+startMs())
+   seekItem(target,ms)
+  }
+ }
+ private suspend fun seekItem(target: Int, ms: Long) {
+  // A committed decoder boundary must be discarded by reopen before a manual seek/skip.
+  if(!prepared || queuedIndex!=null || target!=index) {index=target;open(ms)} else coordinator.seekToMs(ms+startMs())
+ }
+ internal fun skipQueue(delta: Int) {
+  val source=sourceVersion
+  action {
+   if(source!=sourceVersion || items.isEmpty()) return@action
+   val target=queueState.value.adjacent(delta,repeat==REPEAT_MODE_ALL)
+   if(target!=null) seekItem(target,0) else if(delta<0) seekItem(index,0)
+  }
+ }
+ internal fun selectQueue(index: Int) {
+  val key=queueState.value.entryKeys.getOrNull(index) ?: return
+  val requestedPlay=playVersion
+  action {
+   val target=queueState.value.entryKeys.indexOf(key)
+   if(target<0) return@action
+   if(requestedPlay==playVersion) ready=true
+   this@SonoraSessionPlayer.index=target
+   open()
   }
  }
  private suspend fun advance() {
   if(repeat==REPEAT_MODE_ONE) {open();return}
-   val next=index+1
-  if(next<items.size) {
+  val next=nextCandidate()
+  if(next!=null) {
    val previousItem=items.getOrNull(index);val nextItem=items[next]
    if(previousItem?.localConfiguration?.uri==nextItem.localConfiguration?.uri && (nextItem.mediaMetadata.extras?.getLong("startFrame",0) ?: 0)>0 && queuedIndex==null) {
     index=next;nextAttempted=false
     val extras=nextItem.mediaMetadata.extras!!
     if(coordinator.seekToFrame(extras.getLong("startFrame"),extras.getInt("sourceRate")).isSuccess && ready) coordinator.play()
    } else {index=next;open()}
-  } else if(repeat==REPEAT_MODE_ALL) {index=0;open()} else pauseSession()
+  } else pauseSession()
  }
  override fun handleStop(): ListenableFuture<*> {
   sourceVersion++;seekVersion++
@@ -286,56 +324,48 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
   invalidateState()
  }
  fun setForceMedia3(value: Boolean) { PlaybackRuntime.selectFallback(value) }
-  override fun handleSetShuffleModeEnabled(shuffleModeEnabled: Boolean): ListenableFuture<*> = action {
+ internal fun toggleShuffle() {
+  // Read inside the serialized action: two rapid taps must not both observe the old flag.
+  action { editOrder(queue::toggle) }
+ }
+ override fun handleSetShuffleModeEnabled(shuffleModeEnabled: Boolean): ListenableFuture<*> = action {
+  editOrder { queue.setShuffle(shuffleModeEnabled) }
+ }
+ private fun shuffleOrder(source: List<MediaItem>, keepThrough: Int): List<Int> {
+  val order=source.indices.toList()
+  val byGenre=PlaybackRuntime.offlineShuffleMode.value==com.sonora.player.OfflineShuffleMode.BY_GENRE
+  return if(byGenre && source.all { item ->
+   item.localConfiguration?.uri?.scheme !in setOf("ytm", "addon", "drive", "qobuz", "http", "https")
+  }) SessionQueueOrder.shuffleUpcomingByGenre(order,keepThrough,
+   genre={source[it].mediaMetadata.extras?.getString("genre")},
+   artist={source[it].mediaMetadata.artist?.toString()},album={source[it].mediaMetadata.albumTitle?.toString()})
+  else SessionQueueOrder.shuffleUpcoming(order,keepThrough)
+ }
+ private suspend fun editOrder(edit: () -> Unit) {
+  val before=queueState.value
+  val pending=queuedIndex?.let(before.entryKeys::getOrNull)
+  edit() // Publish the flag, order and current occurrence together, before any decoder I/O.
+  val after=queueState.value
+  if(before===after) return
+  queuedIndex=pending?.let(after.entryKeys::indexOf)?.takeIf { it>=0 }
+  if(queuedIndex!=null && queuedIndex!=nextCandidate()) {
    discardCommittedNext()
-   if(shuffleModeEnabled) {
-    if(!shuffle && preShuffleItems==null) preShuffleItems=items
-    if(items.size-index>2) {
-     val committed=queuedIndex?.let(items::getOrNull)
-     if(committed==null) items=shuffleUpcoming(items)
-     else {
-      val pending=queuedIndex!!
-      if(pending>index) {
-       val rest=items.drop(index+1).filterIndexed { offset, _ -> index+1+offset!=pending }
-       val genreOrder=shuffleUpcoming(items.take(index+1)+rest).drop(index+1)
-       items=items.take(index+1)+committed+genreOrder
-       queuedIndex=index+1
-      } else items=shuffleUpcoming(items)
-     }
-    }
-   } else restoreShuffledOrder()
-   shuffle=shuffleModeEnabled
-   nextAttempted=false
+   // Native PCM beyond an irrevocable gapless boundary must not restart the playing song.
+   // Pin that one entry if shuffling; on OFF retain its remapped index in the restored timeline.
+   val committed=queuedIndex
+   if(shuffle && committed!=null && committed>index+1) {
+    queue.move(committed,committed+1,index+1)
+    queuedIndex=index+1
+   }
   }
-  private fun shuffleUpcoming(source: List<MediaItem>): List<MediaItem> = when (PlaybackRuntime.offlineShuffleMode.value) {
-   com.sonora.player.OfflineShuffleMode.RANDOM -> SessionQueueOrder.shuffleUpcoming(source,index)
-   com.sonora.player.OfflineShuffleMode.BY_GENRE -> if (source.all { item ->
-    item.localConfiguration?.uri?.scheme !in setOf("ytm", "addon", "drive", "qobuz", "http", "https")
-   }) SessionQueueOrder.shuffleUpcomingByGenre(source,index,
-    genre={it.mediaMetadata.extras?.getString("genre")},
-    artist={it.mediaMetadata.artist?.toString()}, album={it.mediaMetadata.albumTitle?.toString()})
-   else SessionQueueOrder.shuffleUpcoming(source,index)
-  }
-  /** Undoes the physical reorder shuffle applied, keeping the playing item current. */
-  private fun restoreShuffledOrder() {
-   val original=preShuffleItems ?: return
-   preShuffleItems=null
-   // The queue may have changed while shuffled; only restore an untouched set.
-   if(original.size!=items.size || original.map{it.mediaId}.toSet()!=items.map{it.mediaId}.toSet()) return
-   val playing=items.getOrNull(index)?.mediaId
-   items=original
-   index=original.indexOfFirst { it.mediaId==playing }.takeIf { it>=0 }
-    ?: index.coerceIn(0, maxOf(0, original.lastIndex))
-  }
-  override fun handleMoveMediaItems(fromIndex: Int, toIndex: Int, newIndex: Int): ListenableFuture<*> = action {
-   if(fromIndex<=index || newIndex<=index || toIndex<=fromIndex || toIndex>items.size || newIndex>items.size-(toIndex-fromIndex)) return@action
-   val order=items.indices.toMutableList()
-   val moving=order.subList(fromIndex,toIndex).toList()
-   order.subList(fromIndex,toIndex).clear()
-   order.addAll(newIndex,moving)
-   discardCommittedNext()
-   queuedIndex=queuedIndex?.let(order::indexOf)
-   items=order.map(items::get);nextAttempted=false
-  }
+  nextAttempted=queuedIndex!=null
+ }
+ internal fun moveQueueItem(from: Int, to: Int) {
+  val expected=queueState.value.entryKeys
+  action { if(expected===queueState.value.entryKeys) editOrder { queue.move(from,from+1,to) } }
+ }
+ override fun handleMoveMediaItems(fromIndex: Int, toIndex: Int, newIndex: Int): ListenableFuture<*> = action {
+  editOrder { queue.move(fromIndex,toIndex,newIndex) }
+ }
 }
 

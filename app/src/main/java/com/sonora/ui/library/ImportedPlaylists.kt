@@ -40,13 +40,13 @@ internal fun SourcePill(source: String) {
 
 @Composable
 internal fun ImportedPlaylists(
-    query: String = "", songs: Boolean = true, playlists: Boolean = true, onPlay: (Track) -> Unit,
+    query: String = "", songs: Boolean = true, playlists: Boolean = true, initialPlaylistId: String? = null, onPlay: (Track) -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
     val dao = remember(context) { LibraryDatabase.get(context).imports() }
     val importer = remember(context) { PlaylistImports(context) }
     val saved by remember(dao) { dao.observePlaylists() }.collectAsStateWithLifecycle(emptyList())
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    var selected by rememberSaveable { mutableStateOf<String?>(initialPlaylistId) }
     var importing by rememberSaveable { mutableStateOf(false) }
     val current = saved.find { it.playlistId == selected } ?: saved.firstOrNull()
     val searching = query.isNotBlank()
@@ -130,50 +130,8 @@ internal fun ImportedPlaylists(
                 items(detail, key = { it.id }) { trackRow(it) }
             } }, confirmButton = { TextButton({ expanded = false }) { Text("Done") } })
     }
-    if (importing) ImportDialog(importer, { importing = false }) {
-        selected = it
+    if (importing) SpotifyImportSheet({ importing = false }) {
         importing = false
-        expanded = true
+        android.widget.Toast.makeText(context, "Playlist saved in Made by you", android.widget.Toast.LENGTH_SHORT).show()
     }
-}
-
-@Composable
-private fun ImportDialog(importer: PlaylistImports, dismiss: () -> Unit, complete: (String) -> Unit) {
-    var url by rememberSaveable { mutableStateOf("") }
-    var enrich by rememberSaveable { mutableStateOf(false) }
-    var progress by remember { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    AlertDialog(onDismissRequest = dismiss, title = { Text("Import Spotify playlist") }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedTextField(url, { url = it }, enabled = progress == null, singleLine = true, label = { Text("Public playlist URL") })
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(enrich, { enrich = it }, enabled = progress == null)
-                Text("Resolve ISRCs (MusicBrainz)")
-            }
-            progress?.let {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text(it)
-            }
-            if (error) Text("Import failed. Check the public link and your connection, then try again.", color = MaterialTheme.colorScheme.error)
-        }
-    }, dismissButton = { TextButton(dismiss) { Text("Cancel") } }, confirmButton = {
-        Button(enabled = progress == null && url.isNotBlank(), onClick = {
-            progress = "Reading playlist…"
-            error = false
-            scope.launch {
-                try {
-                    val id = withContext(Dispatchers.IO) {
-                        importer.importPlaylist(url.trim(), enrich) { progress = it }
-                    }
-                    complete(id)
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (_: Exception) {
-                    progress = null
-                    error = true
-                }
-            }
-        }) { Text("Import") }
-    })
 }

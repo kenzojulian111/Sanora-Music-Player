@@ -31,6 +31,7 @@ import com.sonora.ui.theme.SonoraAppMotion
 import com.sonora.ui.theme.SonoraTheme
 import com.sonora.ui.theme.SonoraRenderQualityMonitor
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -46,7 +47,16 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(statusBarStyle=SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),navigationBarStyle=SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         @Suppress("DEPRECATION")
         window.statusBarColor = android.graphics.Color.TRANSPARENT
-        if (android.os.Build.VERSION.SDK_INT >= 29) window.isStatusBarContrastEnforced = false
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+        androidx.core.view.WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
         volumeControlStream=android.media.AudioManager.STREAM_MUSIC
         // USB DAC discovery lives with the visible UI (permission dialogs need
         // a foreground activity); the service path keeps using Android's USB
@@ -90,16 +100,17 @@ class MainActivity : ComponentActivity() {
             }
             val library by model.library.collectAsStateWithLifecycle()
             val playback = model.playback.collectAsStateWithLifecycle()
-            LaunchedEffect(playback.value.currentId, playback.value.playing) {
-                if (Build.VERSION.SDK_INT >= 33 && playback.value.currentId != null && playback.value.playing &&
-                    !notificationPermissionRequested &&
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            // Observe only until playback starts. Reading the position-bearing
+            // State in composition here invalidates the activity on every tick.
+            LaunchedEffect(playback) {
+                if (Build.VERSION.SDK_INT < 33 || notificationPermissionRequested) return@LaunchedEffect
+                snapshotFlow { playback.value.let { it.playing && it.currentId != null } }.first { it }
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                     notificationPermissionRequested = true
                     notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
             }
             val signal by model.diagnostics.collectAsStateWithLifecycle(com.sonora.core.audio.AudioSignalPathDiagnostics())
-            val backend by model.backend.collectAsStateWithLifecycle()
             val appSettings by model.settings.collectAsStateWithLifecycle()
             SideEffect { SonoraAppMotion.speed = appSettings.animationSpeed }
             val backupStatus by model.backupStatus.collectAsStateWithLifecycle()
@@ -115,7 +126,7 @@ class MainActivity : ComponentActivity() {
                 pureAmoled = appSettings.pureAmoled,
                 renderProfile = appSettings.renderProfile,
             ) {
-                SonoraAppScaffold(library,playback,signal,backend,hasPermission,
+                SonoraAppScaffold(library,playback,signal,hasPermission,
                     onPermission={launcher.launch(permission)},
                     onSettings={startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,"package:$packageName".toUri()))},
                     onRefresh={model.refresh(hasPermission)},onAddFolder={folderPicker.launch(null)},onRemoveFolder=model::removeFolder,onPlay=model::play,onPlaySelection=model::playSelection,onPlayGroup=model::playGroup,onEnqueue=model::enqueue,
@@ -127,7 +138,8 @@ class MainActivity : ComponentActivity() {
                     appSettings=appSettings,backupStatus=backupStatus,onAppSettings=model::updateSettings,onFullRescan=model::fullRescan,
                     onExportBackup={backupExportPicker.launch("sonora-local-backup.json")},onImportBackup={backupImportPicker.launch(arrayOf("application/json","text/json","*/*"))},
                     ytmSearch=model.ytmSearch,ytmHome=model.ytmHome,ytmBrowse=model.ytmBrowse,ytmLibrary=model.ytmLibrary,ytmExplore=model.ytmExplore,addonSearch=model.addonSearch,driveSearch=model.driveSearch,updateInfo=model.updateAvailable,onDismissUpdate=model::dismissUpdate,
-                    onRefreshYtmHome={model.refreshYtmHome()},onRefreshYtmLibrary={model.refreshYtmLibrary()},onRefreshYtmExplore={model.refreshYtmExplore()},onLoadYtmBrowse=model::loadYtmBrowse,onEnqueueTrack=model::enqueueTrack,onFillSimilarQueue=model::fillQueueWithSimilar,
+                    onVisitYtmLibrary={model.refreshYtmLibrary()}, onRefreshYtmLibrary={model.refreshYtmLibrary(force=true)},
+                    onRefreshYtmHome={model.refreshYtmHome()},onRefreshYtmExplore={model.refreshYtmExplore()},onLoadYtmBrowse=model::loadYtmBrowse,onEnqueueTrack=model::enqueueTrack,onFillSimilarQueue=model::fillQueueWithSimilar,
                     openNowPlayingRequest=openNowPlayingRequest)
             }
         }

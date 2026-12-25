@@ -1,6 +1,7 @@
 package com.sonora.ytm
 
 import com.google.gson.JsonParser
+import com.sonora.data.isYtmMusicVideo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -47,6 +48,7 @@ class YtmParserTest {
         assertEquals(213_000, song.durationMs)
         assertEquals("ATV", song.videoType)
         assertFalse(song.isVideo)
+        assertFalse(song.toTrack().isYtmMusicVideo())
         assertEquals("ytm:dQw4w9WgXcQ", song.toTrack().id)
         assertEquals("ytm://watch/dQw4w9WgXcQ", song.toTrack().uri)
     }
@@ -56,6 +58,39 @@ class YtmParserTest {
         val song = songs.single()
         assertEquals("OMV", song.videoType)
         assertTrue(song.isVideo)
+        assertTrue(song.toTrack().isYtmMusicVideo())
+    }
+
+    @Test fun playlistUsesOverlayTypeEvenWhenThumbnailSuggestsOtherwise() {
+        for (type in listOf("OMV", "ATV")) {
+            val row = JsonParser.parseString(songRowJson("MUSIC_VIDEO_TYPE_$type", square = type == "OMV"))
+                .asJsonObject.getAsJsonObject("musicResponsiveListItemRenderer")
+            val endpoint = row.remove("navigationEndpoint")
+            row.add("overlay", JsonParser.parseString("""{
+                "musicItemThumbnailOverlayRenderer":{"content":{"musicPlayButtonRenderer":{"playNavigationEndpoint":$endpoint}}}
+            }"""))
+            val page = YtmParser.parsePlaylistPage(JsonParser.parseString("""{
+                "musicPlaylistShelfRenderer":{"contents":[{"musicResponsiveListItemRenderer":$row}]}
+            }"""))
+            val track = page.songs.single().toTrack()
+            assertEquals(type == "OMV", track.isYtmMusicVideo())
+        }
+    }
+
+    @Test fun homeCardPrefersExplicitTypeOverAspectRatio() {
+        val root = JsonParser.parseString("""{
+            "musicCarouselShelfRenderer":{"contents":[
+              {"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"Audio"}]},"aspectRatio":"16_9",
+                 "navigationEndpoint":{"watchEndpoint":{"videoId":"testaudio01","watchEndpointMusicSupportedConfigs":{
+                     "watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_ATV"}}}}}},
+              {"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"Video"}]},
+                 "navigationEndpoint":{"watchEndpoint":{"videoId":"testvideo01","watchEndpointMusicSupportedConfigs":{
+                     "watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_OMV"}}}}}}
+            ]}
+        }""")
+        val cards = YtmParser.homeSections(root).single().items
+        assertFalse(requireNotNull(cards[0].toTrack()).isYtmMusicVideo())
+        assertTrue(requireNotNull(cards[1].toTrack()).isYtmMusicVideo())
     }
 
     @Test fun playlistPageScopesToShelfAndReadsContinuation() {

@@ -24,12 +24,13 @@ import org.json.JSONObject
 
 private const val SIMILAR_QUEUE_TARGET = 25
 
-data class LibraryState(val history: List<PlayHistoryEntity> = emptyList(),val favorites: Set<String> = emptySet(),val playlists: List<PlaylistEntity> = emptyList(),val playlistTracks: List<PlaylistTrackEntity> = emptyList(),val tracks: List<Track> = emptyList(),val folders: List<ScannedFolderEntity> = emptyList(),val loading: Boolean=false,val scanMessage: String="",val error: String?=null)
+data class LibraryState(val downloads: List<DownloadRecord> = emptyList(),val history: List<PlayHistoryEntity> = emptyList(),val favorites: Set<String> = emptySet(),val playlists: List<PlaylistEntity> = emptyList(),val playlistTracks: List<PlaylistTrackEntity> = emptyList(),val tracks: List<Track> = emptyList(),val folders: List<ScannedFolderEntity> = emptyList(),val loading: Boolean=false,val scanMessage: String="",val error: String?=null)
 data class ReplayState(val range: ReplayRange = ReplayRange.Yearly, val summary: ReplaySummary = ReplaySummary())
 data class YtmSearchUiState(val loading: Boolean=false,val songs: List<YtmSong> = emptyList(),val error: String?=null)
-data class YtmHomeUiState(val sections: List<com.sonora.ytm.YtmHomeSection> = emptyList(),val loading: Boolean=false,val error: String?=null)
-data class YtmBrowseUiState(val browseId: String?=null,val title: String="",val songs: List<YtmSong> = emptyList(),val loading: Boolean=false,val error: String?=null)
-data class YtmLibraryUiState(val liked: List<YtmSong> = emptyList(),val playlists: List<com.sonora.ytm.YtmShelfItem> = emptyList(),val loading: Boolean=false)
+data class YtmHomeUiState(val sections: List<com.sonora.ytm.YtmHomeSection> = emptyList(),val loading: Boolean=false,val error: String?=null,val accountKey: String?=null)
+data class YtmBrowseUiState(val accountKey: String?=null,val browseId: String?=null,val title: String="",val songs: List<YtmSong> = emptyList(),val loading: Boolean=false,val error: String?=null)
+data class YtmLibraryUiState(val liked: List<YtmSong> = emptyList(),val playlists: List<com.sonora.ytm.YtmShelfItem> = emptyList(),val loading: Boolean=false,
+ val accountKey: String?=null,val cachedPlaylists: List<YtmPlaylistCache> = emptyList(),val likedCount: Int?=null,val error: String?=null)
 data class YtmExploreUiState(val sections: List<com.sonora.ytm.YtmMoodSection> = emptyList(),val loading: Boolean=false)
 data class AddonSearchUiState(val loading: Boolean=false,val songs: List<com.sonora.addon.AddonSong> = emptyList(),val error: String?=null)
 data class DriveSearchUiState(val driveId: String?=null,val folderId: String?=null,val folderFiles: List<com.sonora.playback.DriveFile> = emptyList(),val folderLoading: Boolean=false,val folderError: String?=null)
@@ -50,8 +51,7 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
  fun search(query: String) {searchQuery.value=query}
  private val ytmStore=YtmAuthStore(getApplication())
  private val ytmClient=YtmInnerTubeClient(ytmStore)
- val ytmSignedIn=MutableStateFlow(false)
- fun refreshYtmAccountState() {ytmSignedIn.value=ytmStore.isSignedIn}
+ private val ytmPlaylists=YtmPlaylistRepository(LibraryDatabase.get(application).cache(),ytmStore,ytmClient)
  // The same search box drives catalogue search: debounced, cancellable, and
  // a pasted watch link resolves to that one track first.
  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -147,38 +147,47 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
  private val mutableYtmHome=MutableStateFlow(YtmHomeUiState())
  val ytmHome=mutableYtmHome.asStateFlow()
  private var ytmHomeLoadedAt=0L
- private var ytmHomeKey: String?=null
+ private var ytmHomeJob: Job? = null
  fun refreshYtmHome(force: Boolean=false) {
-  viewModelScope.launch(Dispatchers.IO) {
-   // Keystore + encrypted-file read: never on the caller's (main) thread.
-   val key=ytmStore.activeSession()?.let {"${it.accountId}:${it.activeProfileId}"}
+  ytmHomeJob?.cancel()
+  ytmHomeJob=viewModelScope.launch(Dispatchers.IO) {
+   val key=ytmPlaylists.accountKey()
+   ensureActive()
+   if (key == null) {mutableYtmHome.value=YtmHomeUiState();return@launch}
    val now=System.currentTimeMillis()
-   if(!force && mutableYtmHome.value.sections.isNotEmpty() && key==ytmHomeKey && now-ytmHomeLoadedAt<10*60*1000) return@launch
-   refreshYtmAccountState()
-   if(!ytmStore.isSignedIn) {mutableYtmHome.value=YtmHomeUiState();ytmHomeKey=null;return@launch}
-   mutableYtmHome.update {it.copy(loading=true,error=null)}
+   val previous=mutableYtmHome.value.takeIf { it.accountKey==key } ?: YtmHomeUiState(accountKey=key)
+   if(!force && previous.sections.isNotEmpty() && now-ytmHomeLoadedAt<10*60*1000) return@launch
+   mutableYtmHome.value=previous.copy(loading=true,error=null)
    runCatching {YtmParser.homeSections(ytmClient.browse("FEmusic_home"))}
-    .onSuccess {mutableYtmHome.value=YtmHomeUiState(sections=it);ytmHomeKey=key;ytmHomeLoadedAt=System.currentTimeMillis()}
-    .onFailure {if(it is CancellationException) throw it; mutableYtmHome.value=YtmHomeUiState(error="YouTube Music home unavailable.")}
+    .onSuccess {ensureActive();mutableYtmHome.value=YtmHomeUiState(sections=it,accountKey=key);ytmHomeLoadedAt=System.currentTimeMillis()}
+    .onFailure {ensureActive();mutableYtmHome.value=previous.copy(loading=false,error="YouTube Music home unavailable.")}
   }
  }
+ private val ytmBrowseRevision=MutableStateFlow(0L)
  private val ytmBrowseTarget=MutableStateFlow<Pair<String,String?>?>(null)
  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
- val ytmBrowse=ytmBrowseTarget.flatMapLatest {target ->
+ val ytmBrowse=combine(ytmBrowseTarget,YtmAuthStore.changes,ytmBrowseRevision) { target,_,_ -> target }.flatMapLatest {target ->
   if(target==null) flowOf(YtmBrowseUiState()) else flow {
    val (id,params)=target
-   emit(YtmBrowseUiState(browseId=id,loading=true))
+   val key=ytmPlaylists.accountKey()
+   val cached=if(key!=null && id.startsWith("VL")) ytmPlaylists.cachedSongs(key,id) else emptyList()
+   val title=if(key!=null) LibraryDatabase.get(getApplication()).cache().playlist(key,id)?.title.orEmpty() else ""
+   emit(YtmBrowseUiState(accountKey=key,browseId=id,title=title,songs=cached,loading=true))
    try {
-    val response=ytmClient.browse(id,params)
-    // Category and shelf pages are not playlist shelves; when no shelf tracks
-    // are found, every song row on the page is the page's content.
-    val songs=YtmParser.parsePlaylistPage(response).songs.ifEmpty {YtmParser.songsDeep(response)}
-    emit(YtmBrowseUiState(browseId=id,title=YtmParser.browseTitle(response),songs=songs))
+    if(key!=null && id.startsWith("VL")) {
+     val songs=ytmPlaylists.loadSongs(key,id)
+     val saved=LibraryDatabase.get(getApplication()).cache().playlist(key,id)
+     if(ytmPlaylists.accountKey()==key) emit(YtmBrowseUiState(accountKey=key,browseId=id,title=saved?.title.orEmpty(),songs=songs))
+    } else {
+     val response=ytmClient.browse(id,params)
+     val songs=YtmParser.parsePlaylistPage(response).songs.ifEmpty {YtmParser.songsDeep(response)}
+     emit(YtmBrowseUiState(accountKey=key,browseId=id,title=YtmParser.browseTitle(response),songs=songs))
+    }
    } catch(e: CancellationException) {throw e}
-   catch(e: Exception) {emit(YtmBrowseUiState(browseId=id,error="Could not load this YouTube Music page."))}
+   catch(_: Exception) {emit(YtmBrowseUiState(accountKey=key,browseId=id,title=title,songs=cached,error="Could not refresh YTM. Showing cached tracks; check your connection or sign in again."))}
   }
  }.flowOn(Dispatchers.IO).stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),YtmBrowseUiState())
- fun loadYtmBrowse(browseId: String, params: String?=null) {ytmBrowseTarget.value=browseId to params}
+ fun loadYtmBrowse(browseId: String, params: String?=null) {ytmBrowseTarget.value=browseId to params;ytmBrowseRevision.value++}
  private val mutableYtmExplore=MutableStateFlow(YtmExploreUiState())
  val ytmExplore=mutableYtmExplore.asStateFlow()
  private var ytmExploreKey: String?=null
@@ -285,19 +294,47 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
  }
  private val mutableYtmLibrary=MutableStateFlow(YtmLibraryUiState())
  val ytmLibrary=mutableYtmLibrary.asStateFlow()
- fun refreshYtmLibrary() {
-  viewModelScope.launch(Dispatchers.IO) {
-   refreshYtmAccountState()
-   if(!ytmStore.isSignedIn) {mutableYtmLibrary.value=YtmLibraryUiState();return@launch}
-   mutableYtmLibrary.update {it.copy(loading=true)}
-   val liked=runCatching {YtmParser.parsePlaylistPage(ytmClient.browse("FEmusic_liked_songs")).songs}.getOrDefault(emptyList())
-   val playlists=runCatching {YtmParser.libraryCards(ytmClient.browse("FEmusic_library_landing")).filter {it.browseId!=null}}.getOrDefault(emptyList())
-   mutableYtmLibrary.value=YtmLibraryUiState(liked=liked,playlists=playlists)
+ private var ytmLibraryJob: Job? = null
+ private val libraryRefresh = LibraryRefreshGate()
+ fun refreshYtmLibrary(force: Boolean = false) {
+  val revision = YtmAuthStore.changes.value
+  if (!libraryRefresh.begin(revision, android.os.SystemClock.elapsedRealtime(), ytmLibraryJob?.isActive == true, force)) return
+  ytmLibraryJob?.cancel()
+  ytmLibraryJob = viewModelScope.launch(Dispatchers.IO) {
+   val key = ytmPlaylists.accountKey()
+   ensureActive()
+   if(key == null) { mutableYtmLibrary.value=YtmLibraryUiState(); return@launch }
+   // Clear the old identity before reading this identity's cache or network.
+   if(mutableYtmLibrary.value.accountKey != key) mutableYtmLibrary.value=YtmLibraryUiState(accountKey=key)
+   fun publish(rows: List<YtmPlaylistCache>, liked: List<YtmSong>, loading: Boolean, error: String? = null) {
+    if(YtmAuthStore.changes.value != revision || ytmPlaylists.accountKey() != key) return
+    val visible=rows.filter { it.browseId != "VLLM" }
+    mutableYtmLibrary.value=YtmLibraryUiState(liked=liked,
+     playlists=visible.map {YtmShelfItem(it.title,it.subtitle,it.thumbnail,browseId=it.browseId)},
+     cachedPlaylists=visible, likedCount=rows.find {it.browseId=="VLLM"}?.trackCount,
+     accountKey=key, loading=loading,error=error)
+   }
+   var rows=ytmPlaylists.cached(key)
+   var liked=ytmPlaylists.cachedSongs(key,"VLLM")
+   publish(rows,liked,true)
+   var problem: String?=null
+   try { rows=ytmPlaylists.refresh(key) }
+   catch(e: CancellationException) {throw e}
+   catch(_: Exception) {problem="YTM refresh unavailable. Showing cached playlists; check your connection or sign in again."}
+   publish(rows,liked,true,problem)
+   try {
+    liked=ytmPlaylists.loadSongs(key,"VLLM")
+    rows=ytmPlaylists.cached(key)
+   } catch(e: CancellationException) {throw e}
+   catch(_: Exception) {if(problem==null) problem="Liked Music could not refresh. Showing saved data."}
+   publish(rows,liked,false,problem)
   }
  }
+
  val playback=connection.state
- // The lab detail includes the playback head on every tick. Only structured fields drive the UI.
- val diagnostics=PlaybackRuntime.diagnostics.map { it.copy(detail = "") }.distinctUntilChanged()
+ // The report sheet reads the live frame counter directly. Neither clock belongs
+ // in the state collected by MainActivity, even when the decoder detail is empty.
+ val diagnostics=PlaybackRuntime.diagnostics.map { it.copy(detail = "", progress = null) }.distinctUntilChanged()
  private val replayRange=MutableStateFlow(ReplayRange.Yearly)
  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
  val replay=replayRange.flatMapLatest { range ->
@@ -309,7 +346,6 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
  val replayYears=LibraryDatabase.get(application).history().observe(0).map {events ->
   (events.map {java.time.Instant.ofEpochMilli(it.playedAtEpochMs).atZone(java.time.ZoneId.systemDefault()).year}+java.time.Year.now().value).distinct().sortedDescending()
  }.flowOn(Dispatchers.Default).stateIn(viewModelScope,SharingStarted.WhileSubscribed(),listOf(java.time.Year.now().value))
- val backend=PlaybackRuntime.backend.asStateFlow()
  val fallback=PlaybackRuntime.fallback.asStateFlow()
  private val preferenceStore=application.getSharedPreferences("sonora_playback_settings",Context.MODE_PRIVATE)
  private val mutableSettings=MutableStateFlow(loadSettings())
@@ -322,7 +358,6 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
   PlaybackRuntime.gaplessPreopen.value=restored.gaplessPreopen
   PlaybackRuntime.pauseOnNoisy.value=restored.pauseOnHeadsetDisconnect
   PlaybackRuntime.offlineShuffleMode.value=restored.offlineShuffleMode
-  PlaybackRuntime.backend.value=runCatching {OutputBackend.valueOf(preferenceStore.getString("preferredBackend",OutputBackend.Auto.name)!!)}.getOrDefault(OutputBackend.Auto)
   PlaybackRuntime.fallback.value=restored.forceMedia3Fallback
   viewModelScope.launch {
    getApplication<Application>().offlineShuffleModeFlow().collect { stored ->
@@ -332,7 +367,29 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
     PlaybackRuntime.offlineShuffleMode.value = mode
    }
   }
-  viewModelScope.launch {dao.observeTracks().collect {rows -> mutableLibrary.value=mutableLibrary.value.copy(tracks=rows.map {it.track()})}}
+  viewModelScope.launch {
+   val aliases = mutableMapOf<String, Set<String>>()
+   val registry = LibraryDatabase.get(application).cache().observeDownloads().distinctUntilChanged().map { records ->
+    aliases.keys.retainAll(records.mapTo(hashSetOf()) { it.uri })
+    val byUri = buildMap {
+     for (record in records) {
+      val paths = aliases.getOrPut(record.uri) { downloadUriAliases(application, record.uri) }
+      for (path in paths) put(path, record)
+     }
+    }
+    records to byUri
+   }
+   dao.observeTracks().combine(registry) { rows, (records, byUri) ->
+    val local = rows.sortedBy { row -> if(byUri[row.uri]?.trackId==row.id) 0 else 1 }.map { row ->
+        val record = byUri[row.uri]
+        if(record == null) row.track().copy(isDownloaded=false)
+        else row.track().copy(id=record.trackId,uri=record.uri,isDownloaded=true)
+    }.distinctBy { it.uri to it.startFrame }
+    val indexed = local.mapTo(hashSetOf()) { it.uri }
+    val tracks = local + records.filterNot { it.uri in indexed }.map { it.track() }
+    tracks to records
+   }.flowOn(Dispatchers.IO).collect { (tracks, records) -> mutableLibrary.update { it.copy(tracks=tracks, downloads=records) } }
+  }
   // Saved Drive folders re-join the library after a restart, so imported files
   // stay in Albums/Artists without reopening the link (best effort, bounded).
   viewModelScope.launch(Dispatchers.IO) {
@@ -358,10 +415,9 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
   }
   scheduleInitialScanIfNeeded()
   checkForUpdate()
-  viewModelScope.launch(Dispatchers.IO) {refreshYtmAccountState()}
-  refreshYtmHome()
-  refreshYtmLibrary()
-  refreshYtmExplore()
+  // StateFlow emits once on startup and again on every account change.
+  // Home and Explore fetch their feeds only when the tab becomes visible.
+  viewModelScope.launch {YtmAuthStore.changes.collectLatest {refreshYtmLibrary()}}
  }
  private fun scheduleInitialScanIfNeeded() {
   viewModelScope.launch(Dispatchers.IO) {
@@ -390,8 +446,7 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
  fun permissionLost() {mediaPermission=false}
  fun play(id: String)=connection.play(library.value.tracks,id)
  fun playGroup(tracks: List<Track>,shuffle: Boolean=false) {
-  val ordered=if(shuffle) tracks.shuffled() else tracks
-  ordered.firstOrNull()?.let {connection.play(ordered,it.id)}
+  tracks.firstOrNull()?.let { connection.play(tracks, it.id, shuffle) }
  }
  fun playSelection(tracks: List<Track>,id: String)=connection.play(tracks,id)
  fun enqueue(id: String,next: Boolean) {library.value.tracks.find {it.id==id}?.let {connection.enqueue(it,next)}}
@@ -407,7 +462,9 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
  fun previous()=connection.previous()
  fun repeat()=connection.repeat()
  fun shuffle()=connection.shuffle()
- fun selectBackend(backend: OutputBackend) {preferenceStore.edit { putString("preferredBackend",backend.name) };PlaybackRuntime.selectBackend(backend)}
+ fun selectBackend(backend: OutputBackend) {
+  viewModelScope.launch { PlaybackRuntime.selectBackend(getApplication(), backend) }
+ }
  fun selectFallback(enabled: Boolean)=updateSettings(mutableSettings.value.copy(forceMedia3Fallback=enabled))
  fun updateSettings(value: SonoraSettings) {
   mutableSettings.value=value
@@ -437,7 +494,10 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
   gaplessPreopen=preferenceStore.getBoolean("gaplessPreopen",true),
   pauseOnHeadsetDisconnect=preferenceStore.getBoolean("pauseOnHeadsetDisconnect",true),
   showReplayGainInfo=preferenceStore.getBoolean("showReplayGainInfo",false),
-  playerTheme=PlayerTheme.entries.find { it.name == preferenceStore.getString("playerTheme",null) } ?: PlayerTheme.Vinyl,
+  playerTheme=preferenceStore.getString("playerTheme",null).let { saved ->
+   if (saved.equals("Reel", ignoreCase = true)) PlayerTheme.Cassette
+   else PlayerTheme.entries.find { it.name.equals(saved, ignoreCase = true) } ?: PlayerTheme.Vinyl
+  },
   reducedEffects=preferenceStore.getBoolean("reducedEffects",false),
   dynamicArtworkTint=preferenceStore.getBoolean("dynamicArtworkTint",true),
   pureAmoled=preferenceStore.getBoolean("pureAmoled",false),
@@ -454,7 +514,7 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
    val events=database.history().allEvents()
    val root=JSONObject().put("format","sonora-local-backup").put("version",1).put("createdAt",System.currentTimeMillis())
    root.put("history",JSONArray().apply {history.forEach {put(JSONObject().put("trackId",it.trackId).put("playCount",it.playCount).put("totalListenedMs",it.totalListenedMs).put("lastPlayedAt",it.lastPlayedAt))}})
-   root.put("playlists",JSONArray().apply {playlists.forEach {put(JSONObject().put("id",it.id).put("name",it.name).put("pinned",it.pinned))}})
+   root.put("playlists",JSONArray().apply {playlists.forEach {put(JSONObject().put("id",it.id).put("name",it.name).put("pinned",it.pinned).put("coverUrl",it.coverUrl).put("origin",it.origin))}})
    root.put("playlistTracks",JSONArray().apply {entries.forEach {put(JSONObject().put("playlistId",it.playlistId).put("trackId",it.trackId).put("position",it.position))}})
    root.put("favorites",JSONArray().apply {favorites.forEach {put(JSONObject().put("trackId",it))}})
    root.put("playbackEvents",JSONArray().apply {events.forEach {put(JSONObject().put("eventId",it.eventId).put("trackId",it.trackId).put("playedAtEpochMs",it.playedAtEpochMs).put("listenedDurationMs",it.listenedDurationMs).put("hourOfDay",it.hourOfDay).put("dateKey",it.dateKey))}})
@@ -467,7 +527,7 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
    val root=JSONObject(text);require(root.optString("format")=="sonora-local-backup" && root.optInt("version")==1) {"This file is not a supported SONORA backup."}
    fun array(key: String)=root.optJSONArray(key) ?: JSONArray()
    val history=buildList {val rows=array("history");for(i in 0 until rows.length()) rows.optJSONObject(i)?.let {add(PlayHistoryEntity(it.getString("trackId"),it.optLong("playCount"),it.optLong("totalListenedMs"),it.optLong("lastPlayedAt")))}}
-   val playlists=buildList {val rows=array("playlists");for(i in 0 until rows.length()) rows.optJSONObject(i)?.let {add(PlaylistEntity(it.getString("id"),it.getString("name"),it.optBoolean("pinned")))}}
+   val playlists=buildList {val rows=array("playlists");for(i in 0 until rows.length()) rows.optJSONObject(i)?.let {add(PlaylistEntity(it.getString("id"),it.getString("name"),it.optBoolean("pinned"),it.optString("coverUrl").takeIf {v -> v.isNotBlank() && v!="null"},it.optString("origin").takeIf {v -> v.isNotBlank() && v!="null"}))}}
    val entries=buildList {val rows=array("playlistTracks");for(i in 0 until rows.length()) rows.optJSONObject(i)?.let {add(PlaylistTrackEntity(it.getString("playlistId"),it.getString("trackId"),it.optInt("position")))}}
    val favorites=buildList {val rows=array("favorites");for(i in 0 until rows.length()) rows.optJSONObject(i)?.optString("trackId")?.takeIf {it.isNotBlank()}?.let {add(FavoriteEntity(it))}}
    val events=buildList {val rows=array("playbackEvents");for(i in 0 until rows.length()) rows.optJSONObject(i)?.let {add(com.sonora.data.history.PlaybackHistoryEntity(it.getString("eventId"),it.getString("trackId"),it.getLong("playedAtEpochMs"),it.getLong("listenedDurationMs"),it.optInt("hourOfDay"),it.optString("dateKey")))}}

@@ -90,7 +90,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.zIndex
 import com.sonora.core.audio.*
 import com.sonora.data.*
-import com.sonora.playback.PlaybackRuntime
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sonora.playback.PlaybackState
 import com.sonora.ui.*
 import kotlinx.coroutines.Dispatchers
@@ -104,7 +104,7 @@ import kotlinx.coroutines.withContext
 private data class LyricsRequest(val source: LyricsSource?, val title: String, val refresh: Boolean)
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable internal fun NowPlayingScreen(p: PlaybackState,track: Track?,signal: AudioSignalPathDiagnostics,backend: OutputBackend,
+@Composable internal fun NowPlayingScreen(p: PlaybackState,track: Track?,signal: AudioSignalPathDiagnostics,
  liked: Boolean,onFavorite: ()->Unit,onMore: ()->Unit,motion: PlayerSheetMotion,onToggle: ()->Unit,onSeek: (Long)->Unit,
  onNext: ()->Unit,onPrevious: ()->Unit,onRepeat: ()->Unit,onShuffle: ()->Unit,onBackend: (OutputBackend)->Unit,onQueue: (Int)->Unit,queueTracks: List<Track>,
  onMoveQueue: (Int,Int)->Unit = {_,_->},autoPlay: Boolean = false,onAutoPlay: (Boolean)->Unit = {},
@@ -127,94 +127,14 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
  }
  var styles by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
  var moreActions by remember(p.currentId) { mutableStateOf(false) }
- var videoAvailable by remember(track?.id) { mutableStateOf<Boolean?>(null) }
- var videoReturnTheme by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(PlayerTheme.Vinyl) }
- val currentPlayback by rememberUpdatedState(p)
- val currentOnSeek by rememberUpdatedState(onSeek)
- val currentOnToggle by rememberUpdatedState(onToggle)
- val currentOnNext by rememberUpdatedState(onNext)
- val currentOnPrevious by rememberUpdatedState(onPrevious)
- val currentOnTheme by rememberUpdatedState(onTheme)
- val currentPosition by rememberUpdatedState(positionMs)
- LaunchedEffect(styles, track?.id) {
-  if (!styles) return@LaunchedEffect
-  videoAvailable = null
-  val id = track?.uri?.takeIf { it.startsWith("ytm://") }?.let { android.net.Uri.parse(it).lastPathSegment }
-  videoAvailable = if (id != null) {
-   try {
-    withContext(Dispatchers.IO) { com.sonora.ytm.YtmStreamResolver.extract(context, id)?.videoUrl != null }
-   } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-   catch (_: Exception) { false }
-  } else !track?.videoUri.isNullOrBlank()
- }
- fun selectPlayerTheme(next: PlayerTheme) {
-  if (next == PlayerTheme.Video && theme != next) videoReturnTheme = theme
-  onTheme(next)
- }
-
- // Own playback outside AnimatedContent: its outgoing layout can outlive a mode switch.
- var video by remember(p.currentId) { mutableStateOf<VideoSession?>(null) }
- if (theme == PlayerTheme.Video) {
-  val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-  val trackId = p.currentId
-  var resumeVideo by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(p.playing) }
-  var savedPosition by androidx.compose.runtime.saveable.rememberSaveable(trackId) {
-   mutableLongStateOf(positionMs().coerceAtLeast(0L))
-  }
-  DisposableEffect(lifecycle, trackId) {
-   fun start() {
-    if (video != null || currentPlayback.currentId != trackId) return
-    if (currentPlayback.playing) {
-     savedPosition = currentPosition().coerceAtLeast(0L)
-     resumeVideo = true
-     currentOnToggle()
-    }
-    video = VideoSession(context, savedPosition, resumeVideo, { currentOnNext() }, { currentOnPrevious() })
-   }
-   fun release() {
-    val session = video ?: return
-    video = null
-    savedPosition = session.position()
-    resumeVideo = session.player.playWhenReady
-    session.release()
-   }
-   val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-    when (event) {
-     androidx.lifecycle.Lifecycle.Event.ON_RESUME -> start()
-     androidx.lifecycle.Lifecycle.Event.ON_PAUSE, androidx.lifecycle.Lifecycle.Event.ON_STOP,
-     androidx.lifecycle.Lifecycle.Event.ON_DESTROY -> release()
-     else -> Unit
-    }
-   }
-   lifecycle.addObserver(observer)
-   onDispose {
-    lifecycle.removeObserver(observer)
-    val handOff = video != null && trackId != null && currentPlayback.currentId == trackId &&
-     lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
-    release()
-    // A background pause or a change of song must not restart/seek the core player.
-    if (handOff) {
-     if (savedPosition != currentPosition()) currentOnSeek(savedPosition)
-     if (resumeVideo && !currentPlayback.playing) currentOnToggle()
-    }
-   }
-  }
-  val session = video
-  if (session != null) LaunchedEffect(session, session.retry) {
-   val source = try {
-    withContext(Dispatchers.IO) { kotlinx.coroutines.withTimeoutOrNull(25_000L) { videoSource(context, track) } }
-   } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-   catch (_: Exception) { null }
-   if (video !== session || session.player.isReleased) return@LaunchedEffect
-   if (source == null) {
-    currentOnTheme(videoReturnTheme)
-    android.widget.Toast.makeText(context, "No music video available", android.widget.Toast.LENGTH_SHORT).show()
-   } else {
-    session.player.setMediaSource(source, session.position())
-    session.player.prepare()
-   }
+ val videoNotice = remember(track) {
+  when {
+   track?.isYtmMusicVideo() == true -> null
+   track?.isDownloaded != true && track?.uri?.substringBefore(":") in setOf("ytm", "addon", "drive", "qobuz", "http", "https") -> "Audio-only track"
+   else -> "No video stream for local track"
   }
  }
+ var fullscreen by remember(theme, p.currentId) { mutableStateOf(false) }
  val bitmap = key(p.currentId) { rememberCoverBitmap(track) } ?: thumbnail
  val artwork by produceState(PlayerArtwork(), bitmap, dynamicArtworkTint) {
   value = if (dynamicArtworkTint && bitmap != null) withContext(Dispatchers.Default) {
@@ -254,7 +174,14 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
   val pending = request
   val saved = prefs.getString(track.id, null)
   val savedSource = LyricsSource.entries.find { it.id == saved }
-  val lookup = LyricsLookup(pending?.title ?: savedTitle, track.durationMs)
+  val lookup = LyricsLookup(
+   title = pending?.title ?: savedTitle,
+   durationMs = track.durationMs,
+   artist = track.artist.trim(),
+   album = track.album.trim(),
+   isCover = detectCover(track.title),
+   extractedOriginalArtist = extractOriginalArtist(track.title, track.artist),
+  )
   try {
    stored = db.cachedProviderIds(track.id).toSet()
    val loaded = when {
@@ -400,6 +327,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
  androidx.activity.compose.BackHandler { if(section != 0) section=0 else dismiss() }
  // The header can collapse the player even when synced lyrics are mid-song.
  // Leave gestures in the scrolling area to the list and its nested scroll connection.
+ VideoFullscreenEffect(fullscreen) { fullscreen = false }
  val dragHandle = Modifier.playerSheetGestures(motion) { true }
  val sheetScrollConnection = remember(motion) {
   object : NestedScrollConnection {
@@ -421,8 +349,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
   }
  }
  CompositionLocalProvider(LocalContentColor provides white) {
- Box(Modifier.fillMaxSize().nestedScroll(sheetScrollConnection)
-  .playerSheetGestures(motion)
+ Box(Modifier.fillMaxSize().then(if (fullscreen) Modifier else Modifier.nestedScroll(sheetScrollConnection).playerSheetGestures(motion))
   .onSizeChanged { motion.height = it.height.coerceAtLeast(1).toFloat() }.graphicsLayer {
   val progress = motion.progress
   translationY = (1f - progress) * motion.travel
@@ -430,7 +357,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
   shape=RoundedCornerShape(28.dp * (1f - progress))
   clip=true
  }) {
-  PlayerBackdrop(artwork, Modifier.fillMaxSize().graphicsLayer { alpha = (motion.progress * 1.65f).coerceAtMost(1f) },
+  if (theme != PlayerTheme.Cassette) PlayerBackdrop(artwork, Modifier.fillMaxSize().graphicsLayer { alpha = (motion.progress * 1.65f).coerceAtMost(1f) },
    drift = if (theme != PlayerTheme.Default || section != 0 || styles) null else {
     { kotlin.math.sin(positionMs() * Math.PI / 16000.0).toFloat() * motion.progress }
    })
@@ -457,18 +384,24 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
     lyrics,mode,{ mode=modes[(modes.indexOf(mode)+1)%3]; prefs.edit { putString("readingMode",mode) } },{ token -> track?.id?.let { id -> editorScope.launch { val entries=db.readings(id); if(p.currentId==id) editing=entries.find {it.token==token} ?: ReadingOverride(id,token,"") } } },{failed=null;providers=true},providers || styles || moreActions || showTiming || editing != null,offlineShuffleMode)
    else {
    val scroll = rememberScrollState()
-   BoxWithConstraints(Modifier.fillMaxSize().playerSheetGestures(motion) { !scroll.canScrollBackward }.navigationBarsPadding()
-    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))) {
+   val videoLayout = layout == PlayerTheme.Video
+   val videoEngine = if (videoLayout && theme == layout && videoNotice == null && section != 1 && section != 3) {
+    com.sonora.playback.PlaybackRuntime.musicVideo.collectAsStateWithLifecycle().value?.takeIf { it.videoId == p.currentId?.removePrefix("ytm:") }
+   } else null
+   val videoState = key(videoEngine) { videoEngine?.presentation?.collectAsStateWithLifecycle()?.value }
+   BoxWithConstraints(Modifier.fillMaxSize().then(if (fullscreen) Modifier else
+    Modifier.playerSheetGestures(motion) { !scroll.canScrollBackward }.navigationBarsPadding()
+     .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)))) {
    val wide = maxWidth > maxHeight && maxWidth >= 540.dp
    val wideVinyl = wide && (layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette)
    val cassette = layout == PlayerTheme.Cassette && !wide
    val poster = layout == PlayerTheme.Poster
-   val rail = layout != PlayerTheme.Default && maxWidth >= 300.dp
+   val rail = !videoLayout && layout != PlayerTheme.Default && maxWidth >= 300.dp
    val widePoster = wide && poster
    val wideDefault = wide && layout == PlayerTheme.Default
    val curved = poster && (rail || wide)
-   val pane = if (wide) minOf(maxWidth * (if (layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette) .52f else .46f), maxWidth - 320.dp) else maxWidth
-   val hero = if (wide) maxHeight else if (poster) maxHeight * .49f else if (layout == PlayerTheme.Cassette) maxHeight * .52f else if (layout == PlayerTheme.Vinyl) minOf(maxWidth * 1.28f, maxHeight * .63f) else (maxHeight - 416.dp).coerceIn(220.dp, maxOf(220.dp, maxWidth * 1.16f))
+   val pane = if (wide && !videoLayout) minOf(maxWidth * (if (layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette) .52f else .46f), maxWidth - 320.dp) else maxWidth
+   val hero = if (wide) maxHeight else if (poster) maxHeight * .49f else if (layout == PlayerTheme.Cassette) (maxHeight * 0.435f + maxWidth * 0.39f + 12.dp).coerceAtMost(maxHeight * 0.68f) else if (layout == PlayerTheme.Vinyl) minOf(maxWidth * 1.28f, maxHeight * .63f) else (maxHeight - 416.dp).coerceIn(220.dp, maxOf(220.dp, maxWidth * 1.16f))
    val availableHeight = maxHeight
    val deck = if (wide) 0.dp else maxHeight - hero
    val side = maxOf(hero, pane)
@@ -489,7 +422,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
       cubicTo(wPx * .35f, leftY - rise * .04f, wPx * .72f, leftY - rise * .22f, wPx, rightY)
      }
     }
-    val playingFrom = "Playing from " + p.album.ifBlank {
+    val playingFrom = if (videoLayout && videoNotice == null) "Playing from Music videos" else "Playing from " + p.album.ifBlank {
     if (p.currentId?.startsWith("ytm:") == true) "YouTube Music"
     else if (p.currentId?.startsWith("qobuz:") == true) "Qobuz"
     else if (p.currentId?.startsWith("addon:") == true) "Addon"
@@ -518,14 +451,18 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
     // Artwork breath (spec §8.2): full size playing, eased down paused.
     val breathScale by animateFloatAsState(if (reducedMotion || p.playing) 1f else .89f,
      com.sonora.ui.theme.SonoraMotion.springFluid<Float>(), label = "artwork breath")
-    // Hi-Res badge follows the same rule as the library cards, with live
-    // source diagnostics as fallback for streamed tracks whose local Track
-    // row has no sample rate / bit depth recorded.
-    val hiResNow = track?.let {
-      com.sonora.ui.isHiResFlac(it.mimeType, it.bitDepth, it.sampleRate)
-    } == true || signal.source?.let {
-      com.sonora.ui.isHiResFlac(it.mimeType, it.bitsPerSample, it.sampleRate)
-    } == true
+    // Hi-Res badge (right side of the artwork, every layout): combine the
+    // evidence from the local Track row and the live source diagnostics.
+    // Streamed tracks often carry the rate on one side and the depth on
+    // the other (or a null depth), so checking either source alone with
+    // the strict library rule missed genuinely Hi-Res tracks everywhere.
+    val hiResRate = maxOf(track?.sampleRate ?: 0, signal.source?.sampleRate ?: 0)
+    val hiResDepth = maxOf(track?.bitDepth ?: 0, signal.source?.bitsPerSample ?: 0)
+    val hiResFlac = listOfNotNull(track?.mimeType, signal.source?.mimeType)
+      .any { it.substringBefore(';').trim().lowercase().contains("flac") }
+    val hiResNow = hiResRate >= 96_000 &&
+      (hiResDepth >= 24 || (hiResFlac && hiResDepth == 0)) &&
+      (hiResFlac || hiResDepth >= 24)
     if (curved) Box(Modifier.width(pane).height(hero)) {
      val seamClip = remember(artSeamPath) {
       androidx.compose.ui.graphics.Path().apply {
@@ -557,10 +494,16 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
        .semantics { contentDescription = "Now Playing artwork"; stateDescription = layout.name },
        alignment = if (wide) Alignment.TopCenter else Alignment.Center)
      }
-     if (hiResNow) HiResMark(Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 56.dp).then(controls))
+     if (hiResNow) HiResMark(Modifier.align(Alignment.TopEnd).padding(end = 16.dp, top = 84.dp).then(controls))
      // Keep drawing and hit testing in artwork coordinates, above the sharp cover.
      PosterCurvedSeekbar(p.currentId, p.durationMs, positionMs, onSeek, Modifier.matchParentSize().then(controls), artSeamPath, wide)
-     } else if (poster) Spacer(Modifier.width(pane).height(hero)) else Box(Modifier.width(pane).height(hero)) {
+       } else if (poster) Box(Modifier.width(pane).height(hero)) {
+        if (hiResNow && layout != PlayerTheme.Default) HiResMark(
+       if (layout == PlayerTheme.Vinyl) Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 56.dp, end = 16.dp).then(controls)
+       else Modifier.align(Alignment.TopEnd).padding(end = 16.dp, top = 84.dp).then(controls)
+      )
+       } else if (layout == PlayerTheme.Cassette && !wide) Spacer(Modifier.width(pane).height(hero))
+       else Box(Modifier.width(pane).height(hero)) {
       if (wideDefault && artwork.wash != null && !reducedMotion) {
        PlayerCover(artwork.wash, Modifier.matchParentSize().graphicsLayer {
         alpha = motion.progress * .82f
@@ -593,7 +536,10 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
       // The shared PlayerBackdrop owns readability scrims. Keeping a second
       // top gradient on the sharp cover creates the dark band/seam reported
       // above bright artwork.
-      if (hiResNow) HiResMark(Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 56.dp).then(controls))
+      if (hiResNow && layout != PlayerTheme.Default) HiResMark(
+       if (layout == PlayerTheme.Vinyl) Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 56.dp, end = 16.dp).then(controls)
+       else Modifier.align(Alignment.TopEnd).padding(end = 16.dp, top = 84.dp).then(controls)
+      )
      }
     }
    }
@@ -692,15 +638,26 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
     }
 
    val panel: @Composable () -> Unit = {
-    val panelSize = if (widePoster) Modifier.fillMaxHeight().verticalScroll(scroll)
+    val panelSize = if (videoLayout) Modifier.fillMaxHeight() else if (widePoster) Modifier.fillMaxHeight().verticalScroll(scroll)
      else Modifier.heightIn(min=deck.coerceAtLeast(0.dp))
     Column(Modifier.fillMaxWidth().then(panelSize).then(controls)
-     .padding(horizontal=if (poster) 20.dp else if (wide || layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette) 16.dp else 28.dp)
+     // Portrait Poster only: gentle lower-half scrim behind metadata/
+      // lyrics/footer so white type stays crisp on bright pastel covers.
+      // BEFORE the horizontal padding so it spans the full panel width
+      // (after padding it inset into a visible hard-edged rectangle).
+      .then(if (false) Modifier.drawWithCache {
+       onDrawBehind {
+        drawRect(Brush.verticalGradient(
+         0f to Color.Transparent, .35f to Color.Transparent,
+         1f to Color.Black.copy(alpha = .28f), startY = 0f, endY = size.height * 1.12f))
+       }
+      } else Modifier)
+      .padding(horizontal=if (poster) 20.dp else if (wide || layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette) 16.dp else 28.dp)
      .padding(bottom=if (widePoster) 2.dp else 8.dp),verticalArrangement=Arrangement.SpaceBetween) {
     val source=signal.source
     val format=if(source!=null && source.sampleRate>0) buildList {
-      add(source.mimeType?.substringAfter('/')?.uppercase() ?: "Audio");source.bitsPerSample?.let {add("$it-bit")};add(rateLabel(source.sampleRate) + if (source.sampleRate % 1000 == 0) ".0 kHz" else " kHz")
-     track?.bitrate?.let {add("$it kbps")};add(when(source.channels) {1->"Mono";2->"Stereo";else->"${source.channels}ch"})
+      add(if (videoLayout) videoAudioCodec(source.mimeType) else source.mimeType?.substringAfter('/')?.uppercase() ?: "Audio");source.bitsPerSample?.let {add("$it-bit")};add(rateLabel(source.sampleRate) + if (source.sampleRate % 1000 == 0) ".0 kHz" else " kHz")
+     (videoState?.audioKbps?.toLong() ?: track?.bitrate)?.let {add("$it kbps")};add(when(source.channels) {1->"Mono";2->"Stereo";else->"${source.channels}ch"})
     }.joinToString(" · ") else track?.formatLabel() ?: "Format unavailable"
     val specs: @Composable () -> Unit = {
      if(showTechnicalSpecs) Text(format,Modifier.fillMaxWidth().padding(end=if (rail && !poster) 68.dp else 0.dp).clickable { section=2 }.padding(vertical=4.dp),
@@ -723,7 +680,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
        Column {
         val reveal = if (poster && !reducedMotion) rememberPosterReveal() else null
         var titleOverflow by remember(title) { mutableStateOf(false) }
-         Text(title, Modifier.then(if(titleOverflow) Modifier.textRightEdgeFade() else Modifier).posterLine(reveal, false).basicMarquee(),
+         Text(title, Modifier.then(if(videoLayout) Modifier.videoTitleFade() else if(titleOverflow) Modifier.textRightEdgeFade() else Modifier).posterLine(reveal, false).basicMarquee(),
           style=if (poster && !wide) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleLarge, fontWeight=FontWeight.Bold,
             fontSize=if (poster) 21.sp else if (wideVinyl || layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette) 22.sp else 20.sp,
            maxLines=1, color=white,
@@ -736,7 +693,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
         }
       }
      }
-     if (!wide && !rail && !poster) { favorite(); more() }
+     if ((!wide || videoLayout) && !rail && !poster) { favorite(); more() }
     }
      }
      if (widePoster) {
@@ -752,30 +709,55 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
       sideButtons()
      } else if (poster) {
        val panelTop = hero - 28.dp
-       val metadataDy = ((availableHeight * .47f + 16.dp) - panelTop).coerceAtLeast(8.dp)
+       // Portrait Poster only: the elapsed label is drawn 8dp below the
+        // curve's left end (leftY = .47 * availableHeight in portrait) and
+        // is ~20dp tall. Keep the title at least 22dp below that label's
+        // bottom edge instead of the old fixed 16dp below the curve point,
+        // which put the title inside the timestamp's own box.
+        val metadataDy = ((availableHeight * .47f + 8.dp + 20.dp + 22.dp) - panelTop).coerceAtLeast(28.dp)
+        // Specs -> lyrics breathing room, gently clamped on short screens.
+        val lyricsGap = (availableHeight * .02f).coerceIn(12.dp, 20.dp)
        val railDy = ((availableHeight * .39f + 12.dp) - panelTop).coerceAtLeast(0.dp)
        Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.Top) {
        // Left column matches the rail's 292dp (6 x 42dp buttons + 8dp gaps):
         // title block centred on the "..." button, lyrics top-aligned with
         // the pause button, so text and rail read as one grid.
         Box(Modifier.weight(1f).height(292.dp).padding(end=12.dp)) {
-         Column(Modifier.align(Alignment.TopStart).offset(y = metadataDy)) {
+         Column(Modifier.align(Alignment.TopStart).fillMaxSize()) {
+           // The flexible space lives ABOVE the metadata block (below the
+           // curve/timestamp), never between metadata and lyrics.
+           Spacer(Modifier.height(metadataDy))
           metadata()
           specs()
           replayGain()
+          Spacer(Modifier.height(lyricsGap))
+          posterLyrics(Modifier.fillMaxWidth())
          }
-         posterLyrics(Modifier.align(Alignment.TopStart).offset(y = 200.dp).fillMaxWidth())
         }
        Box(Modifier.padding(top = railDy)) { posterRail() }
       }
       Spacer(Modifier.height(10.dp))
      } else {
-      specs()
-      replayGain()
+      if (!(layout == PlayerTheme.Cassette && !wide)) {
+       specs()
+       replayGain()
+      }
       metadata()
      }
      if (!widePoster) Column {
-      if(!curved && (lines.isNotEmpty() || (rail && (layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette)))) {
+       if (layout == PlayerTheme.Cassette && !wide && showTechnicalSpecs) {
+        Text(
+         format,
+         Modifier.fillMaxWidth().clickable { section = 2 }.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
+         style = MaterialTheme.typography.labelSmall,
+         color = white.copy(alpha = .62f),
+         textAlign = TextAlign.Center,
+         maxLines = 1,
+         overflow = TextOverflow.Ellipsis,
+        )
+        replayGain()
+       }
+       if(!curved && (lines.isNotEmpty() || (rail && (layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette)))) {
          Row(Modifier.fillMaxWidth().padding(end=if (rail && !poster) 68.dp else 0.dp).clickable { section=1 }
         .padding(vertical=if (wide) 6.dp else 10.dp), verticalAlignment=Alignment.CenterVertically,
         horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -784,7 +766,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
         Text("\u203a", color=muted, style=MaterialTheme.typography.bodyMedium)
        }
       }
-       if (wide && !rail) {
+       if (wide && !rail && !videoLayout) {
        Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.SpaceEvenly) {
        transport()
        favorite(); more(); rotateButton()
@@ -797,7 +779,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
       }
      } else if (!poster) PlayerProgress(p.currentId, p.durationMs, positionMs, onSeek, tint=white)
     }
-    if (!wide && !rail) Row(Modifier.fillMaxWidth().padding(horizontal=10.dp, vertical=4.dp),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically) {
+    if ((!wide || videoLayout) && !rail) Row(Modifier.fillMaxWidth().padding(horizontal=10.dp, vertical=4.dp),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically) {
      SkipButton(Symbol.Previous, onPrevious, 34.dp, Modifier.size(58.dp))
      IconButton(onToggle,Modifier.size(72.dp).semantics {contentDescription=if(p.playing) "Pause playback" else "Start playback"}) {Glyph(if(p.playing) Symbol.Pause else Symbol.Play,Modifier.size(48.dp))}
      SkipButton(Symbol.Next, onNext, 34.dp, Modifier.size(58.dp))
@@ -813,7 +795,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
       Box(Modifier.weight(1f), contentAlignment=Alignment.Center) { SymbolButton(Symbol.Queue,"Up Next queue",{section=3}) }
      }
      val outputLabel = if (signal.activeDevice() != null) signal.outputName() else "• Output unverified"
-     Text(outputLabel, Modifier.align(Alignment.CenterHorizontally).clickable { section=4 }.padding(horizontal=8.dp),
+     Text(if (videoEngine != null) "$outputLabel · Media3 (not Direct USB)" else outputLabel, Modifier.align(Alignment.CenterHorizontally).clickable { section=4 }.padding(horizontal=8.dp),
       style=MaterialTheme.typography.labelSmall, color=muted, maxLines=1, overflow=TextOverflow.Ellipsis)
     }
     if(p.buffering) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -835,7 +817,40 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
       RailAction(Symbol.Next, "Next track", onNext, size = 42.dp)
      }
     }
-    if (wide) {
+    if (videoLayout) {
+     VideoModeSurface(videoEngine, videoState, bitmap, p, videoNotice, fullscreen, { fullscreen = it },
+      onToggle, positionMs, onSeek, scroll, panel)
+    } else if (wide && layout == PlayerTheme.Cassette) {
+     val specLine = signal.source?.takeIf { it.sampleRate > 0 }?.let { s ->
+      buildList {
+       add(s.mimeType?.substringAfter('/')?.uppercase() ?: "Audio")
+       s.bitsPerSample?.let { add("$it-bit") }
+       add(rateLabel(s.sampleRate) + if (s.sampleRate % 1000 == 0) ".0 kHz" else " kHz")
+      }.joinToString(" · ")
+     } ?: track?.formatLabel() ?: "Format unavailable"
+     CassetteLandscapeDeck(
+      title = p.title,
+      artist = p.artist,
+      specLine = specLine,
+      cover = bitmap,
+      wash = artwork.wash,
+      accent = palette.accent,
+      playing = p.playing,
+      liked = liked,
+      positionMsProvider = positionMs,
+      durationMs = p.durationMs,
+      onToggle = onToggle,
+      onSeek = onSeek,
+      onPrevious = onPrevious,
+      onNext = onNext,
+      onFavorite = onFavorite,
+      onExit = dismiss,
+      onLayoutSwitch = { styles = true },
+      onOpenLyrics = { section = 1 },
+      onOpenOutput = { section = 2 },
+      onOpenQueue = { section = 3 },
+     )
+    } else if (wide) {
      Box(Modifier.fillMaxSize()) {
      Row(Modifier.fillMaxSize()) {
      cover()
@@ -847,10 +862,22 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
        .padding(end = 14.dp).then(controls)) { railButtons() }
      }
    } else {
+    if (layout == PlayerTheme.Cassette && !wide) ReelDeck(
+     cover = bitmap, playing = p.playing, positionMsProvider = positionMs, durationMs = p.durationMs, onSeek = onSeek,
+     modifier = Modifier.matchParentSize(),
+     tint = if (dynamicArtworkTint) androidx.compose.ui.graphics.lerp(palette.container,palette.accent,.32f).copy(alpha=.07f) else Color.Transparent,
+    )
     if (poster && !curved) Box(Modifier.matchParentSize().then(if (reducedMotion) Modifier else Modifier.dockedCover(motion, null)).semantics { contentDescription = "Now Playing artwork"; stateDescription = layout.name }) {
      PlayerCover(bitmap, Modifier.matchParentSize())
     }
-     Box(Modifier.fillMaxSize().verticalScroll(scroll)) {
+     Box(Modifier.fillMaxSize().then(if (poster) Modifier.drawWithCache {
+      val scrim = Brush.verticalGradient(
+       0f to Color.Transparent,
+       0.48f to Color.Transparent,
+       0.78f to Color.Black.copy(alpha = 0.06f),
+       1f to Color.Black.copy(alpha = 0.13f))
+      onDrawBehind { drawRect(scrim) }
+     } else Modifier).verticalScroll(scroll)) {
       Column {
        cover()
        Box(Modifier.fillMaxWidth().offset(y=if (poster) (-28).dp else 0.dp)) { panel() }
@@ -859,12 +886,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
         .padding(top = if (layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette) (hero - 120.dp).coerceAtLeast(120.dp) else 12.dp, end = 14.dp).then(controls)) { railButtons() }
     }
    }
-    if (layout == PlayerTheme.Video && theme == PlayerTheme.Video) {
-     video?.let { session ->
-      key(session) { VideoModeSurface(session, p.title, p.artist, p.durationMs, onPrevious, onNext) }
-     }
-    }
-    Column(Modifier.width(if (wide && (layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette)) maxWidth - pane else pane).align(if (wide && layout == PlayerTheme.Vinyl) Alignment.TopEnd else Alignment.TopStart).then(controls),
+    if (!fullscreen) Column(Modifier.width(if (wide && (layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette)) maxWidth - pane else pane).align(if (wide && layout == PlayerTheme.Vinyl) Alignment.TopEnd else Alignment.TopStart).then(controls),
      horizontalAlignment=Alignment.CenterHorizontally) {
      Box(Modifier.fillMaxWidth().statusBarsPadding().height(24.dp),contentAlignment=Alignment.Center) {
       Box(Modifier.width(36.dp).height(4.dp).clip(CircleShape).background(white.copy(alpha=.28f)))
@@ -882,8 +904,16 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
       if (layout == PlayerTheme.Default || layout == PlayerTheme.Video) {
        var playingFromOverflow by remember(playingFrom) { mutableStateOf(false) }
        Text(playingFrom,Modifier.weight(1f).padding(horizontal=8.dp).then(if(playingFromOverflow) Modifier.textRightEdgeFade() else Modifier),
-        style=MaterialTheme.typography.labelMedium.copy(shadow=androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha=.45f), Offset(0f,2f), 8f)),
+        style=MaterialTheme.typography.labelMedium.copy(shadow=androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha=.60f), Offset(0f,1.5f), 10f)),
         maxLines=1,overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center,color=muted,onTextLayout={playingFromOverflow=it.didOverflowWidth})
+       val headerHiResRate = maxOf(track?.sampleRate ?: 0, signal.source?.sampleRate ?: 0)
+       val headerHiResDepth = maxOf(track?.bitDepth ?: 0, signal.source?.bitsPerSample ?: 0)
+       val headerHiResFlac = listOfNotNull(track?.mimeType, signal.source?.mimeType)
+        .any { it.substringBefore(';').trim().lowercase().contains("flac") }
+       if (layout == PlayerTheme.Default && headerHiResRate >= 96_000 &&
+        (headerHiResDepth >= 24 || (headerHiResFlac && headerHiResDepth == 0)) &&
+        (headerHiResFlac || headerHiResDepth >= 24)
+       ) HiResMark(Modifier.padding(end = 8.dp))
        IconButton({ styles = true }, Modifier.size(48.dp).frostedCircle().semantics { contentDescription = "Player layout" }) {
          Glyph(Symbol.Album, Modifier.size(21.dp))
         }
@@ -897,9 +927,9 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
   }
  }
  }
-  if(styles) PlayerThemeSheet(theme, bitmap, p.title, p.artist, videoAvailable, { styles=false }) { styles=false; selectPlayerTheme(it) }
- if(section==2) SignalPathSheet(signal,backend,onBackend,track?.bitrate) { section=0 }
-  if(section==4) AudioOutputSheet(signal,backend,onBackend,track?.bitrate) { section=0 }
+  if(styles) PlayerThemeSheet(theme, bitmap, p.title, p.artist, videoNotice, { styles=false }) { styles=false; onTheme(it) }
+ if(section==2) SignalPathSheet(signal,onBackend,track?.bitrate) { section=0 }
+  if(section==4) AudioOutputSheet(signal,onBackend,track?.bitrate) { section=0 }
 }
 
 

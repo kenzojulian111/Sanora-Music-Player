@@ -34,3 +34,4 @@
 # Gson models are only accessed reflectively in a few spots; keep our DTOs.
 -keep class com.sonora.addon.** { *; }
 -keep class com.sonora.ytm.** { *; }
+-keep class com.sonora.data.Track { *; }

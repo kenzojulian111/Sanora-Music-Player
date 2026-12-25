@@ -31,7 +31,10 @@ import androidx.compose.ui.layout.onSizeChanged
 import kotlin.math.ln
 import kotlin.math.roundToInt
 
-private fun Double.label() = String.format(Locale.ROOT,"%.2f",this)
+private fun Double.label(): String {
+    val clean = if (kotlin.math.abs(this) < 0.005) 0.0 else this
+    return String.format(Locale.ROOT, "%.2f", clean)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -122,7 +125,7 @@ fun SquigEqualizerSheet(signal:AudioSignalPathDiagnostics, close:()->Unit) {
     }
     ModalBottomSheet(onDismissRequest=close,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),containerColor=Color(0xFF111113)) {
         Column(Modifier.fillMaxWidth().padding(horizontal=18.dp).imePadding(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            Text("AutoEQ Studio",style=MaterialTheme.typography.headlineMedium)
+            Text("EQ Advanced",style=MaterialTheme.typography.headlineMedium)
             Text(if(ready) signal.outputName()+" · $rate Hz" else "Preview · $rate Hz · Play native FLAC to save",style=MaterialTheme.typography.bodySmall)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                 listOf("Brands","Models","Equalizer").forEachIndexed { i,label -> FilterChip(tab==i,{tab=i},{Text(label)}) }
@@ -299,7 +302,8 @@ private fun Plot(input:Measurement?,target:Measurement?,response:EqResponse,filt
     Text(summary,style=MaterialTheme.typography.bodySmall)
     BoxWithConstraints(
         Modifier.fillMaxWidth().height(252.dp)
-            .background(Color.White, RoundedCornerShape(10.dp))
+            .background(Color(0xFF0E0F14), RoundedCornerShape(14.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
             .graphicsLayer { clip = true }
             .semantics { contentDescription = summary }
     ) {

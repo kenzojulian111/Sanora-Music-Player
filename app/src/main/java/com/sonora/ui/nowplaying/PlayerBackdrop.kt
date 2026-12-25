@@ -34,13 +34,16 @@ internal data class PlayerArtwork(
     val topLuminance: Float = 0f,
 ) {
     companion object {
-        private val cache = android.util.LruCache<Int, PlayerArtwork>(24)
+        private val cache = android.util.LruCache<Int, PlayerArtwork>(3)
         fun from(cover: Bitmap): PlayerArtwork {
             val generation = cover.generationId
             return cache.get(generation) ?: sample(cover).also { cache.put(generation, it) }
         }
 
-        private fun sample(cover: Bitmap): PlayerArtwork {
+        fun paletteFor(cover: Bitmap): ArtworkPalette =
+            cache.get(cover.generationId)?.palette ?: samplePalette(cover) ?: ArtworkPalette.Neutral
+
+        private fun samplePalette(cover: Bitmap): ArtworkPalette? {
             // Vote by hue so opposite colours on a cover don't average to grey.
             val sample = cover.scale(32, 32)
             val pixels = IntArray(32 * 32)
@@ -55,8 +58,13 @@ internal data class PlayerArtwork(
                 }
             }
             val hue = votes.indices.maxBy { votes[it] }
-            if (votes[hue] < 5f) return PlayerArtwork()
+            if (votes[hue] < 5f) return null
             val seed = ColorUtils.HSLToColor(floatArrayOf(hue * 15f, .72f, .5f))
+            return ArtworkPalette.from(Color(seed))
+        }
+
+        private fun sample(cover: Bitmap): PlayerArtwork {
+            val palette = samplePalette(cover) ?: return PlayerArtwork()
             // Full-bleed backdrop wash: 96px downscale + two separable box-blur
             // passes (off the main thread via the caller's dispatcher), cached
             // per track by generationId above. Upscaled 1.25x at draw time so
@@ -81,7 +89,7 @@ internal data class PlayerArtwork(
                 topCount++
             }
             val topLuminance = if (topCount > 0) (topSum / topCount / 255.0).toFloat() else 0f
-            return PlayerArtwork(ArtworkPalette.from(Color(seed)), wash, bottomLuminance, topLuminance)
+            return PlayerArtwork(palette, wash, bottomLuminance, topLuminance)
         }
     }
 }

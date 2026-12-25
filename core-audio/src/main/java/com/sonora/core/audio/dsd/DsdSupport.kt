@@ -32,7 +32,7 @@ data class DsdInfo(
 ) {
     /** PCM rate a DoP carrier needs for this DSD rate (16 DSD bits per word). */
     val dopCarrierRate: Int get() = sampleRate / 16
-    val valid: Boolean get() = sampleRate in SUPPORTED_DSD_RATES && channels in 1..8 && dataLength >= 0 &&
+    val valid: Boolean get() = sampleRate in SUPPORTED_DSD_RATES && channels in 1..2 && dataLength >= 0 &&
         dataOffset >= 0 && (!isDsf || bitsPerSample == 1 && blockSizePerChannel > 0)
 
     companion object {
@@ -63,8 +63,13 @@ object DsdHeader {
         val block = le32(b, 72)
         if (tag(b, 80) != "data") return null
         val length = le64(b, 84)
+        // DSF layout: 28-byte DSD chunk + 52-byte fmt chunk = 80, but the
+        // "data" chunk header sits at 80..92. Data starts at 92, however the
+        // chunk may be preceded by extra metadata chunks; the header buffer
+        // only carries the first KiB, so scan to the file's own size if the
+        // declared length is unusable — never invent a truncated length.
         return DsdInfo(rate, channels, bits, isDsf = true, dataOffset = 92,
-            dataLength = if (length > 0) length else b.size - 92L, blockSizePerChannel = block)
+            dataLength = if (length > 0) length else 0L, blockSizePerChannel = block)
     }
 
     private fun parseDff(b: ByteArray): DsdInfo? {
@@ -185,6 +190,8 @@ class DopPacker(private val channels: Int) {
         for (ch in 0 until channels) {
             val first = dsd[offset + ch].toInt() and 0xff
             val second = dsd[offset + channels + ch].toInt() and 0xff
+            // DoP word little-endian (matches push()): low=second byte,
+            // mid=first byte (earliest DSD byte), top=marker.
             frame[ch * 3] = second.toByte()
             frame[ch * 3 + 1] = first.toByte()
             frame[ch * 3 + 2] = frameMarker.toByte()

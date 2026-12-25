@@ -30,7 +30,7 @@ internal fun writeSignalPng(text:String, out:OutputStream) {
 }
 
 @Composable
-internal fun ExportSignal(report:PipelineReport) {
+internal fun ExportSignal(report: () -> PipelineReport) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var frozen by rememberSaveable { mutableStateOf<String?>(null) }
@@ -49,7 +49,7 @@ internal fun ExportSignal(report:PipelineReport) {
         }
     }
     OutlinedButton(onClick={
-        frozen = redactSensitive(report.exportText(BuildConfig.VERSION_NAME))
+        frozen = redactSensitive(report().exportText(BuildConfig.VERSION_NAME))
         picker.launch("SONORA-Signal-Path.png")
     }) { Text("Export snapshot · PNG") }
 }

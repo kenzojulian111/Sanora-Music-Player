@@ -23,8 +23,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.Role
 import com.sonora.data.Track
-import com.sonora.data.DownloadState
-import com.sonora.data.DownloadStage
 import com.sonora.data.DownloadTracker
 import com.sonora.player.LibraryState
 import com.sonora.ui.*
@@ -45,28 +43,25 @@ import com.sonora.ui.theme.LocalPureAmoled
 import com.sonora.ui.theme.LocalReducedEffects
 import com.sonora.ui.theme.SonoraTokens
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryHome(
     library: LibraryState, onSection: (Int) -> Unit, onLiked: () -> Unit,
     onPlaylist: (String) -> Unit, onCreate: () -> Unit, onShowAll: () -> Unit,
     onImportedPlay: (Track) -> Unit,
     onHistory: () -> Unit, onProfile: () -> Unit, profileName: String = "Local Listener", profileAvatar: String? = null,
+    ytm: com.sonora.player.YtmLibraryUiState = com.sonora.player.YtmLibraryUiState(),
+    onYtm: (String) -> Unit = {}, onRefreshYtm: () -> Unit = {}, onLegacy: (String) -> Unit = {},
 ) {
     val insights = remember(library.tracks, library.history) { listeningInsights(library.tracks, library.history) }
     val playlists = remember(library.playlists) { library.playlists.sortedByDescending { it.pinned } }
     val context = LocalContext.current.applicationContext
-    val downloadTracker = remember(context) { DownloadTracker.get(context) }
-    val downloads by downloadTracker.downloads.collectAsStateWithLifecycle(emptyMap<String, DownloadState>())
-    val activeDownloads = downloads.values.filter { it.stage is DownloadStage.Queued || it.stage is DownloadStage.Downloading || it.stage == DownloadStage.Remuxing }
-    val downloadProgress = activeDownloads.mapNotNull {
-        it.stage.takeIf { it is DownloadStage.Downloading } as? DownloadStage.Downloading
-    }.maxOfOrNull { it.percent } ?: 0f
-    val downloadActive = activeDownloads.isNotEmpty()
+    val importDao = remember(context) { com.sonora.data.LibraryDatabase.get(context).imports() }
+    val legacy by remember(importDao) { importDao.observePlaylists() }.collectAsStateWithLifecycle(emptyList())
     val counts = remember(library.tracks, library.folders) {
         listOf(library.tracks.size, library.tracks.distinctBy(::albumKey).size,
             library.tracks.distinctBy { it.artist }.size, library.folders.size,
-            library.tracks.filter { it.endFrame != null }.distinctBy(::albumKey).size,
-            library.tracks.count { it.folder == "Music/SONORA" || it.folder.startsWith("content://") })
+            library.tracks.filter { it.endFrame != null }.distinctBy(::albumKey).size)
     }
     val heroTrack = insights.song?.track ?: library.tracks.firstOrNull()
     val heroCover = rememberCoverBitmap(heroTrack, 96)
@@ -76,6 +71,7 @@ fun LibraryHome(
     val bloomColor = heroArt?.let { SonoraTokens.clampBloomColor(it.palette.surface) } ?: SonoraTokens.Canvas
     val pureAmoled = LocalPureAmoled.current
     val reducedEffects = LocalReducedEffects.current
+    androidx.compose.material3.pulltorefresh.PullToRefreshBox(ytm.loading, onRefreshYtm, Modifier.fillMaxSize()) {
     Box(Modifier.fillMaxSize()) {
      if (!pureAmoled && !reducedEffects) Box(Modifier.fillMaxSize().background(Brush.radialGradient(listOf(bloomColor.copy(alpha = .10f), Color.Transparent), center = Offset(x = 900f, y = 0f), radius = 900f)))
     LazyColumn(
@@ -161,6 +157,9 @@ fun LibraryHome(
                         enter = expandVertically(animationSpec = tween(300, delayMillis = index * 50))
                             + fadeIn(animationSpec = tween(200, delayMillis = index * 50))
                     ) {
+                        val tracker = if (isDownloads) remember(context) { DownloadTracker.get(context) } else null
+                        val count = if (tracker != null) tracker.completed.collectAsStateWithLifecycle(0).value else counts[section]
+                        val progress = tracker?.activeProgress?.collectAsStateWithLifecycle(null)?.value
                         Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).clickable { onSection(section) },
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             CompositionLocalProvider(LocalContentColor provides if (section == 5) Color(0xFFE3C57E) else MaterialTheme.colorScheme.primary) {
@@ -168,19 +167,19 @@ fun LibraryHome(
                             }
                             Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
                             CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) {
-                                if (isDownloads && downloadActive) {
+                                if (progress != null) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text("${downloadProgress.toInt()}%", style = MaterialTheme.typography.labelLarge, color = Color(0xFFE3C57E))
-                                        Text("· ${counts[section]}", style = MaterialTheme.typography.labelLarge)
+                                        Text("$progress%", style = MaterialTheme.typography.labelLarge, color = Color(0xFFE3C57E))
+                                        Text("· $count", style = MaterialTheme.typography.labelLarge)
                                         Glyph(Symbol.Chevron, Modifier.size(16.dp))
                                     }
                                 } else {
-                                    Text(counts[section].toString(), style = MaterialTheme.typography.labelLarge)
+                                    Text(count.toString(), style = MaterialTheme.typography.labelLarge)
                                     Glyph(Symbol.Chevron, Modifier.size(16.dp))
                                 }
                             }
                         }
-                        if (isDownloads && downloadActive) {
+                        if (progress != null) {
                             Box(Modifier.fillMaxWidth().padding(start = 40.dp).height(2.dp).background(Color(0xFFE3C57E)))
                         } else if (section != 4) {
                             HorizontalDivider(Modifier.padding(start = 40.dp), thickness = .5.dp, color = Color.White.copy(alpha = .12f))
@@ -193,15 +192,23 @@ fun LibraryHome(
             Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Made by you", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 TextButton(onShowAll) { Text("Show all", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                SymbolButton(Symbol.Plus, "Create local playlist", onCreate)
+                SymbolButton(Symbol.Plus, "Playlist actions", onCreate)
             }
+            ytm.error?.let { Text(it, Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = Color(0xFFE3C57E)) }
             LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 item {
-                    PlaylistCard("Liked Music", library.tracks.filter { it.id in library.favorites }, onLiked, Modifier.width(156.dp), liked = true)
+                    PlaylistCard("Liked Music", library.tracks.filter { it.id in library.favorites }, onLiked, Modifier.width(156.dp), liked = true, countOverride = if (ytm.accountKey != null) ytm.likedCount else null, subtitleOverride = if (ytm.accountKey != null && ytm.likedCount == null) "YTM - Count unavailable" else null)
+                }
+                items(ytm.cachedPlaylists, key = { "ytm:" + it.browseId }) { playlist ->
+                    YtmPlaylistCard(playlist, { onYtm(playlist.browseId) }, Modifier.width(156.dp))
                 }
                 items(playlists, key = { it.id }) { playlist ->
                     PlaylistCard(playlist.name, library.playlistSongs(playlist.id), { onPlaylist(playlist.id) },
-                        Modifier.width(156.dp).animateItem(), pinned = playlist.pinned)
+                        Modifier.width(156.dp).animateItem(), pinned = playlist.pinned, coverUrl = playlist.coverUrl, origin = playlist.origin)
+                }
+                items(legacy, key = { "legacy:" + it.playlistId }) { playlist ->
+                    PlaylistCard(playlist.title, emptyList(), { onLegacy(playlist.playlistId) }, Modifier.width(156.dp),
+                        coverUrl = playlist.coverUrl, origin = "Imported from Spotify", countOverride = playlist.trackCount)
                 }
                 item {
                     Column(Modifier.width(156.dp).clickable(onClick = onCreate), verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -214,6 +221,7 @@ fun LibraryHome(
                 }
             }
         }
+    }
     }
     }
 }
@@ -238,16 +246,19 @@ private fun BentoTile(modifier: Modifier, onClick: () -> Unit, content: @Composa
 }
 
 @Composable
-fun PlaylistCard(name: String, tracks: List<Track>, onClick: () -> Unit, modifier: Modifier = Modifier, liked: Boolean = false, pinned: Boolean = false) {
+fun PlaylistCard(name: String, tracks: List<Track>, onClick: () -> Unit, modifier: Modifier = Modifier, liked: Boolean = false, pinned: Boolean = false, countOverride: Int? = null, coverUrl: String? = null, origin: String? = null, subtitleOverride: String? = null) {
     Column(modifier.clickable(onClick = onClick), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF211C24))) {
-            PlaylistCollage(tracks, Modifier.fillMaxSize())
+            if (coverUrl != null) coil.compose.AsyncImage(rememberLibraryArtwork(coverUrl, CoverSize.Card), null,
+                Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            else PlaylistCollage(tracks, Modifier.fillMaxSize())
             if (liked || pinned) Surface(Modifier.align(Alignment.BottomEnd).padding(9.dp), shape = CircleShape, color = Color.Black.copy(alpha = .65f)) {
                 Glyph(if (liked) Symbol.Star else Symbol.Pin, Modifier.padding(8.dp).size(18.dp))
             }
         }
         Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text("${tracks.size} tracks${if (pinned) " · Pinned" else ""}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("${countOverride ?: tracks.size} tracks${if (pinned) " · Pinned" else ""}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        origin?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = Color(0xFFE3C57E), maxLines = 1, overflow = TextOverflow.Ellipsis) }
     }
 }
 

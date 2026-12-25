@@ -7,6 +7,7 @@ import com.sonora.qobuz.*
 import com.sonora.ytm.YtmAuthStore
 import com.sonora.ytm.YtmInnerTubeClient
 import com.sonora.ytm.YtmParser
+import com.sonora.ytm.YtmSong
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 
@@ -73,9 +74,9 @@ internal class PlaylistImports(context: Context) {
                 Track("qobuz:$id", "qobuz://track/$id", row.title, row.artist, row.album.orEmpty(),
                     row.durationMs, "audio/flac", row.artworkUrl)
             }
-            "YTM_OPUS" -> target.removePrefix("ytm:").takeIf { it.isNotBlank() }?.let { videoId ->
-                Track("ytm:$videoId", "ytm://watch/$videoId", row.title, row.artist, row.album.orEmpty(),
-                    row.durationMs, null, row.artworkUrl)
+            "YTM_OPUS", "YTM_OMV" -> target.removePrefix("ytm:").takeIf { it.isNotBlank() }?.let { videoId ->
+                YtmSong(videoId, row.title, row.artist, row.album.orEmpty(), row.durationMs, row.artworkUrl,
+                    isVideo = result.resolvedOrigin == "YTM_OMV").toTrack()
             }
             "ADDON" -> target.removePrefix("addon:").let { rest ->
                 val configId = rest.substringBefore(":")

@@ -63,7 +63,7 @@ fun LibraryBrowseScreen(
         "ytm" -> ytmBrowseState.title.ifBlank { "YouTube Music" }
         else -> selection.orEmpty()
     }
-    val displayed = remember(destination, selection, query, searchResults, library.tracks, library.favorites, library.playlistTracks, ytmBrowseState.songs) {
+    val displayed = remember(destination, selection, query, searchResults, library.tracks, library.favorites, library.playlistTracks, library.downloads, ytmBrowseState.songs) {
         val tracks = when (destination) {
             "ytm" -> ytmBrowseState.songs.map { it.toTrack() }
             "liked" -> library.tracks.filter { it.id in library.favorites }
@@ -75,7 +75,7 @@ fun LibraryBrowseScreen(
             "artist" -> library.tracks.filter { it.artist == selection }
             "folder" -> library.tracks.filter { it.folder == selection }
             "cue" -> library.tracks.filter { it.endFrame != null }
-            "downloads" -> library.tracks.filter { it.folder == "Music/SONORA" || it.folder.startsWith("content://") }
+            "downloads" -> com.sonora.data.downloadedTracks(library.tracks, library.downloads)
             // Streamed plays are registered in the library only so Recents,
             // Replay and search can count them; keep them out of the local
             // browse lists (tracks/albums/artists/cue share this branch).
@@ -99,7 +99,9 @@ fun LibraryBrowseScreen(
         else emptyList()
     }
     val hiResAlbums = remember(groups) { groups.filter { album -> album.value.any { it.isHiRes } } }
-    val searchAlbumGroups = remember(library.tracks) { library.tracks.groupBy(::albumKey) }
+    val searchAlbumGroups = remember(destination, library.tracks) {
+        if (destination == "search") library.tracks.groupBy(::albumKey) else emptyMap()
+    }
     var hiResOnly by rememberSaveable(destination) { mutableStateOf(false) }
     var smartHiRes by rememberSaveable { mutableStateOf(false) }
     var smartRecent by rememberSaveable { mutableStateOf(false) }
@@ -131,7 +133,7 @@ fun LibraryBrowseScreen(
                     selectedLabelColor = Color.Black,
                 ),
             )
-            if (destination == "playlists") SymbolButton(Symbol.Plus, "Create local playlist", onCreate)
+            if (destination == "playlists") SymbolButton(Symbol.Plus, "Playlist actions", onCreate)
             else if (destination == "playlist") {
                 val pinned = library.playlists.find { it.id == selection }?.pinned == true
                 SymbolButton(Symbol.Pin, if (pinned) "Unpin playlist" else "Pin playlist", { selection?.let(onPin) })
@@ -341,7 +343,12 @@ fun LibraryBrowseScreen(
             else -> if (displayed.isEmpty()) {
                 EmptyCollection(if (destination == "liked") "Keep your favorites close" else "Nothing here yet", if (destination == "liked") "Tap the star in Now Playing to save a track." else "Add music from your device or choose tracks for this playlist.", if (destination in listOf("tracks", "folder")) onAddFolder else null)
             } else LazyColumn(contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = LocalDockClearance.current)) {
-                items(displayed, key = { it.id }) { track -> LocalTrackRow(track, track.id == currentId, playing, if (destination == "ytm") "YTM" else "LOCAL") { onPlay(displayed, track.id) } }
+                items(displayed, key = { it.id }, contentType = { "track" }) { track ->
+                    val active = track.id == currentId
+                    LocalTrackRow(track, active, active && playing, if (destination == "ytm") "YTM" else "LOCAL") {
+                        onPlay(displayed, track.id)
+                    }
+                }
             }
         }
     }
@@ -422,7 +429,7 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.searchResultsItems(
     val limit = if (all) 3 else Int.MAX_VALUE
     if (all || filter == LocalFilter.Songs || filter == LocalFilter.Playlists) item(key = "local-imported") {
         Box(Modifier.padding(horizontal = 24.dp)) {
-            ImportedPlaylists(query, all || filter == LocalFilter.Songs, all || filter == LocalFilter.Playlists) {
+            ImportedPlaylists(query = query, songs = all || filter == LocalFilter.Songs, playlists = all || filter == LocalFilter.Playlists) {
                 onPlay(listOf(it), it.id)
             }
         }

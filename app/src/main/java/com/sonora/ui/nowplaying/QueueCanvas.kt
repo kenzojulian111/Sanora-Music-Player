@@ -45,6 +45,8 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.selected
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sonora.ui.components.liquidGlass
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -113,6 +115,8 @@ internal fun QueueCanvas(
  lyrics: List<LyricLine>?,activeLine: Int,positionMs: () -> Long,onInnerListAtTop:(Boolean)->Unit,outputName: String,
  data: OfflineLyrics,mode:String,onRomaji: ()->Unit,onEdit:(String)->Unit,onProviders: ()->Unit,autoHideSuspended: Boolean,offlineShuffleMode: OfflineShuffleMode,
 ) {
+ val session by PlaybackRuntime.session.collectAsStateWithLifecycle()
+ val shuffled = session?.shuffleEnabled?.collectAsStateWithLifecycle()?.value ?: p.shuffle
  val firstUpcoming = remember(p.queue, p.currentId, p.queueIndex) { p.firstUpcoming }
  val upcoming = if (lyrics == null) remember(p.queue, firstUpcoming) { p.queue.drop(firstUpcoming) } else emptyList()
  val baseEntries=remember(upcoming,p.entryKeys,firstUpcoming) {
@@ -126,7 +130,7 @@ internal fun QueueCanvas(
  var preview by remember(baseEntries, firstUpcoming, p.currentId) { mutableStateOf<List<QueueRowEntry>?>(null) }
  val queueEntries = preview ?: baseEntries
  val localTracks = if (lyrics == null) remember(queueTracks) { queueTracks.associateBy { it.id } } else emptyMap()
- val listState=key(p.currentId, firstUpcoming, lyrics) { rememberLazyListState() }
+ val listState=key(p.currentId, firstUpcoming, lyrics, lyrics == null && shuffled) { rememberLazyListState() }
  LaunchedEffect(listState) {
   // An empty or non-scrolling list shouldn't hand touches to the player.
   snapshotFlow { !listState.canScrollBackward && listState.canScrollForward }.collect(onInnerListAtTop)
@@ -145,7 +149,12 @@ internal fun QueueCanvas(
   rememberLyricsFrameClock(p.currentId, positionMs, p.playing && !p.buffering)
  } else null
  val manualScrollActive = manuallyScrolling || (!following && listState.isScrollInProgress)
- LaunchedEffect(touched, autoHideSuspended, touching, manuallyScrolling, manualScrollActive, reduced, lyrics) {
+ LaunchedEffect(touched, autoHideSuspended, touching, manuallyScrolling, manualScrollActive, reduced, lyrics, p.playing) {
+  if (lyrics != null && (!p.playing || reduced)) {
+   focused = false
+   dockVisible = true
+   return@LaunchedEffect
+  }
   // Playback-follow scroll is programmatic and must not keep the footer awake;
   // only a user browse drag/fling suspends this idle timer.
   if (lyrics != null && !focused && !autoHideSuspended && !touching &&
@@ -247,6 +256,8 @@ internal fun QueueCanvas(
  ).pointerInput(listState) {
   awaitEachGesture {
    val down = awaitFirstDown(requireUnconsumed=false, pass=PointerEventPass.Initial)
+   // The first tap dismisses focus mode; it must not also seek the line underneath.
+   if (focused) down.consume()
    showControls()
    touching=true
    try {
@@ -298,7 +309,7 @@ internal fun QueueCanvas(
    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
     Text("Queue",style=MaterialTheme.typography.titleLarge.copy(fontWeight=FontWeight.Bold),color=white)
     val currentIsLocal = p.queue.getOrNull(p.queueIndex)?.uri?.let { !it.startsWith("ytm:") && !it.startsWith("addon:") } == true
-    val nextFrom = if (p.shuffle && currentIsLocal) "Next from: Local · " +
+    val nextFrom = if (shuffled && currentIsLocal) "Next from: Local · " +
         if (offlineShuffleMode == OfflineShuffleMode.BY_GENRE) "Genre shuffle" else "Random shuffle"
         else "Next from: " + p.album.ifBlank {"Local queue"}
     Text(if (selecting) "Choose a track to play next" else nextFrom,
@@ -507,7 +518,7 @@ internal fun QueueCanvas(
       Row(Modifier.fillMaxWidth().height(44.dp),verticalAlignment=Alignment.CenterVertically) {
        PlayerSectionButton(Symbol.Lyrics,"Toggle lyrics",lyrics != null,onLyrics,white)
        Row(Modifier.weight(1f).padding(horizontal=20.dp).height(44.dp).frostedDeck(),verticalAlignment=Alignment.CenterVertically) {
-        PlayerDeckButton(Symbol.Shuffle,"Toggle shuffle",p.shuffle,onShuffle,Modifier.weight(1f).fillMaxHeight(),white)
+        PlayerDeckButton(Symbol.Shuffle,"Toggle shuffle",shuffled,onShuffle,Modifier.weight(1f).fillMaxHeight().semantics { selected = shuffled },white)
         Box(Modifier.width(.5.dp).height(24.dp).background(Color.White.copy(alpha=.18f)))
         Box(Modifier.weight(1f).fillMaxHeight()) {
          PlayerDeckButton(Symbol.Repeat,"Repeat mode "+p.repeatMode,p.repeatMode>0,onRepeat,Modifier.fillMaxSize(),white)

@@ -96,7 +96,7 @@ public:
  off_t length() const {return io->length;}
  off_t position=0;
  Clock::time_point deadline=Clock::now()+timeout;
- void beginSeek() {deadline=Clock::now()+timeout;}
+ void beginSeek() {deadline=Clock::now()+timeout;io->stop=false;timedOut=false;}
  void beginPlayback() {deadline=Clock::time_point::max();}
  ssize_t read(unsigned char* data,size_t length,const std::atomic<uint64_t>& current,uint64_t token) {
   std::unique_lock<std::mutex> lock(io->mutex);

@@ -33,6 +33,7 @@ import dev.chrisbanes.haze.HazeState
 import com.sonora.ui.theme.GlassTokens
 import com.sonora.ui.components.liquidGlass
 import com.sonora.ui.components.liquidPress
+import com.sonora.ui.nowplaying.OutputBackendSelector
 import com.sonora.core.audio.*
 import com.sonora.data.Track
 import kotlinx.coroutines.Dispatchers
@@ -40,8 +41,12 @@ import kotlinx.coroutines.withContext
 
 @Composable fun rememberCoverBitmap(track: Track?, size:Int=600): Bitmap? {
  if (track == null || (track.pictureOffset == null && track.artworkUri == null)) return null
- val context = LocalContext.current.applicationContext
  val id = remember(track) { "${track.uri}:${track.modified}:${track.pictureOffset}:${track.pictureLength}:${track.artworkUri}" }
+ return rememberArtwork(track, id, size)
+}
+
+@Composable private fun rememberArtwork(track: Track, id: String, size: Int): Bitmap? {
+ val context = LocalContext.current.applicationContext
  return key(id, size) {
   val hit = remember { ArtworkLoader.cached(id, size) }
   hit ?: produceState<Bitmap?>(null) {
@@ -50,23 +55,24 @@ import kotlinx.coroutines.withContext
  }
 }
 @Composable fun ProfileAvatar(uri: String?,modifier: Modifier=Modifier) {
- val context=LocalContext.current.applicationContext
- val resolver=context.contentResolver
- val bitmap by produceState<Bitmap?>(null,uri) {
-  value=if(uri.isNullOrBlank()) null else withContext(Dispatchers.IO) {
-   ArtworkLoader.load(resolver,context,Track("avatar",uri,"","","",0,null,uri),"avatar:$uri")
-  }
+ // Profile images are at most 58 dp. Share their cache across all tabs and
+ // reset the displayed image immediately when the user switches profiles.
+ val bitmap = if (uri.isNullOrBlank()) null else {
+  val avatar = remember(uri) { Track("avatar",uri,"","","",0,null,uri) }
+  rememberArtwork(avatar, "avatar:$uri", 256)
  }
  Box(modifier.clip(CircleShape).background(Brush.linearGradient(listOf(Color(0xFF49404A),Color(0xFF252329)))),contentAlignment=Alignment.Center) {
-  if(bitmap!=null) Image(bitmap!!.asImageBitmap(),"Local profile avatar",Modifier.fillMaxSize(),contentScale=ContentScale.Crop) else Glyph(Symbol.Person,Modifier.size(22.dp))
+  if(bitmap!=null) Image(remember(bitmap) { bitmap.asImageBitmap() },"Local profile avatar",Modifier.fillMaxSize(),contentScale=ContentScale.Crop) else Glyph(Symbol.Person,Modifier.size(22.dp))
  }
 }
 @Composable fun CoverArt(track: Track?,modifier: Modifier=Modifier,cornerRadius: Dp=14.dp, pixels:Int=600) {
  CoverBitmap(rememberCoverBitmap(track,pixels), modifier, cornerRadius)
 }
-@Composable internal fun CoverBitmap(bitmap: Bitmap?, modifier: Modifier, cornerRadius: Dp) {
+@Composable internal fun CoverBitmap(bitmap: Bitmap?, modifier: Modifier, cornerRadius: Dp, alignment: Alignment = Alignment.Center) {
  Box(modifier.clip(RoundedCornerShape(cornerRadius)).background(com.sonora.ui.theme.SonoraTokens.SurfaceFlat),contentAlignment=Alignment.Center) {
-  bitmap?.let {Image(it.asImageBitmap(),"Album artwork",Modifier.fillMaxSize(),contentScale=ContentScale.Crop)} ?: run {
+  if (bitmap != null) {
+   Image(remember(bitmap) { bitmap.asImageBitmap() }, "Album artwork", Modifier.fillMaxSize(), alignment=alignment, contentScale=ContentScale.Crop)
+  } else {
    val color=MaterialTheme.colorScheme.primary
    Canvas(Modifier.fillMaxSize().padding(20.dp)) {
     val r=size.minDimension*.34f
@@ -100,14 +106,14 @@ internal val Track.isHiRes get() = isHiResFlac(mimeType, bitDepth, sampleRate)
 
 enum class Symbol { Edit,Download,Share,Home,Wave,Star,Pin,Album,Chevron,More,Queue,Lyrics,Globe,Route,Library,Search,History,Person,SpeakerLow,SpeakerHigh, Play,Pause,Previous,Next,Close,Plus,Down,Back,Refresh,Info,Shuffle,Repeat,Folder,Sun,Sort,Grid,Lock,Palette }
 @Composable fun Glyph(symbol: Symbol,modifier: Modifier=Modifier) {
+ if (symbol == Symbol.Play || symbol == Symbol.Pause || symbol == Symbol.Next || symbol == Symbol.Previous) {
+  TransportGlyph(symbol, modifier)
+  return
+ }
  val color=LocalContentColor.current
- val morph = if(symbol == Symbol.Play || symbol == Symbol.Pause)
-  androidx.compose.animation.core.animateFloatAsState(if(symbol == Symbol.Pause) 1f else 0f,
-   androidx.compose.animation.core.tween(if(com.sonora.ui.theme.LocalReducedEffects.current) 0 else 165), label="play morph") else null
  Canvas(modifier.size(24.dp)) {
   val w=size.width;val h=size.height;val stroke=2.dp.toPx()
   fun line(x1: Float,y1: Float,x2: Float,y2: Float)=drawLine(color,Offset(w*x1,h*y1),Offset(w*x2,h*y2),stroke)
-  fun triangle(left: Float,right: Float) {drawPath(Path().apply {moveTo(w*left,h*.2f);lineTo(w*right,h*.5f);lineTo(w*left,h*.8f);close()},color)}
   when(symbol) {
    Symbol.Home -> {drawPath(Path().apply {moveTo(w*.14f,h*.45f);lineTo(w*.5f,h*.16f);lineTo(w*.86f,h*.45f);lineTo(w*.78f,h*.45f);lineTo(w*.78f,h*.84f);lineTo(w*.57f,h*.84f);lineTo(w*.57f,h*.61f);lineTo(w*.43f,h*.61f);lineTo(w*.43f,h*.84f);lineTo(w*.22f,h*.84f);lineTo(w*.22f,h*.45f);close()},color,style=Stroke(stroke))}
    Symbol.Wave -> {listOf(.28f,.6f,.9f,.55f,.3f).forEachIndexed {i,v -> line(.15f+i*.17f,.5f-v*.4f,.15f+i*.17f,.5f+v*.4f)}}
@@ -133,25 +139,7 @@ enum class Symbol { Edit,Download,Share,Home,Wave,Star,Pin,Album,Chevron,More,Qu
    Symbol.Person -> {drawCircle(color,w*.13f,Offset(w*.5f,h*.32f),style=Stroke(stroke));drawArc(color,190f,160f,false,Offset(w*.2f,h*.53f),androidx.compose.ui.geometry.Size(w*.6f,h*.6f),style=Stroke(stroke))}
    Symbol.SpeakerLow,Symbol.SpeakerHigh -> {drawPath(Path().apply {moveTo(w*.15f,h*.4f);lineTo(w*.3f,h*.4f);lineTo(w*.5f,h*.23f);lineTo(w*.5f,h*.77f);lineTo(w*.3f,h*.6f);lineTo(w*.15f,h*.6f);close()},color);if(symbol==Symbol.SpeakerHigh) {drawArc(color,-55f,110f,false,Offset(w*.35f,h*.16f),androidx.compose.ui.geometry.Size(w*.55f,h*.68f),style=Stroke(stroke))}}
 
-   Symbol.Play, Symbol.Pause -> {
-    val t = requireNotNull(morph).value
-    fun mix(a:Float,b:Float) = a + (b-a)*t
-    fun segment(left:Float,right:Float,a:Float,b:Float) {
-     drawPath(Path().apply {
-      moveTo(left*w,a*h)
-      lineTo(right*w,b*h)
-      lineTo(right*w,(1f-b)*h)
-      lineTo(left*w,(1f-a)*h)
-      close()
-     },color)
-    }
-    if (t == 0f) triangle(.3f,.8f) else {
-     segment(mix(.3f,.24f),mix(.55f,.41f),.2f,mix(.35f,.2f))
-     segment(mix(.55f,.59f),mix(.8f,.76f),mix(.35f,.2f),mix(.5f,.2f))
-    }
-   }
-   Symbol.Next -> {triangle(.22f,.72f);line(.78f,.2f,.78f,.8f)}
-   Symbol.Previous -> {triangle(.78f,.28f);line(.22f,.2f,.22f,.8f)}
+   Symbol.Play, Symbol.Pause, Symbol.Next, Symbol.Previous -> Unit
    Symbol.Close -> {line(.25f,.25f,.75f,.75f);line(.75f,.25f,.25f,.75f)}
    Symbol.Plus -> {line(.5f,.2f,.5f,.8f);line(.2f,.5f,.8f,.5f)}
    Symbol.Edit -> {line(.22f,.7f,.72f,.2f);line(.72f,.2f,.82f,.3f);line(.82f,.3f,.32f,.8f);line(.32f,.8f,.17f,.83f);line(.17f,.83f,.22f,.7f);line(.6f,.32f,.7f,.42f)}
@@ -180,7 +168,8 @@ enum class Symbol { Edit,Download,Share,Home,Wave,Star,Pin,Album,Chevron,More,Qu
  }
 }
 @Composable fun SymbolButton(symbol: Symbol,label: String,onClick: ()->Unit,enabled: Boolean=true) {
- IconButton(onClick,enabled=enabled,modifier=Modifier.semantics {contentDescription=label}) {Glyph(symbol)}
+ if (symbol == Symbol.Next || symbol == Symbol.Previous) SkipButton(symbol, onClick, 24.dp, label=label, enabled=enabled)
+ else IconButton(onClick,enabled=enabled,modifier=Modifier.semantics {contentDescription=label}) {Glyph(symbol)}
 }
 @Composable fun FormatBadge(text: String) {
  Surface(color=MaterialTheme.colorScheme.surfaceVariant,shape=RoundedCornerShape(8.dp)) {
@@ -204,7 +193,7 @@ fun rateLabel(rate: Int): String=if(rate%1000==0) "${rate/1000}" else java.math.
 fun time(ms: Long): String = java.lang.String.format(java.util.Locale.ROOT,"%d:%02d",ms.coerceAtLeast(0)/60000,ms.coerceAtLeast(0)/1000%60)
 private fun encoding(value: String?): String=when(value) {"21"->"PCM 24 packed";"22"->"PCM I32";null->"Unknown";else->value}
 
-@Composable fun SignalPathCard(signal: AudioSignalPathDiagnostics,backend: OutputBackend,onBackend: (OutputBackend)->Unit) {
+@Composable fun SignalPathCard(signal: AudioSignalPathDiagnostics,onBackend: (OutputBackend)->Unit) {
  Surface(color=MaterialTheme.colorScheme.surfaceContainer,shape=RoundedCornerShape(20.dp)) {
   Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
    Text("Signal path",style=MaterialTheme.typography.titleLarge)
@@ -219,11 +208,7 @@ private fun encoding(value: String?): String=when(value) {"21"->"PCM 24 packed";
    Text("XRuns: ${signal.xrunCount ?: "Not reported"} · Starvations: ${signal.starvationCount}\nDecode errors: ${signal.decodeErrorCount}",style=MaterialTheme.typography.labelSmall)
    signal.fallbackReason?.takeIf {it!="none" && it.isNotBlank()}?.let {Text(it,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.secondary)}
    Text("Native output",style=MaterialTheme.typography.labelMedium)
-   Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-    FilterChip(backend==OutputBackend.Auto,{onBackend(OutputBackend.Auto)},label={Text("Auto")})
-    FilterChip(backend==OutputBackend.AAudio,{onBackend(OutputBackend.AAudio)},label={Text("AAudio (Oboe)")})
-    FilterChip(backend==OutputBackend.DirectPcm,{onBackend(OutputBackend.DirectPcm)},label={Text("Direct PCM")})
-   }
+   OutputBackendSelector(onBackend, showStatus = true)
    Text("Stream configuration does not verify the physical output or bit-perfect playback.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
   }
  }
