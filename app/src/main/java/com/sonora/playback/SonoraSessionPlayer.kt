@@ -113,10 +113,11 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
    // Recovery paths (native -> Media3 fallback) can resume the engine outside
    // a session request; mirror the real transport so the UI does not stay on
    // pause while audio is already playing.
-   if (state == EngineState.Playing && !ready && coordinator.error.value == null) ready = true
+   if (state == EngineState.Playing && !ready && coordinator.wantsPlayback && coordinator.error.value == null) ready = true
    invalidateState()
   } }
   scope.launch { coordinator.focusSuppressed.collectLatest { invalidateState() } }
+  scope.launch { coordinator.usbPending.collectLatest { invalidateState() } }
 
   scope.launch { coordinator.error.collectLatest { error ->
    if (error != null) pauseSession()
@@ -171,7 +172,7 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
   android.util.Log.i("SonoraSessionPlayer", "queue-next index=$candidate success=${result.isSuccess} reason=${result.exceptionOrNull()?.message}")
  }
  private fun atEnd(): Boolean {
-  if (!ready || opening || !prepared || coordinator.focusSuppressed.value || coordinator.error.value != null) return false
+  if (!ready || opening || !prepared || coordinator.focusSuppressed.value || coordinator.usbOutputPending || coordinator.error.value != null) return false
   val end=items.getOrNull(index)?.mediaMetadata?.extras?.getLong("endMs",-1) ?: -1
   return coordinator.state.value==EngineState.Stopped || end>0 && coordinator.progress.value.positionMs>=end
  }
@@ -209,7 +210,11 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
   val result=State.Builder().setAvailableCommands(commands)
    .setPlaylist(playlistData)
    .setPlayWhenReady(ready,PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
-   .setPlaybackSuppressionReason(if(coordinator.focusSuppressed.value) PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS else PLAYBACK_SUPPRESSION_REASON_NONE)
+   .setPlaybackSuppressionReason(when {
+    coordinator.focusSuppressed.value -> PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+    ready && coordinator.usbOutputPending -> PLAYBACK_SUPPRESSION_REASON_UNSUITABLE_AUDIO_OUTPUT
+    else -> PLAYBACK_SUPPRESSION_REASON_NONE
+   })
    .setPlaybackState(playback).setRepeatMode(repeat).setShuffleModeEnabled(shuffle)
    .setContentPositionMs(positionSupplier)
    .setIsLoading(playback==STATE_BUFFERING)
@@ -262,6 +267,12 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
  }
  private fun playWithFocus() {
   if(requestFocus()) coordinator.play() else ready=false
+ }
+ // Invalidate queued Play even when Media3 still reports playWhenReady=false during preparation.
+ internal fun interruptPlayback() {
+  buttons.reset()
+  pauseSession()
+  invalidateState()
  }
  private fun pauseSession() {
   playVersion++

@@ -11,7 +11,8 @@ fun UsbAudioDeviceInfo.supportsMasterVolume(): Boolean {
     return descriptors.playbackStreams.any { stream ->
         val target = runCatching { UsbProbeTarget.select(descriptors, stream) }.getOrNull()
         val master = target?.feature?.controls?.firstOrNull() ?: 0
-        stream.protocol == 0 && master and UsbAudioFeatureUnit.VOLUME != 0
+        UsbQuirkTable.production.lookup(this, stream)?.disableFeatureUnit != true &&
+            stream.protocol == 0 && master and UsbAudioFeatureUnit.VOLUME != 0
     }
 }
 

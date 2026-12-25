@@ -27,7 +27,7 @@ import com.sonora.MainActivity
 import com.sonora.core.audio.usb.DIRECT_USB_BACKEND
 import com.sonora.core.audio.usb.DirectUsbRuntime
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.map
 import androidx.room.withTransaction
 
 class PlaybackService: MediaSessionService() {
@@ -125,21 +125,17 @@ class PlaybackService: MediaSessionService() {
  }
  private val plays=com.sonora.data.history.MeaningfulPlayAccumulator()
  private val historyWrites= kotlinx.coroutines.channels.Channel<Triple<com.sonora.data.Track?,Long,Long>>(kotlinx.coroutines.channels.Channel.UNLIMITED)
- private var historyJob: Job?=null
- private var focusHeld=false
- private lateinit var focus: AudioFocusRequest
- private fun abandonFocus() {
-  if (!focusHeld) return
-  focusHeld=false
-  audio.abandonAudioFocusRequest(focus)
+ private lateinit var focus: PlaybackFocusLease
+ private fun requestPlaybackFocus(listener: (Int) -> Unit): (() -> Unit)? {
+  val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+   .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+   .setWillPauseWhenDucked(true).setAcceptsDelayedFocusGain(false)
+   .setOnAudioFocusChangeListener({ listener(it) }, Handler(Looper.getMainLooper())).build()
+  if (audio.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return null
+  return { audio.abandonAudioFocusRequest(request) }
  }
- private val focusListener=AudioManager.OnAudioFocusChangeListener {change ->
-  if (!focusHeld) return@OnAudioFocusChangeListener
-  when(change) {
-   AudioManager.AUDIOFOCUS_GAIN -> coordinator.setFocusSuppressed(false)
-   AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> coordinator.setFocusSuppressed(true)
-   AudioManager.AUDIOFOCUS_LOSS -> {focusHeld=false;session?.player?.pause()}
-  }
+ private fun interruptPlayback() {
+  facade?.interruptPlayback() ?: coordinator.pause()
  }
  private val noisy=object: BroadcastReceiver() {override fun onReceive(context: Context,intent: Intent) {
   // The USB claim can generate NOISY while the DAC remains physically attached.
@@ -192,23 +188,16 @@ class PlaybackService: MediaSessionService() {
   coordinator=EngineCoordinator(applicationContext,scope, backend=PlaybackRuntime.backendController,
    preferences=BackendPreferences(applicationContext))
   PlaybackRuntime.coordinator=coordinator
-  scope.launch {
-   // NOISY during driver handover is synthetic. On physical unplug honor the
-   // user's disconnect preference before the Android fallback can resume.
-   DirectUsbRuntime.physicalDetach.collect {
-    facade?.buttons?.reset()
-    if (PlaybackRuntime.pauseOnNoisy.value && coordinator.activeEngineType.value==ActiveEngineType.NATIVE_FLAC) {
-     session?.player?.pause() ?: coordinator.pause()
-    }
-   }
-  }
-  usbRoutes=coordinator.watchDirectUsb(DirectUsbRuntime.targets(PlaybackRuntime.retainUsb(this))) {
-   DirectUsbRuntime.status.value.busy
-  }
-  focus=AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-   .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-   .setWillPauseWhenDucked(true).setAcceptsDelayedFocusGain(false).setOnAudioFocusChangeListener(focusListener).build()
-  historyJob=scope.launch(Dispatchers.IO) {
+  val usb = PlaybackRuntime.retainUsb(this)
+  usbRoutes = coordinator.watchDirectUsb(DirectUsbRuntime.targets(usb),
+   isCurrent = { PlaybackRuntime.coordinator === coordinator && DirectUsbRuntime.isCurrentTarget(usb, it) },
+   onInterrupted = ::interruptPlayback,
+   resetButtons = { facade?.buttons?.reset() },
+   busy = { DirectUsbRuntime.status.value.busy })
+  focus = PlaybackFocusLease(::requestPlaybackFocus, directUsb = coordinator::usesUsbFocusPolicy,
+   suppress = coordinator::setFocusSuppressed, pause = ::interruptPlayback)
+  // History drains independently after close. A slow DB cannot delay a renderer or wake lock release.
+  CoroutineScope(Dispatchers.IO).launch {
    val db=com.sonora.data.LibraryDatabase.get(this@PlaybackService)
    for((snap,count,ms) in historyWrites) {
      val id = snap?.id ?: continue
@@ -229,9 +218,8 @@ class PlaybackService: MediaSessionService() {
     }
    }
   }
-  val player=SonoraSessionPlayer(coordinator,scope,requestFocus={
-   focusHeld || (audio.requestAudioFocus(focus)==AudioManager.AUDIOFOCUS_REQUEST_GRANTED).also {focusHeld=it}
-  },abandonFocus=::abandonFocus,recordListening={id,plays,listened -> historyWrites.trySend(Triple(id,plays,listened));Unit})
+  val player=SonoraSessionPlayer(coordinator,scope,requestFocus=focus::acquire,
+   abandonFocus=focus::abandon,recordListening={id,plays,listened -> historyWrites.trySend(Triple(id,plays,listened));Unit})
   facade=player
   PlaybackRuntime.session.value=player
    setMediaNotificationProvider(DefaultMediaNotificationProvider.Builder(this)
@@ -245,16 +233,8 @@ class PlaybackService: MediaSessionService() {
    .setMediaButtonPreferences(buttons(player)).build()
   scope.launch {dao.observeFavorites().collect {favorites=it.toSet();updateButtons()}}
   scope.launch {
-   coordinator.needsWake.collectLatest { active ->
-    if (active) {
-     try {
-      while (isActive) {
-       wake.acquire(30 * 60_000L)
-       delay(25 * 60_000L)
-      }
-     } finally { if (wake.isHeld) wake.release() }
-    }
-   }
+   retainPlaybackWake(coordinator.needsWake, DirectUsbRuntime.status.map { it.busy },
+    acquire = { wake.acquire(it) }, releaseIfHeld = { if (wake.isHeld) wake.release() })
   }
   player.addListener(object:Player.Listener {
    override fun onRepeatModeChanged(repeatMode:Int)=updateButtons()
@@ -374,7 +354,11 @@ class PlaybackService: MediaSessionService() {
        "PERFORMANCE" -> coordinator.selectLowLatency(it.getBooleanExtra("lowLatency",false))
        "FALLBACK" -> PlaybackRuntime.selectFallback(it.getBooleanExtra("enabled",true))
        "NOISY" -> {noisy.onReceive(this@PlaybackService,Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY));delay(50)}
-       "FOCUS_TRANSIENT" -> scope.launch(Dispatchers.Main.immediate) {focusListener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);delay(250);focusListener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)}
+       "FOCUS_TRANSIENT" -> focus.listener?.let { listener -> scope.launch {
+        listener(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        delay(250)
+        listener(AudioManager.AUDIOFOCUS_GAIN)
+       } }
        "STOP" -> p.stop()
        "REPEAT" -> p.repeatMode=nextRepeat(p.repeatMode)
        "SHUFFLE" -> p.shuffleModeEnabled=!p.shuffleModeEnabled
@@ -401,23 +385,19 @@ class PlaybackService: MediaSessionService() {
   facade?.buttons?.reset()
   usbRoutes.cancel()
   unregisterReceiver(noisy);unregisterReceiver(screenOn);audio.unregisterAudioDeviceCallback(routes)
-  abandonFocus()
+  focus.abandon()
   coordinator.pause()
   PlaybackRuntime.session.compareAndSet(facade, null)
   session?.release();session=null
-  if(wake.isHeld) wake.release()
   // Never block the main looper while a handoff needs it to close a Media3 renderer.
   val serviceJob=scope.coroutineContext[Job]!!
-  val writer=historyJob
-  // Close the channel first and let the writer drain it: cancelling the scope
-  // immediately would drop the last queued listening-history events.
+  serviceJob.cancel()
   historyWrites.close()
   if(PlaybackRuntime.coordinator===coordinator) PlaybackRuntime.coordinator=null
   CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate).launch {
    try {
-    writer?.join()
-    serviceJob.cancel();serviceJob.join()
     coordinator.release()
+    serviceJob.join()
    } finally {PlaybackRuntime.releaseUsb();cancel()}
   }
   super.onDestroy()

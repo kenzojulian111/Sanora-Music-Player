@@ -111,6 +111,13 @@ data class UsbAudioStream(
     val protocol: Int? = null,
     val terminalLink: Int = 0,
     val classEndpoint: UsbClassEndpoint? = null,
+    /** Only explicit UAC1 sync pairs on this exact AS alternate may steer playback. */
+    val synchAddress: Int = 0,
+    val feedbackAttributes: Int = 0,
+    val feedbackRefresh: Int = 0,
+    val feedbackSynchAddress: Int = -1,
+    val declaredEndpointCount: Int = 0,
+    val isoEndpointCount: Int = 0,
 )
 
 data class UsbAudioControl(
@@ -236,6 +243,7 @@ object UsbAudioDescriptorParser {
         var inStreaming = false
         var streamInterface = -1
         var streamProtocol = 0
+        var declaredEndpointCount = 0
         var altSetting = 0
         var formatTag = 0
         var streamChannels = 0
@@ -265,6 +273,7 @@ object UsbAudioDescriptorParser {
                 val address = fb[2].toInt() and 0xff
                 address and 0x80 != 0 && (fb[3].toInt() and 0x30 == 0x10 || address == syncAddress)
             }
+            val isoCount = endpoints.size
             endpoints.clear()
             val attributes = endpoint[3].toInt() and 0xff
             val clockSourceId = if (version >= 0x0200) {
@@ -281,7 +290,13 @@ object UsbAudioDescriptorParser {
                 formats = formats.map { if (clockSourceId != 0) it.copy(clockSourceId = clockSourceId) else it },
                 formatTag = formatTag,
                 feedbackEndpointAddress = feedback?.let { it[2].toInt() and 0xff } ?: 0,
-                feedbackMaxPacketSize = feedback?.let { le16(it, 4) and 0x7ff } ?: 0,
+                feedbackMaxPacketSize = feedback?.let { le16(it, 4) } ?: 0,
+                synchAddress = syncAddress,
+                feedbackAttributes = feedback?.let { it[3].toInt() and 0xff } ?: 0,
+                feedbackRefresh = feedback?.getOrNull(7)?.toInt()?.and(0xff) ?: 0,
+                feedbackSynchAddress = feedback?.getOrNull(8)?.toInt()?.and(0xff) ?: -1,
+                declaredEndpointCount = declaredEndpointCount,
+                isoEndpointCount = isoCount,
                 feedbackInterval = feedback?.let { it[6].toInt() and 0xff } ?: 0,
                 protocol = streamProtocol,
                 terminalLink = streamTerminalLink,
@@ -327,6 +342,7 @@ object UsbAudioDescriptorParser {
                     val protocol = d[7].toInt() and 0xff
                     streamInterface = d[2].toInt() and 0xff
                     altSetting = d[3].toInt() and 0xff
+                    declaredEndpointCount = d[4].toInt() and 0xff
                     interfaces += UsbInterfaceDescriptor(streamInterface, altSetting, interfaceClass, subClass, protocol)
                     val audio = interfaceClass == CLASS_AUDIO
                     inControl = audio && subClass == SUBCLASS_AUDIOCONTROL

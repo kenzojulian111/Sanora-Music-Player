@@ -157,9 +157,11 @@ internal class UsbMusicSession private constructor(
             }
             guard()
             require(UsbRatePlan.choose(info, choice.rateHz, choice.format.bitResolution) == choice) { "Unsupported USB rate or format" }
-            val target = if (info.vendorId == 0x001F && info.productId == 0x0B21) {
+            val original = if (info.vendorId == 0x001F && info.productId == 0x0B21) {
                 UsbToneSetup.validate(info)
             } else UsbProbeTarget.select(info.descriptors, choice.stream)
+            val target = choice.quirk?.target(original) ?: original
+            log.appendLine("REPORTED · USB quirk · " + (choice.quirk?.evidence ?: "none"))
             require(target.stream == choice.stream && target.readEndpoint) { "Expected UAC1 playback rate control" }
             // Never take a HID interface from usbhid, even with a conflicting alt descriptor.
             require(info.descriptors.interfaces.none {
@@ -214,6 +216,10 @@ internal class UsbMusicSession private constructor(
         val label = "EP 0x${rate.index.toString(16).padStart(2, '0')} SET_CUR ${choice.rateHz} Hz"
         check(written == 3) { "$label returned $written/3 bytes" }
         log.appendLine("$label · OK")
+        choice.quirk?.settleMs?.takeIf { it > 0 }?.let { ms ->
+            guard()
+            Thread.sleep(ms) // Bounded setup only. No URB worker exists yet.
+        }
         fun read(request: UsbControlRead): ByteArray {
             guard()
             return port.read(request)

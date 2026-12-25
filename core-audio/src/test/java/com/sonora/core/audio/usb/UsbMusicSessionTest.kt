@@ -117,6 +117,23 @@ class UsbMusicSessionTest {
             port
         }
 
+    @Test fun repeatedAttachReleaseAndDetachLeaveNoDoubleCloseOrStaleControl() {
+        repeat(120) { index ->
+            val port = FakePort()
+            val session = openDefault(port)
+            port.detached = index % 2 == 0
+            session.close()
+            session.close()
+            assertEquals(1, port.events.count { it == "close" })
+            assertEquals(1, port.closed.size)
+            assertEquals(!port.detached, "IF 1 alt 0" in port.events)
+            val count = port.events.size
+            assertThrows(IllegalStateException::class.java) { session.refreshVolume() }
+            assertEquals(count, port.events.size)
+            assertTrue(port.events.none { it == "claim 3" || it == "claim 2" })
+        }
+    }
+
     // Omit hardwareRequested intentionally. Production must be GET-only by default.
     private fun openDefault(port: FakePort) = UsbMusicSession.open(info, choice, port.log,
         checkAttached = {}, detached = { port.detached }) {

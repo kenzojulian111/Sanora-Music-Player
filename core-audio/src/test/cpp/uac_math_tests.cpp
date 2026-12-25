@@ -5,6 +5,7 @@
 #include "../../main/cpp/usb_pcm_format.h"
 #include "../../main/cpp/usb_tone_queue.h"
 #include "usb_stop_tests.h"
+#include "usb_feedback_tests.h"
 
 #include <algorithm>
 #include <array>
@@ -219,6 +220,39 @@ struct MusicSource {
 
 using Music = sonora::uac::MusicRenderer<MusicSource>;
 
+void checkFeedbackPacing() {
+    // End-to-end synthetic IN 16.16 -> packet cadence -> packed PCM. Clock
+    // correction must neither duplicate nor drop a source frame (no SRC).
+    const auto plan = PacketPlan::create(PacketSpeed::High, 1, 56, 48000, 4, {48000}, true);
+    const auto pcm = PcmFormat::create(4, 32);
+    MusicSource src{48000, 2, 440, 96000};
+    Dsp64 dsp;
+    dsp.configure(32, 4, 1, false, 1, 48000);
+    std::atomic<int> gain{0};
+    auto music = std::make_unique<Music>(src, dsp, *plan, *pcm, 48000, 48000, 2, gain, true, 32);
+    sonora::uac::FeedbackStats stats;
+    sonora::uac::FeedbackClock clock({0x81,4,4,0},48000,stats,0);
+    const uint8_t fast[]{0x00,0x01,6,0}; // 6 + 1/256 samples/microframe
+    for (int i = 0; i < 64; ++i) clock.accept(0,fast,4,i);
+    uint8_t packet[56];
+    int frame = 0;
+    for (int i = 0; i < 8192; ++i) {
+        if (i % 8 == 0) clock.accept(0,fast,4,64+i/8);
+        music->setFeedback(clock.rateHz());
+        const int bytes = music->renderPacket(packet);
+        check(bytes == 48 || bytes == 56, "fractional 16.16 clock paces whole stereo frames");
+        for (int j = 0; j < bytes; j += 8, ++frame) {
+            if (frame < 960) continue;
+            const auto expected = static_cast<int32_t>(std::round(
+                std::sin(2 * std::acos(-1.0) * 440 * frame / 48000) * 0x1p30));
+            check(pcm->unpackI32(packet + j) == expected && pcm->unpackI32(packet + j + 4) == -expected,
+                  "feedback changes packet size only");
+        }
+    }
+    check(frame == 8192 * 6 + 32 && music->renderedSourceFrames() == static_cast<uint64_t>(frame),
+          "feedback pacing and source position agree");
+}
+
 void checkMusicRate(int rate, int hz, int channels) {
     const auto pcm = PcmFormat::create(4, 32);
     const auto plan = PacketPlan::create(PacketSpeed::High, 1, 1024, rate, 4, {rate});
@@ -329,6 +363,61 @@ void testMusicRenderer() {
     check(music->done() && !music->renderPacket(buffer), "stop before first music packet");
     src.channels = 3;
     check(create()->renderPacket(buffer) == -EINVAL, "reject invalid channel count");
+}
+
+void testUsbExactPolicy() {
+    // Constant opposite-polarity stereo. Even an accidentally configured
+    // ReplayGain or EQ must not leak into a requested integer path.
+    const auto plan = PacketPlan::create(PacketSpeed::Full, 1, 384, 48000, 2, {48000});
+    const auto pcm = PcmFormat::create(2, 16);
+    Dsp64 dsp;
+    const double eq[] = {0.5, 1, 1.5, 0, 0, 0, 0};
+    MusicSource src{48000, 2, 0, 48000};
+    std::atomic<int> trim{-35};
+    auto make = [&](bool requested, int bits, int channels = 2) {
+        src = MusicSource{48000, channels, 0, 48000};
+        dsp.configure(32, 2, 0.5, true, 1, 48000);
+        check(dsp.dithering() && dsp.equalize(48000, eq, 7), "install non-neutral DSP");
+        return std::make_unique<Music>(src, dsp, *plan, *pcm, 48000, 48000, channels, trim, requested, bits);
+    };
+    uint8_t packet[192]{};
+    auto music = make(true, 16);
+    auto packets = [&](int count, bool exact) {
+        for (int p = 0; p < count; ++p) {
+            check(music->renderPacket(packet) == 192 && music->lastPacketExact() == exact,
+                  "integer-preserving packet eligibility");
+        }
+    };
+    packets(21, false);
+    check(pcm->unpackI32(packet) / 65536 == 291, "exact request preserves -35 dB startup");
+    trim = 0;
+    packets(20, false);
+    packets(2, true);
+    for (int i = 0; i < 192; i += 4) {
+        check(packet[i] == 0 && packet[i + 1] == 0x40 && packet[i + 2] == 0 && packet[i + 3] == 0xc0,
+              "S16 stereo LE unaffected by EQ, ReplayGain or dither");
+    }
+    music->restartAfterGap(packet, sizeof(packet));
+    check(!music->lastPacketExact(), "re-staged packet withdrawn on jitter");
+    packets(19, false);
+    packets(1, true);
+    trim = sonora::uac::kUsbMute;
+    packets(21, false);
+    check(std::all_of(packet, packet + 192, [](uint8_t b) { return !b; }), "mute overrides exact request");
+    trim = 0;
+    packets(20, false);
+    packets(1, true);
+    music->requestStop();
+    packets(20, false);
+    check(music->done(), "stop ramp outside PCM boundary");
+    music = make(true, 24);
+    packets(30, false);  // AB13X 24 -> 16 loses precision.
+    music = make(true, 16, 1);
+    packets(30, false);  // Mono duplication changes channel layout.
+    music = make(false, 16);
+    packets(30, false);
+    check(pcm->unpackI32(packet) / 65536 == 6144 && pcm->unpackI32(packet+2) / 65536 == -6144,
+          "DSP mode combines replay gain, EQ and preamp headroom");
 }
 
 void testFeedback() {
@@ -664,6 +753,9 @@ void checkMusicQueue(int rate, PacketSpeed speed, int subslot, uint32_t length, 
     const int result = sonora::uac::runIsoQueue(io, feed, io.stats, io.cadence);
     check(feed.head == io.expectedHead && !stats.errors && !stats.xruns && !stats.pending,
           "music reaped clock and queue accounting");
+    check(stats.submittedFrames == stats.completedFrames + stats.discardedFrames &&
+          stats.completedFrames == feed.head && stats.timelineFrames == feed.head &&
+          (stats.discardedFrames > 0) == (signal == 2), "USB frame counters exclude discarded audio and padding");
     check(io.mixed == (rate % io.cadence != 0), "fractional wire lengths");
     check(stats.lastSubmitMs >= 0 && stats.lastSubmitMs <= stats.lastCompleteMs && stats.lastCompleteMs == io.nowMs(),
           "music publishes queue-relative times on completion and stop");
@@ -812,6 +904,8 @@ void checkMusicDelay(DelayedBus::Event event, PacketSpeed speed = PacketSpeed::F
                 check(stage == IsoEvent::LateCompletion && s.eventGapMs == 158 && !s.eventErrno &&
                       !s.errors && !s.affectedFrames, "scheduler delay distinct from kernel fault");
             } else {
+                check(s.timelineFrames == src.length && s.discardedFrames == rate * 8 / 1000 &&
+                      s.completedFrames + s.discardedFrames == src.length, "timeline crosses lost slot without crediting delivery");
                 check(stage == IsoEvent::Completion && s.eventGapMs == 8 && s.eventErrno == EPROTO &&
                       s.errors == 1 && s.affectedFrames == rate * 8 / 1000 && s.elapsedMs == 993,
                       "failed URB never credited as delivered audio");
@@ -951,7 +1045,10 @@ int main() {
     testPcmBytes();
     testPcmSweep();
     testMusicRenderer();
+    testUsbExactPolicy();
     testFeedback();
+    checkUsbFeedback(check);
+    checkFeedbackPacing();
     testToneGain();
     testToneDurationAndStop();
     testToneQueue();

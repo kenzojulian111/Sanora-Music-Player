@@ -79,11 +79,13 @@ internal class UsbVolumeWorker(private val id: Long, private val session: UsbMus
                 if (step == 0 && old.step > 0) beforeMute = old.step
                 if (step != null && old.needsFade(step)) {
                     // Wait for actual completions, never assume a wall-clock sleep drained
-                    // the 16 queued slots + one partial render + 3 slots of 20 ms fade.
+                    // the entire configured queue and the software ramp.
                     NativeEngine.usbMusicGain(DIGITAL_MUTE)
-                    val start = NativeEngine.usbToneStats()[2]
+                    val snapshot = NativeEngine.usbToneStats()
+                    val start = snapshot[2]
+                    val needed = snapshot.muteDrainSlots()
                     val quiet = withTimeoutOrNull(450) {
-                        while (NativeEngine.usbToneStats()[2] - start < 21) delay(5)
+                        while (NativeEngine.usbToneStats()[2] - start < needed) delay(5)
                         true
                     } == true
                     if (!DirectUsbRuntime.running(id)) break

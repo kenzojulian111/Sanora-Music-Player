@@ -41,6 +41,7 @@ internal fun usbTransferDiagnostic(stats: IntArray, foreground: Boolean): String
         7 -> "detached"
         8 -> "render"
         9 -> "recovery-limit"
+        10 -> "feedback-in"
         else -> "unknown"
     }
     return "stage=$stage errno=${stats[14]} elapsedSinceLastCompleteMs=${stats[12]} " +

@@ -174,7 +174,8 @@ class NativeFlacPlaybackEngine(
                 signal.value = AudioSignalPathDiagnostics(platformRoute = route,
                     negotiation = NegotiationTrace(generation, RoutePhase.ROUTE_DETECTED))
                 profile=HardwareAudioProfiler.inspect(audio)
-                settings=DeviceAudioProfileStore(context).load(profile)
+                val store = DeviceAudioProfileStore(context)
+                settings = if (DirectUsbRuntime.requiresDirect) store.loadDirectUsb() else store.load(profile)
                 gain=if(settings.locked || settings.mode==ReplayGainMode.Off) 1.0 else try {
                     settings.gain(metadata(uri).tags)
                 } catch (e: CancellationException) { throw e } catch (_: Exception) { 1.0 }
@@ -204,9 +205,8 @@ class NativeFlacPlaybackEngine(
                     return@runCatching requireNotNull(source)
                 }
                 check(nextUri == null)
-                // U7 drains each USB track before a fresh claim and safe gain reset.
-                // A committed next decoder would prevent seeking to the reaped head.
-                check(usb == null) { "Direct USB requires a new session at the track boundary" }
+                // Matching USB tracks share the existing ring, packet clock and gain.
+                // A format change or track-specific gain needs a drained reopen.
                 check(settings.locked || settings.mode==ReplayGainMode.Off) { "Reopen to update ReplayGain" }
                 val metadata = metadata(uri).source
                 check(metadata.sampleRate == source?.sampleRate && metadata.channels == source?.channels && metadata.bitsPerSample == source?.bitsPerSample) {
@@ -236,7 +236,7 @@ class NativeFlacPlaybackEngine(
         if (revision != transportRevision.get()) throw CancellationException("Output superseded")
         // U7 overrides the Android selection before any platform stream is opened.
         // startDirect remains exclusively the Direct PCM fallback, never the old USB feeder.
-        usb = DirectUsbSink.start(context, info, gain) { revision == transportRevision.get() }
+        usb = DirectUsbSink.start(context, info, gain, settings.bitPerfectMode) { revision == transportRevision.get() }
         if (usb != null) {
             eqRevision = -1L
             eqSlot = null
@@ -340,11 +340,14 @@ class NativeFlacPlaybackEngine(
             direct?.pauseFeeder()
             check(NativeEngine.nativePause() == 0) { "Native pause failed" }
             if (wasUsb) {
-                // The fade reserve may extend past the last successfully reaped packet.
-                // Resume a seekable FLAC at that exact source frame.
-                val head = NativeEngine.nativeGetActualPlaybackFrame()
-                if (NativeEngine.nativeCanSeek() == 0 && NativeEngine.nativeGetRingSubmittedFrames() > head) {
-                    check(NativeEngine.nativeSeekToFrame(head) == 0) { "USB resume position unavailable" }
+                // The fade can cross a queued track boundary. Publish it before
+                // discarding any unreaped lookahead after a drain timeout.
+                if (nextUri != null) refresh()
+                val restored = NativeEngine.usbRestorePause()
+                check(restored >= 0) { "USB resume position unavailable" }
+                if (restored == 1) {
+                    nextUri = null
+                    nextInfo = null
                 }
                 eqRevision = -1L
                 eqSlot = null
@@ -492,7 +495,9 @@ class NativeFlacPlaybackEngine(
             fail(UsbOutputBlocked(snapshot.detail.ifBlank { "Direct USB playback failed" }))
             return
         }
-        state.value = snapshot.state
+        // No future completion can advance the head once the terminal drain has
+        // expired. End the item without crediting its discarded tail as audio.
+        state.value = if (music?.expiredAtEof == true) EngineState.Stopped else snapshot.state
         if (state.value in listOf(EngineState.Stopped, EngineState.Error)) release(state.value == EngineState.Error)
     }
 }

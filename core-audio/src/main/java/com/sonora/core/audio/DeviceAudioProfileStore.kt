@@ -41,6 +41,12 @@ class DeviceAudioProfileStore(context:Context) {
     private val prefs=context.getSharedPreferences("audio_devices",0)
     fun load(p:HardwareProfile):DeviceSettings {
         val key=p.settingsKey { prefs.contains("$it/lock") || prefs.contains("$it/gain") || prefs.contains("$it/backend") || prefs.contains("$it/mixerfree") }
+        return read(key)
+    }
+    // The Android media profile can change to speaker when usbfs claims the DAC.
+    // Keep processing preferences for the direct path independent of that profile.
+    fun loadDirectUsb() = read("usbfs/PCM")
+    private fun read(key: String): DeviceSettings {
         return DeviceSettings(key,prefs.getBoolean(key+"/lock",true),
             ReplayGainMode.entries.find {it.name==prefs.getString(key+"/gain",null)} ?: ReplayGainMode.Off,
             OutputBackend.entries.find {it.name==prefs.getString(key+"/backend",null)} ?: OutputBackend.Auto, prefs.getBoolean(key+"/dither",false),

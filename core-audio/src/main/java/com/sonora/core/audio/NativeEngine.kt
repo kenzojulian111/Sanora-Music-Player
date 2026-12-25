@@ -47,9 +47,12 @@ internal object NativeEngine {
  external fun usbMusicAbortDrain()
  external fun usbToneStats(): IntArray
  external fun usbMusicPrepare(session: Long, endpoint: Int, highSpeed: Boolean, interval: Int,
-     maxPacketSize: Int, rate: Int, subslot: Int, bits: Int, replayGain: Double, trimDb: Int): Boolean
+     maxPacketSize: Int, rate: Int, subslot: Int, bits: Int, bitPerfectRequested: Boolean, replayGain: Double, trimDb: Int,
+     feedbackEndpoint: Int, feedbackBytes: Int, feedbackInterval: Int, feedbackRefresh: Int): Boolean
  external fun usbMusicRun(session: Long, fd: Int): Int
  external fun usbMusicGain(db: Int)
+ external fun usbMusicPosition(session: Long): LongArray?
+ external fun usbRestorePause(): Int
  external fun usbMusicFinish(session: Long)
  external fun nativePause(): Int
  external fun nativeResume(): Int

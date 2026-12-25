@@ -9,8 +9,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import com.sonora.core.audio.SourceStreamInfo
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,10 +17,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.onEach
 
 const val DIRECT_USB_BACKEND = "Direct USB (UAC)"
-
-// usbfs can report ENODEV just before Android delivers its physical detach broadcast.
-internal fun playbackDetached(id: Long, owner: Long?, failed: Long?, restoring: Boolean) =
-    id == owner || (owner == null && restoring && failed == id)
 
 data class DirectUsbStatus(
     val enabled: Boolean = true,
@@ -36,6 +30,7 @@ data class DirectUsbStatus(
     val reconnect: Boolean = false,
     val releaseFailed: Boolean = false,
     val report: String = "",
+    val overview: String? = null,
     val hardwareAvailable: Boolean = false,
     internal val hardwareAttachment: Long? = null,
 ) {
@@ -140,8 +135,6 @@ internal data class UsbRoutePolicy(
 /** Control-plane state only. Neither polling nor these locks run in the USB transfer loop. */
 object DirectUsbRuntime {
     private val policy = MutableStateFlow(UsbRoutePolicy())
-    private val unplug = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-    val physicalDetach = unplug.asSharedFlow()
     private val state = MutableStateFlow(DirectUsbStatus())
     val status: StateFlow<DirectUsbStatus> = state.asStateFlow()
     private val mutableAccess = MutableStateFlow<UsbAccessState>(UsbAccessState.NoDevice)
@@ -235,11 +228,18 @@ object DirectUsbRuntime {
     val suppressUsbRouteChanges: Boolean get() = state.value.busy || state.value.switching ||
         (restoredAt != 0L && System.nanoTime() - restoredAt < 750_000_000L)
 
-    fun targets(manager: UsbAudioRouteManager): Flow<Long?> = combine(manager.devices, policy) { devices, config ->
+    fun targets(manager: UsbAudioRouteManager): Flow<Long?> =
+        combine(manager.devices, policy, ::targetId).distinctUntilChanged()
+
+    /** Recheck after suspending for a drain or decoder reopen. A new attachment gets a new ID. */
+    fun isCurrentTarget(manager: UsbAudioRouteManager, id: Long?): Boolean =
+        manager === UsbAudioRuntime.manager && targetId(manager.devices.value, policy.value) == id
+
+    private fun targetId(devices: List<UsbAudioDeviceInfo>, config: UsbRoutePolicy): Long? {
         val current = state.value
-        if (config.enabled && current.busy && devices.any { it.attachmentId == current.attachmentId && it.hasPermission })
+        return if (config.enabled && current.busy && devices.any { it.attachmentId == current.attachmentId && it.hasPermission })
             current.attachmentId else config.routeId(devices)
-    }.distinctUntilChanged()
+    }
 
     val requiresDirect: Boolean get() = policy.value.requiresDirect(UsbAudioRuntime.manager?.devices?.value.orEmpty())
 
@@ -249,6 +249,7 @@ object DirectUsbRuntime {
     fun rejectAndroidOutput(): String = blocked("This source requires Android audio. Direct USB supports native FLAC only.")
 
     internal fun requirePlatformAllowed() {
+        if (state.value.busy) throw UsbOutputBlocked("USB cleanup in progress · wait before Play")
         if (requiresDirect) throw UsbOutputBlocked("Android output blocked · reopen on Direct USB")
     }
 
@@ -325,7 +326,6 @@ object DirectUsbRuntime {
 
     @Synchronized internal fun detached(attachment: Long) {
         if (state.value.hardwareAttachment == attachment) state.value = state.value.withHardwareDevice(null)
-        if (playbackDetached(attachment, owner, policy.value.lastFault, suppressUsbRouteChanges)) unplug.tryEmit(Unit)
         if (owner != attachment) return
         removed = true
         stop(state.value.sessionId)
@@ -346,9 +346,10 @@ object DirectUsbRuntime {
         }
     }
 
-    @Synchronized internal fun update(id: Long, report: String, transfersConfirmed: Boolean) {
+    @Synchronized internal fun update(id: Long, report: String, transfersConfirmed: Boolean, overview: String? = null) {
         if (owner == null || state.value.sessionId != id) return
-        state.value = state.value.copy(active = !stopping && transfersConfirmed, report = report)
+        state.value = state.value.copy(active = !stopping && transfersConfirmed, report = report,
+            overview = overview?.takeIf { !stopping && transfersConfirmed })
     }
 
     @Synchronized internal fun timedOut(id: Long) {

@@ -23,12 +23,21 @@ struct Slot {
 // A disconnected kernel may stop accepting reaps. Keep the entire pool alive
 // even in that case, with no reuse until the previous FD has been closed.
 Slot pool[kMusicSlots];
+struct FeedbackSlot {
+    alignas(usbdevfs_urb) unsigned char storage[sizeof(usbdevfs_urb) +
+        FeedbackPlan::maxPackets * sizeof(usbdevfs_iso_packet_desc)]{};
+    uint8_t samples[4 * FeedbackPlan::maxPackets]{};
+    usbdevfs_urb* const urb = new (storage) usbdevfs_urb{};
+};
+FeedbackSlot inPool[FeedbackQueue::depth];
 ToneStats stats;
 
 struct UsbfsOut {
     int fd;
     int endpoint = 0x03;
     bool music = false;
+    FeedbackQueue* feedback = nullptr;
+    MusicFeed* feed = nullptr;
     static void setLength(int i, int packet, int bytes) {
         pool[i].lengths[packet] = static_cast<unsigned>(bytes);
     }
@@ -55,16 +64,65 @@ struct UsbfsOut {
     }
 
     int discard(int i) const {
+        if (feedback) feedback->stop();
         return ioctl(fd, USBDEVFS_DISCARDURB, pool[i].urb) == 0 ? 0 : -errno;
+    }
+
+    int submitIn(int slot, FeedbackPlan plan) const {
+        auto* urb = inPool[slot].urb;
+        *urb = {};
+        urb->type = USBDEVFS_URB_TYPE_ISO;
+        urb->endpoint = static_cast<unsigned char>(plan.endpoint);
+        urb->flags = USBDEVFS_URB_ISO_ASAP;
+        urb->number_of_packets = plan.packets();
+        urb->buffer = inPool[slot].samples;
+        urb->buffer_length = plan.width * urb->number_of_packets;
+        for (int i = 0; i < urb->number_of_packets; ++i) {
+            urb->iso_frame_desc[i] = {static_cast<unsigned>(plan.width), 0, 0};
+        }
+        return ioctl(fd, USBDEVFS_SUBMITURB, urb) == 0 ? 0 : -errno;
+    }
+
+    int discardIn(int slot) const {
+        return ioctl(fd, USBDEVFS_DISCARDURB, inPool[slot].urb) == 0 ? 0 : -errno;
+    }
+
+    int acceptIn(int slot, const usbdevfs_urb& urb, int64_t now) const {
+        if (!feedback->returned(slot)) return feedback->failure(-EPROTO);
+        if (feedback->closing()) return 0;
+        if (urb.status == -ENODEV || urb.status == -ESHUTDOWN) return feedback->failure(urb.status);
+        if (urb.number_of_packets != feedback->plan.packets()) return feedback->failure(-EPROTO);
+        const int width = feedback->plan.width;
+        for (int j = 0; j < urb.number_of_packets; ++j) {
+            const auto& p = urb.iso_frame_desc[j];
+            const int status = urb.status ? urb.status : static_cast<int>(p.status);
+            if (status == -ENODEV || status == -ESHUTDOWN) return feedback->failure(status);
+            // usbfs leaves short packets in fixed-size slots. Never read padding.
+            feedback->clock.accept(status, inPool[slot].samples + j * width,
+                                   static_cast<int>(p.actual_length), now);
+        }
+        feed->setFeedback(feedback->clock.rateHz());
+        if (stats.stop.load() >= 2) return 0;
+        return feedback->submit(*this, slot);
     }
 
     int reap(ToneCompletion& result, int waitMs) const {
         pollfd pfd{fd, POLLOUT, 0};  // usbfs signals writable on completion, also after discard.
         if (poll(&pfd, 1, waitMs) < 0) return errno == EINTR ? 0 : -errno;
+        const auto now = nowMs();
+        if (feedback && !feedback->closing()) {
+            feedback->clock.expire(now);
+            feed->setFeedback(feedback->clock.rateHz());
+        }
         usbdevfs_urb* urb = nullptr;
         if (ioctl(fd, USBDEVFS_REAPURBNDELAY, &urb) < 0) {
             if (errno != EAGAIN && errno != EINTR) return -errno;
             return (pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) ? -ENODEV : 0;
+        }
+        if (feedback) {
+            for (int i = 0; i < FeedbackQueue::depth; ++i) {
+                if (urb == inPool[i].urb) return acceptIn(i, *urb, now);
+            }
         }
         const int slots = music ? kMusicSlots : kToneSlots;
         for (int i = 0; i < slots; ++i) if (pool[i].urb == urb) result.slot = i;
@@ -128,15 +186,59 @@ extern "C" JNIEXPORT jint JNICALL JNI_FN(usbToneRun)(JNIEnv*, jobject, jint fd, 
 }
 
 int sonora::uac::runMusic(int fd, MusicFeed& feed) {
-    return runWorker(UsbfsOut{fd, feed.endpoint, true}, feed, feed.cadence);
+    UsbfsOut io{fd, feed.endpoint, true};
+    if (!feed.feedback.endpoint) return runWorker(io, feed, feed.cadence);
+    FeedbackQueue feedback(feed.feedback, feed.nominalRate, stats.feedback, io.nowMs());
+    io.feedback = &feedback;
+    io.feed = &feed;
+    int rc = 0;
+    for (int i = 0; i < FeedbackQueue::depth && !stats.stop.load(); ++i) {
+        rc = feedback.submit(io, i);
+        if (rc < 0) break;
+    }
+    if (!rc) rc = runWorker(io, feed, feed.cadence);
+    // No outstanding URB contains a pointer to a stack object. Unreapable
+    // IN storage stays alive through FD close, just like the OUT buffer pool.
+    const auto deadline = io.nowMs() + 100;
+    feedback.cancel(io);
+    while (stats.feedback.pending && io.nowMs() < deadline) {
+        ToneCompletion unused;
+        const int result = io.reap(unused, 5);
+        if (result < 0) {
+            feedback.failure(result);
+            if (!rc) rc = result;
+            break;
+        }
+    }
+    if (!rc && stats.feedback.pending) {
+        rc = feedback.failure(-ETIMEDOUT);
+        stats.event = static_cast<int>(IsoEvent::StopDeadline);
+        stats.eventErrno = ETIMEDOUT;
+    } else if (rc && stats.feedback.lastErrno == -rc) {
+        stats.event = static_cast<int>(rc == -ENODEV || rc == -ESHUTDOWN ? IsoEvent::Detached : IsoEvent::Feedback);
+        stats.eventErrno = -rc;
+    }
+    return rc;
 }
 
 // Called by the monitor only, never by the realtime loop. See UsbToneCounters.
 extern "C" JNIEXPORT jintArray JNICALL JNI_FN(usbToneStats)(JNIEnv* env, jobject) {
+    // Sample counters once in reverse publication order before splitting for JNI.
+    const uint64_t timeline = stats.timelineFrames.load();
+    const uint64_t completed = stats.completedFrames.load();
+    const uint64_t discarded = stats.discardedFrames.load();
+    const uint64_t submitted = stats.submittedFrames.load();
     const jint values[] = {stats.elapsedMs, stats.submitted, stats.completed, stats.errors,
         stats.cancelled, stats.xruns, stats.underruns, stats.pending, stats.fifo, stats.nice, stats.discardError,
         stats.event, stats.eventGapMs, stats.recoveries, stats.eventErrno, stats.affectedFrames,
-        stats.lastSubmitMs, stats.lastCompleteMs};
+        stats.lastSubmitMs, stats.lastCompleteMs,
+        static_cast<jint>(submitted), static_cast<jint>(submitted >> 32),
+        static_cast<jint>(completed), static_cast<jint>(completed >> 32),
+        static_cast<jint>(discarded), static_cast<jint>(discarded >> 32),
+        static_cast<jint>(timeline), static_cast<jint>(timeline >> 32),
+        stats.feedback.submitted, stats.feedback.returned, stats.feedback.pending, stats.feedback.invalid,
+        stats.feedback.losses, stats.feedback.recoveries, stats.feedback.rateMilliHz, stats.feedback.lastErrno,
+        kMusicSlots, kMusicUrbMs};
     constexpr int size = sizeof(values) / sizeof(values[0]);
     auto result = env->NewIntArray(size);
     if (result) env->SetIntArrayRegion(result, 0, size, values);

@@ -23,27 +23,34 @@ template<class Source>
 class MusicRenderer {
 public:
     MusicRenderer(Source& source, Dsp64& dsp, PacketPlan plan, PcmFormat pcm,
-                  int sourceHz, int outputHz, int channels, std::atomic<int>& gainDb)
+                  int sourceHz, int outputHz, int channels, std::atomic<int>& gainDb,
+                  bool bitPerfectRequested = false, int sourceBits = 0)
         : source_(source), dsp_(dsp), plan_(plan), pcm_(pcm), channels_(channels),
-          gainDb_(gainDb), ramp_(outputHz / 50) {
+          gainDb_(gainDb), ramp_(outputHz / 50), bypassDsp_(bitPerfectRequested),
+          losslessLayout_(channels == 2 && sourceBits > 0 && sourceBits <= pcm.bitResolution) {
         if (sourceHz != outputHz || outputHz < 44100 || outputHz > 192000 ||
             (channels != 1 && channels != 2) || plan.frameBytes != pcm.subslotBytes * 2 ||
             plan.packetsPerSecond < 1000 ||
-            plan.peakBytes != (outputHz + plan.packetsPerSecond - 1) / plan.packetsPerSecond * plan.frameBytes) return;
+            plan.nominalRate != outputHz) return;
         for (int n = 0; n <= 60; ++n) gains_[n] = std::pow(10.0, -n / 20.0);
         gain_ = target_ = requestedGain();
         riseStep_ = 1.0 / (ramp_ - 1);
         valid_ = true;
     }
 
+    // Scope: the most recently rendered packet, before submission. This says
+    // nothing about subsequent device-side volume or DAC processing.
+    bool lastPacketExact() const { return lastPacketExact_.load(std::memory_order_relaxed); }
     bool done() const { return done_; }
     uint64_t renderedSourceFrames() const { return position_; }
+    void setFeedback(double rateHz) { plan_.setFeedback(rateHz); }
     int underruns() const { return underruns_; }
     int recoveries() const { return recoveries_; }
 
     // A drained queue must start at silence. Keep the DSP, requested gain,
     // source lookahead and fractional packet clock at their current positions.
     void restartAfterGap(uint8_t* staged, int bytes) {
+        lastPacketExact_.store(false, std::memory_order_relaxed);
         if (!staged) {
             resetAttack();
             return;
@@ -105,8 +112,21 @@ public:
             gainStep_ = (target_ - gain_) / ramp_;
             gainLeft_ = ramp_;
         }
+        // An exact request bypasses DSP but never promotes gain to unity.
+        // Entire packets touching an attack, release, trim ramp, silence or
+        // starvation are conservatively excluded from this PCM boundary.
+        const bool exact = bypassDsp_ && losslessLayout_ && gain_ == 1.0 && !gainLeft_ &&
+                           playing_ && envelope_ + riseStep_ >= 1.0 && stopLeft_ < 0 && available >= frames + ramp_;
+        if (exact) envelope_ = 1.0;
         for (int i = 0; i < count; ++i) {
             const int32_t* src = pending_ + (position_ % kCapacity) * channels_;
+            if (exact) {
+                pcm_.packI32(dst, src[0]);
+                pcm_.packI32(dst + pcm_.subslotBytes, src[1]);
+                dst += plan_.frameBytes;
+                ++position_;
+                continue;
+            }
             if (gainLeft_) gain_ = --gainLeft_ ? gain_ + gainStep_ : target_;
             const double rising = playing_ ? std::min(1.0, envelope_ + riseStep_) : 0;
             const double falling = static_cast<double>(available - i - 1) / (ramp_ - 1);
@@ -118,6 +138,7 @@ public:
             playing_ = true;
             ++position_;  // Exactly one source frame per output frame.
         }
+        lastPacketExact_.store(exact, std::memory_order_relaxed);
         if (stopLeft_ >= 0) stopLeft_ -= count;
         if (count == available && draining) done_ = true;
         if (count < frames) {
@@ -140,6 +161,9 @@ private:
     const int channels_;
     std::atomic<int>& gainDb_;
     const int ramp_;
+    const bool bypassDsp_, losslessLayout_;
+    static_assert(std::atomic<bool>::is_always_lock_free);
+    std::atomic<bool> lastPacketExact_{false};
     bool valid_ = false, playing_ = false, eof_ = false, done_ = false;
     bool starved_ = false;
     int underruns_ = 0, recoveries_ = 0;
@@ -162,7 +186,7 @@ private:
     }
 
     void write(uint8_t* dst, double value, int channel) {
-        const double processed = dsp_.processSample(value, channel);
+        const double processed = bypassDsp_ ? value : dsp_.processSample(value, channel);
         const double limited = std::isfinite(processed) ? std::clamp(processed, -1.0, 1.0) : 0;
         pcm_.packNormalized(dst, limited * gain_ * envelope_);
     }

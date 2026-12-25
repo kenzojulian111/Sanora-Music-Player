@@ -110,6 +110,10 @@ class EngineCoordinator internal constructor(
     private var pendingNext: Uri? = null
     private var queuedGeneration = 0L
     private val playbackRequested = MutableStateFlow(false)
+    internal val wantsPlayback get() = playbackRequested.value
+    private val usbReservationPending = MutableStateFlow(false)
+    internal val usbPending = usbReservationPending.asStateFlow()
+    internal val usbOutputPending get() = usbPending.value && !musicVideo
     private val transientLoss = MutableStateFlow(false)
     internal val focusSuppressed = transientLoss.asStateFlow()
     private val canPlay get() = playbackRequested.value && !transientLoss.value
@@ -127,8 +131,9 @@ class EngineCoordinator internal constructor(
     val transitions = MutableSharedFlow<TrackTransitionEvent>(extraBufferCapacity = 4)
     private val mutableState = MutableStateFlow(EngineState.Idle)
     val playbackState = mutableState.asStateFlow()
-    internal val needsWake = combine(playbackRequested, playbackState, transientLoss) { requested, state, suppressed ->
-        requested && !suppressed && (state == EngineState.Playing || state == EngineState.Draining || state == EngineState.Prepared)
+    internal val needsWake = combine(playbackRequested, playbackState, transientLoss, usbReservationPending) { requested, state, suppressed, waiting ->
+        requested && !suppressed && (state == EngineState.Playing || state == EngineState.Draining ||
+            state == EngineState.Prepared && (!waiting || musicVideo))
     }.distinctUntilChanged()
     val state = playbackState
     private val mutableProgress = MutableStateFlow(PlaybackProgress())
@@ -680,6 +685,10 @@ class EngineCoordinator internal constructor(
         }
     }
 
+    // A handoff can briefly have no renderer. The reservation still owns the focus policy.
+    internal fun usesUsbFocusPolicy(): Boolean = !musicVideo && (requiresDirect() ||
+        DirectUsbRuntime.status.value.busy || engine?.diagnostics?.value?.openBackend() == DIRECT_USB_BACKEND)
+
     internal fun setFocusSuppressed(suppressed: Boolean) {
         if (suppressed == transientLoss.value) return
         transientLoss.value = suppressed
@@ -736,7 +745,7 @@ class EngineCoordinator internal constructor(
                 // must not silently stop a playing track: only park playback
                 // when the engine is actually dead. Otherwise resume, so the
                 // slider's next move can still land.
-                if (playbackRequested.value && selected.playbackState.value != EngineState.Error) {
+                if (canPlay && selected.playbackState.value != EngineState.Error) {
                     runCatching { selected.play() }
                 } else {
                     playbackRequested.value = false
@@ -764,18 +773,38 @@ class EngineCoordinator internal constructor(
         preparing?.cancel()
     }
     /** Only eligibility transitions should reopen the FLAC stream, never meter or gain updates. */
-    internal fun watchDirectUsb(targets: Flow<Long?>, busy: () -> Boolean) = scope.launch {
+    internal fun watchDirectUsb(
+        targets: Flow<Long?>,
+        isCurrent: (Long?) -> Boolean = { true },
+        onInterrupted: () -> Unit = ::pause,
+        resetButtons: () -> Unit = {},
+        pauseOnDetach: () -> Boolean = { PlaybackRuntime.pauseOnNoisy.value },
+        busy: () -> Boolean,
+    ) = scope.launch {
         var first = true
+        var previousTarget: Long? = null
         targets.distinctUntilChanged().collect { target ->
-            val switching = DirectUsbRuntime.status.value.switching
+            if (!isCurrent(target)) return@collect
+            val status = DirectUsbRuntime.status.value
+            val switching = status.switching
             val strict = target != null && requiresDirect()
             val initial = first
+            val previous = previousTarget
             first = false
+            previousTarget = target
+            usbReservationPending.value = strict && target < 0
             try {
                 if (musicVideo || initial && !switching && (!strict || engine == null || busy())) return@collect
+                if (!initial && !switching && previous == target) return@collect
+                if (!switching && target == null && !busy() && checkpoint == null &&
+                    engine?.diagnostics?.value?.openBackend().nativeBackend() != null) return@collect
+                // Process detach and fallback in order. An unscoped broadcast can arrive after
+                // the replacement session starts, or miss a permission loss without a detach.
+                if (previous != null && previous != target) resetButtons()
+                if (requiresUsbPause(previous, target, switching && !status.enabled, pauseOnDetach())) onInterrupted()
                 val version = invalidateRoute()
                 mutex.withLock {
-                    if (version != generation || current == null || musicVideo) return@withLock
+                    if (version != generation || !isCurrent(target) || current == null || musicVideo) return@withLock
                     if (strict) {
                         if (!requiresDirect() || hasUsbFailure) return@withLock
                         if (engineType.value != ActiveEngineType.NATIVE_FLAC && engine != null) {
@@ -786,7 +815,7 @@ class EngineCoordinator internal constructor(
                             val eligible = engineType.value == ActiveEngineType.MEDIA3_FALLBACK &&
                                 uri.scheme !in setOf("ytm", "addon", "drive") &&
                                 (uri.scheme == "qobuz" || (flacProbe?.invoke(uri) ?: isFlac(uri, currentMime)))
-                            if (version != generation || !requiresDirect()) return@withLock
+                            if (version != generation || !isCurrent(target) || !requiresDirect()) return@withLock
                             if (!eligible && closeAndroidForUsbLocked()) return@withLock
                         }
                         if (target < 0) {
@@ -796,27 +825,31 @@ class EngineCoordinator internal constructor(
                         }
                     }
                     if (engineType.value != ActiveEngineType.NATIVE_FLAC && checkpoint == null) return@withLock
-                    val liveAndroid = engine?.diagnostics?.value?.openBackend().nativeBackend() != null
-                    if (!switching && target == null && liveAndroid && !busy() && checkpoint == null) return@withLock
                     captureCheckpointLocked()
-                    if (version != generation || checkpoint == null) return@withLock
+                    if (version != generation || !isCurrent(target) || checkpoint == null) return@withLock
+                    if (busy()) {
+                        // A driver still owns the FD past the bounded drain. Do not start a second sink.
+                        onInterrupted()
+                        DirectUsbRuntime.handoverPaused()
+                        return@withLock
+                    }
                     if (switching && target == null && !DirectUsbRuntime.status.value.enabled && playbackRequested.value) {
                         // A USB endpoint being present does not guarantee Android selected it.
-                        val restored = !busy() && !DirectUsbRuntime.status.value.releaseFailed && awaitUsbMediaRoute()
+                        val restored = !DirectUsbRuntime.status.value.releaseFailed && awaitUsbMediaRoute()
+                        if (version != generation || !isCurrent(target)) return@withLock
                         if (!restored) {
-                            playbackRequested.value = false
-                            PlaybackRuntime.session.value?.pause()
+                            onInterrupted()
                             DirectUsbRuntime.handoverPaused()
                         }
                     }
-                    if (version == generation) reopenLocked(version)
+                    if (version == generation) reopenLocked(version) { isCurrent(target) && !busy() }
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 Log.e("SonoraCoordinator", "USB handover failed", e)
                 mutableError.value = e.message ?: "USB handover failed"
             } finally {
-                if (switching) DirectUsbRuntime.switchComplete()
+                if (switching && isCurrent(target)) DirectUsbRuntime.switchComplete()
             }
         }
     }
@@ -987,7 +1020,7 @@ class EngineCoordinator internal constructor(
      */
     private suspend fun retryOpenLocked(retryUri: Uri) {
         val reopened = openLocked(retryUri, forceMedia3 = true, trackMime = currentMime, resetRetryFlags = false)
-        if (reopened.isSuccess && playbackRequested.value && !closeAndroidForUsbLocked()) engine?.play()
+        if (reopened.isSuccess && canPlay && !closeAndroidForUsbLocked()) engine?.play()
     }
 
     private suspend fun captureCheckpointLocked() {
@@ -1017,14 +1050,14 @@ class EngineCoordinator internal constructor(
         }
     }
 
-    private suspend fun reopenLocked(version: Long = invalidateRoute()) {
+    private suspend fun reopenLocked(version: Long = invalidateRoute(), routeCurrent: () -> Boolean = { true }) {
         captureCheckpointLocked()
         if (checkpoint == null) return
         // Keep the paused head across cancellation, even if the replacement has already opened at zero.
         val restore = requireNotNull(checkpoint)
         val result = openLocked(restore.uri, forceFallback, restore = restore, resetRetryFlags = false)
         checkpoint = null
-        if (result.isSuccess && generation == version && canPlay && !closeAndroidForUsbLocked() &&
+        if (result.isSuccess && generation == version && canPlay && routeCurrent() && !closeAndroidForUsbLocked() &&
             state.value != EngineState.Error && state.value != EngineState.Stopped) engine?.play()
     }
     suspend fun release() {

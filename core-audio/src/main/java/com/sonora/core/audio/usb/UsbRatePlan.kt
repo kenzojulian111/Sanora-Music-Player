@@ -1,7 +1,11 @@
 package com.sonora.core.audio.usb
 
 /** A descriptor-level choice. Opening still requires permission, device and speed revalidation. */
-internal data class UsbRateChoice(val stream: UsbAudioStream, val format: UsbAudioFormat, val rateHz: Int)
+internal data class UsbRateChoice(
+    val stream: UsbAudioStream, val format: UsbAudioFormat, val rateHz: Int, val quirk: UsbQuirk? = null,
+) {
+    val feedbackBytes get() = quirk?.feedback?.bytes ?: stream.feedbackMaxPacketSize
+}
 
 object UsbRatePlan {
     /** A physical sweep requires more than one advertised PCM OUT rate. Never infer rates from capacity. */
@@ -24,7 +28,8 @@ object UsbRatePlan {
     internal fun supports(info: UsbAudioDeviceInfo, rateHz: Int): Boolean = choose(info, rateHz) != null
 
     /** A different advertised rate is never a substitute for the source clock. */
-    internal fun choose(info: UsbAudioDeviceInfo, rateHz: Int, preferredBits: Int? = null): UsbRateChoice? {
+    internal fun choose(info: UsbAudioDeviceInfo, rateHz: Int, preferredBits: Int? = null,
+                        quirks: UsbQuirkTable = UsbQuirkTable.production): UsbRateChoice? {
         val d = info.descriptors
         val device = d.device ?: return null
         val ac = d.control ?: return null
@@ -33,10 +38,12 @@ object UsbRatePlan {
             device.configurationCount != 1 || d.configurations.size != 1 ||
             device.vendorId != info.vendorId || device.productId != info.productId) return null
         var alternative: UsbRateChoice? = null
-        for (stream in d.playbackStreams) {
+        val candidates = d.playbackStreams.sortedByDescending { quirks.lookup(info, it)?.preferAlternate == true }
+        for (stream in candidates) {
+            val quirk = quirks.lookup(info, stream)
             if (stream.altSetting <= 0 || stream.interfaceNumber == ac.interfaceNumber ||
                 stream.endpointAddress !in 1..15 || stream.protocol != 0 || stream.formatTag != 1 ||
-                stream.usage != 0 || stream.synchronization !in 2..3 || stream.feedbackEndpointAddress != 0 ||
+                stream.usage != 0 || !stream.validClockTopology(info, quirk?.feedback) ||
                 (stream.classEndpoint?.attributes ?: 0) and 1 == 0) continue
             fun validAlt(alt: Int) = d.interfaces.singleOrNull {
                 it.number == stream.interfaceNumber && it.alternateSetting == alt
@@ -48,7 +55,7 @@ object UsbRatePlan {
                 if (format.formatType != 1 || format.channels != 2 || !format.accepts(rateHz)) continue
                 if (UsbPcmFormat.from(format) == null) continue
                 if (!fits(info.speed, stream, format, rateHz)) continue
-                val choice = UsbRateChoice(stream, format, rateHz)
+                val choice = UsbRateChoice(stream, format, rateHz, quirk)
                 if (preferredBits == null || format.bitResolution == preferredBits) return choice
                 if (format.bitResolution > (alternative?.format?.bitResolution ?: 0)) alternative = choice
             }
@@ -70,7 +77,10 @@ object UsbRatePlan {
         val interval = 1 shl (stream.interval - 1)
         if (ticks % interval != 0) return false
         val cadence = ticks / interval
-        val frames = (rateHz + cadence - 1) / cadence
+        if (cadence < 1000) return false
+        // A trusted async clock may run 1000 ppm fast. Reserve its largest whole frame packet.
+        val peakRate = if (stream.synchronization == 1) (rateHz * 1001 + 999) / 1000 else rateHz
+        val frames = (peakRate + cadence - 1) / cadence
         return frames * format.channels * format.subslotSize <= payload * (1 + extra)
     }
 

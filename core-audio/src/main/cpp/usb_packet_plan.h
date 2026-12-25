@@ -14,13 +14,14 @@ enum class PacketSpeed { Unknown, Full, High };
 // alternate-setting change so no fractional remainder crosses that boundary.
 class PacketPlan {
 public:
-    const int frameBytes, packetsPerSecond, peakBytes, capacityBytes;
+    const int frameBytes, packetsPerSecond, peakBytes, capacityBytes, nominalRate;
+    const bool asynchronous;
 
     // confirmedRates belongs to this exact format (descriptor or clock query).
     // rawMaxPacketSize includes the USB 2.0 high-bandwidth transaction bits.
     static std::optional<PacketPlan> create(PacketSpeed speed, int interval, int rawMaxPacketSize,
                                              int rateHz, int subslotBytes,
-                                             std::initializer_list<int> confirmedRates) {
+                                             std::initializer_list<int> confirmedRates, bool asynchronous = false) {
         if ((speed != PacketSpeed::Full && speed != PacketSpeed::High) ||
             interval < 1 || interval > 16 || rawMaxPacketSize <= 0 || rawMaxPacketSize > 0x1fff ||
             subslotBytes < 2 || subslotBytes > 4 || rateHz < 44100 || rateHz > 192000 ||
@@ -42,23 +43,33 @@ public:
         if (ticksPerSecond % ticksPerPacket != 0) return std::nullopt;
         const int cadence = ticksPerSecond / ticksPerPacket;
         const int bytes = 2 * subslotBytes;
-        const int peak = ((rateHz + cadence - 1) / cadence) * bytes;
+        // Match FeedbackClock's +/-1000 ppm admission limit before scheduling a single URB.
+        const int peakRate = asynchronous ? (rateHz * 1001 + 999) / 1000 : rateHz;
+        const int peak = ((peakRate + cadence - 1) / cadence) * bytes;
         const int capacity = payload * (1 + extra);
         if (peak > capacity) return std::nullopt;  // Never clip a fractional carry packet.
-        return PacketPlan(rateHz, bytes, cadence, peak, capacity);
+        return PacketPlan(rateHz, bytes, cadence, peak, capacity, asynchronous);
+    }
+
+    void setFeedback(double rateHz) {
+        if (!asynchronous) return;
+        if (!(rateHz >= nominalRate * 0.999 && rateHz <= nominalRate * 1.001)) rateHz = 0;
+        if (feedbackHz_ == 0 && rateHz != 0) sizer_.SeedAccumulatorFromRemainder();
+        feedbackHz_ = rateHz;
     }
 
     int nextBytes() {
-        const int bytes = sizer_.Next(false, 0);
+        const int bytes = sizer_.Next(feedbackHz_ > 0, feedbackHz_);
         return sizer_.last_was_clamped ? -1 : bytes;
     }
 
 private:
-    PacketPlan(int rate, int bytes, int cadence, int peak, int capacity)
+    PacketPlan(int rate, int bytes, int cadence, int peak, int capacity, bool async)
         : frameBytes(bytes), packetsPerSecond(cadence), peakBytes(peak), capacityBytes(capacity),
-          sizer_{rate, cadence, bytes, capacity} {}
+          nominalRate(rate), asynchronous(async), sizer_{rate, cadence, bytes, capacity} {}
 
     libuac::PacketSizer sizer_;
+    double feedbackHz_ = 0;
 };
 
 }  // namespace sonora::uac

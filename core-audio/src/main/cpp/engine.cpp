@@ -254,7 +254,8 @@ static std::mutex control;
 // The caller holds the shared USB lease and has already verified the active
 // alt and GET_CUR. Reject any rate mismatch before touching the decoder or DSP.
 extern "C" JNIEXPORT jboolean JNICALL JNI_FN(usbMusicPrepare)(JNIEnv*, jobject, jlong id, jint endpoint,
-    jboolean high, jint interval, jint capacity, jint rate, jint bytes, jint bits, jdouble gain, jint trimDb) {
+    jboolean high, jint interval, jint capacity, jint rate, jint bytes, jint bits, jboolean bitPerfectRequested, jdouble gain, jint trimDb,
+    jint feedbackEndpoint, jint feedbackBytes, jint feedbackInterval, jint feedbackRefresh) {
  using namespace sonora::uac;
  std::lock_guard<std::mutex> l(control);
  auto& c=engine.core;
@@ -264,12 +265,15 @@ extern "C" JNIEXPORT jboolean JNICALL JNI_FN(usbMusicPrepare)(JNIEnv*, jobject, 
      rate!=static_cast<int>(c.rate) || !std::isfinite(gain) || gain<0 ||
      endpoint<1 || endpoint>15 || id<=0) return false;
  auto format=PcmFormat::create(bytes,bits);
- auto plan=PacketPlan::create(high?PacketSpeed::High:PacketSpeed::Full,interval,capacity,rate,bytes,{rate});
+ const FeedbackPlan feedback{feedbackEndpoint,feedbackBytes,feedbackInterval,feedbackRefresh};
+ if (!feedback.valid(high)) return false;
+ auto plan=PacketPlan::create(high?PacketSpeed::High:PacketSpeed::Full,interval,capacity,rate,bytes,{rate},feedbackEndpoint!=0);
  if (!format || !plan || plan->packetsPerSecond<1000) return false;
  engine.usbGainDb=safeUsbTrim(trimDb);
- engine.gain=gain;
- engine.dsp.configure(c.bits,bytes,gain,false,1,rate);
- engine.music=std::make_shared<MusicFeed>(c,engine.dsp,*plan,*format,rate,endpoint,id,engine.usbGainDb);
+ engine.gain=bitPerfectRequested ? 1.0 : gain;
+ engine.dsp.configure(c.bits,bytes,engine.gain,false,1,rate);
+ engine.music=std::make_shared<MusicFeed>(c,engine.dsp,*plan,*format,rate,endpoint,id,engine.usbGainDb,bitPerfectRequested);
+ engine.music->feedback=feedback;
  engine.outputRate=rate;
  engine.requestedEncoding=bytes==2?2:bytes==3?21:22;
  return true;
@@ -282,6 +286,26 @@ extern "C" JNIEXPORT jint JNICALL JNI_FN(usbMusicRun)(JNIEnv*, jobject, jlong id
 }
 extern "C" JNIEXPORT void JNICALL JNI_FN(usbMusicGain)(JNIEnv*, jobject, jint db) {
  engine.usbGainDb.store(sonora::uac::safeUsbTrim(db),std::memory_order_relaxed);
+}
+// Control-plane snapshot. The active lease owns the only producer/consumer pair.
+extern "C" JNIEXPORT jlongArray JNICALL JNI_FN(usbMusicPosition)(JNIEnv* env, jobject, jlong id) {
+ std::lock_guard<std::mutex> lock(control);
+ if (!engine.music || engine.music->id!=id || engine.music->retired.load()) return nullptr;
+ engine.position();
+ const auto& c=engine.core;
+ const auto decoded=c.decoded.load();
+ const auto start=engine.music->origin;
+ const jlong values[]={id,static_cast<jlong>(c.generation),static_cast<jlong>(decoded>start?decoded-start:0),
+     static_cast<jlong>(c.actual),engine.music->lastPacketExact()?1:0};
+ constexpr int count=sizeof(values)/sizeof(values[0]);
+ auto out=env->NewLongArray(count);
+ if(out) env->SetLongArrayRegion(out,0,count,values);
+ return out;
+}
+extern "C" JNIEXPORT jint JNICALL JNI_FN(usbRestorePause)(JNIEnv*, jobject) {
+ std::lock_guard<std::mutex> lock(control);
+ if(engine.music || engine.stream || engine.usb || engine.core.pcmMode) return DecoderCore::InvalidState;
+ return sonora::uac::restoreUsbPause(engine.core);
 }
 extern "C" JNIEXPORT void JNICALL JNI_FN(usbMusicFinish)(JNIEnv*, jobject, jlong id) {
  std::lock_guard<std::mutex> l(control);

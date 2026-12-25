@@ -208,6 +208,7 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, onBackend: (OutputBacken
                     Text(readout, style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            if (signal.usbOpen) DirectUsbOverview()
             FidelityCard(fidelity)
             BitPerfectEvidenceCard(signal)
             if (!signal.directUsb) DeviceCapabilitiesCard(signal.platformRoute.profile)
@@ -246,7 +247,7 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, onBackend: (OutputBacken
                     }
                 }
             }
-            if (!signal.directUsb) signal.platformRoute.settings?.let { DeviceOutputOptions(it, signal.negotiation?.phase == RoutePhase.FAILED) }
+            signal.platformRoute.settings?.let { DeviceOutputOptions(it, signal.negotiation?.phase == RoutePhase.FAILED, signal.directUsb) }
             } // else (Raw tab)
 
         }
@@ -256,11 +257,12 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, onBackend: (OutputBacken
 }
 
 @Composable
-private fun DeviceOutputOptions(s: DeviceSettings, failed: Boolean) {
+private fun DeviceOutputOptions(s: DeviceSettings, failed: Boolean, usb: Boolean) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val store = remember(context) { DeviceAudioProfileStore(context) }
     val backend by PlaybackRuntime.outputBackend.collectAsStateWithLifecycle()
-    val enabled = !backend.isSwitching
+    val access by DirectUsbRuntime.access.collectAsStateWithLifecycle()
+    val enabled = !backend.isSwitching && access !is UsbAccessState.Switching
     fun save(change: DeviceSettings.() -> DeviceSettings) {
         // The store writes the whole profile. A stale route snapshot must not
         // undo the backend switch when the user changes another preference.
@@ -268,14 +270,24 @@ private fun DeviceOutputOptions(s: DeviceSettings, failed: Boolean) {
         if (current.isSwitching) return
         val route = PlaybackRuntime.diagnostics.value.platformRoute
         if (route.settings?.key != s.key) return
-        val latest = route.profile?.let(store::load) ?: s
+        val latest = if (usb) store.loadDirectUsb() else route.profile?.let(store::load) ?: s
         if (latest.key != s.key) return
-        store.save(latest.change().copy(backend = current.selectedBackend))
+        store.save(if (usb) latest.change() else latest.change().copy(backend = current.selectedBackend))
         PlaybackRuntime.coordinator?.bitPerfectModeChanged()
     }
     Row {
-        Text("Bit-Perfect Mode", Modifier.weight(1f))
+        Text(if (usb) "Bit-Perfect Mode · USB PCM" else "Bit-Perfect Mode", Modifier.weight(1f))
         Switch(s.bitPerfectMode, { save { copy(locked = it) } }, enabled = enabled)
+    }
+    if (usb) {
+        Text(if (s.locked) "EQ, ReplayGain dan dither mati. Sampel utuh hanya saat stereo, presisi cukup, gain software 0 dB dan ramp selesai. Volume awal tetap aman."
+            else "DSP aktif sesuai pengaturan. Rate lagu tetap sama. Perubahan mode membuka ulang sesi dengan target awal −35 dB.", style = captionStyle)
+        if (!s.locked) Row {
+            ReplayGainMode.entries.forEach { mode ->
+                FilterChip(s.mode == mode, { save { copy(mode = mode) } }, label = { Text(mode.name) }, enabled = enabled)
+            }
+        }
+        return
     }
     Row {
         Text("No Android mixer", Modifier.weight(1f))

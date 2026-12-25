@@ -109,12 +109,12 @@ class DirectUsbRuntimeTest {
         assertTrue(description.contains("descriptors SHA256/64="))
     }
 
-    @Test fun physicalDetachIsScopedToTheOwnerIncludingAnEarlyUsbfsError() {
-        assertTrue(playbackDetached(41, 41, null, false))
-        assertTrue(playbackDetached(41, null, 41, true))
-        assertFalse(playbackDetached(41, 42, 41, true))
-        assertFalse(playbackDetached(41, null, 41, false))
-        assertFalse(playbackDetached(41, null, null, true))
+    @Test fun earlyUsbfsFailureDoesNotImpersonatePhysicalDetachOrAReplug() {
+        val faulted = policy.afterClose(41, UsbTransportFailure.native(19), 1)
+        assertEquals(41L, faulted.routeId(listOf(dac)))
+        assertEquals(-41L, faulted.routeId(listOf(dac.copy(hasPermission = false))))
+        assertNull(faulted.routeId(emptyList()))
+        assertEquals(42L, faulted.routeId(listOf(dac.copy(attachmentId = 42L))))
     }
 
     @Test fun defaultPolicySelectsOnlyOnePermittedPlaybackDevice() {

@@ -73,7 +73,7 @@ void readCompare(DecoderCore& core,const Reference& ref,uint64_t frames) {
  }
 }
 // The oracle is computed from signed PCM before encoding, independently of the decoder and packer.
-int createVector(Reference& ref,unsigned bits,unsigned channels,unsigned frames,unsigned block,bool indexed) {
+int createVector(Reference& ref,unsigned bits,unsigned channels,unsigned frames,unsigned block,bool indexed,unsigned rate=8000) {
  const int64_t scale=INT64_C(1)<<(32-bits);
  const int32_t low=INT32_MIN/scale,high=INT32_MAX/scale;
  const int32_t pairs[][2]={{low,high},{high,low},{0,-1},{1,0},{-1,1},{-123,987},{17,-259}};
@@ -88,7 +88,7 @@ int createVector(Reference& ref,unsigned bits,unsigned channels,unsigned frames,
  auto* encoder=FLAC__stream_encoder_new();
  require(encoder && FLAC__stream_encoder_set_streamable_subset(encoder,false) &&
          FLAC__stream_encoder_set_compression_level(encoder,0) && FLAC__stream_encoder_set_channels(encoder,channels) &&
-         FLAC__stream_encoder_set_bits_per_sample(encoder,bits) && FLAC__stream_encoder_set_sample_rate(encoder,8000) &&
+         FLAC__stream_encoder_set_bits_per_sample(encoder,bits) && FLAC__stream_encoder_set_sample_rate(encoder,rate) &&
          FLAC__stream_encoder_set_blocksize(encoder,block),"configure vector");
  FLAC__StreamMetadata* table=nullptr;
  if(indexed) {
@@ -101,6 +101,98 @@ int createVector(Reference& ref,unsigned bits,unsigned channels,unsigned frames,
  FLAC__stream_encoder_delete(encoder);
  if(table) FLAC__metadata_object_delete(table);
  return fd;
+}
+// Oracle = signed samples BEFORE FLAC encoding, including full-scale extrema,
+// channel-asymmetric low bits and a final short block. Neither Dsp64 nor the
+// USB packer generates the expected bytes. No physical output is opened.
+void runUsbExactVectors() {
+ using namespace sonora::uac;
+ constexpr unsigned hz=48000, frames=4807, ramp=hz/50;
+ struct Case {unsigned bits, slot, precision;};
+ for(const Case c : {Case{16,2,16}, Case{16,3,24}, Case{24,3,24}, Case{24,4,24}, Case{32,4,32}}) {
+  const auto before=fdCount();
+  Reference ref;
+  const int fd=createVector(ref,c.bits,2,frames,256,true,hz);
+  auto instance=std::make_unique<DecoderCore>();
+  auto& core=*instance;
+  require(core.open(fd) && core.resume()==0,"USB reference decoder");
+  readCompare(core,ref,frames);
+  core.close();
+  require(core.open(fd),"reopen USB reference");close(fd);
+  const auto pcm=PcmFormat::create(c.slot,c.precision);
+  const auto plan=PacketPlan::create(PacketSpeed::Full,1,1023,hz,c.slot,{hz});
+  require(pcm && plan,"synthetic same-rate USB alt");
+  Dsp64 dsp;
+  dsp.configure(c.bits,c.slot,0.25,true,1,hz);
+  const double eq[]={0.5,1.0,0.25,0,0,0,0};
+  require(dsp.equalize(hz,eq,7),"install non-unity DSP to test exact bypass");
+  std::atomic<int> gain{0}; // Explicitly chosen unity in memory only.
+  MusicFeed feed(core,dsp,*plan,*pcm,hz,0x03,1,gain,true);
+  require(!feed.lastPacketExact() && core.resume()==0,"pending startup is not exact");
+  unsigned compared=0;
+  for(unsigned start=0; start<frames; start+=48) {
+   uint8_t packet[384]{};
+   require(feed.renderPacket(packet)==static_cast<int>(96*c.slot),"48 stereo source frames per packet");
+   if(start<ramp || start+48>frames-ramp) {
+    require(!feed.lastPacketExact(),"attack, EOF release and padding excluded");
+    continue;
+   }
+   require(feed.lastPacketExact(),"steady USB PCM uses integer path");
+   for(unsigned i=0;i<96;++i) {
+    const auto aligned=static_cast<uint32_t>(ref.data[2*start+i]);
+    for(unsigned b=0;b<c.slot;++b) {
+     const auto expected=static_cast<uint8_t>(aligned >> (8*(4-c.slot+b)));
+     require(packet[i*c.slot+b]==expected,"pre-encode PCM to FLAC ring to USB bytes");
+    }
+   }
+   compared+=48;
+  }
+  require(compared==2880 && feed.done() && !feed.underruns(),"complete steady-state comparison");
+  core.close();require(fdCount()==before,"exact USB vectors release FDs");
+  std::printf("PASS: FLAC %u -> USB %u/%u bytes, %u stereo frames byte-exact outside ramps (no USB I/O)\n",
+              c.bits,c.precision,c.slot,compared);
+ }
+}
+// Same-format gapless over the production renderer. Reap in simulated 1 ms
+// increments, without ever opening a system audio device or USB handle.
+void runUsbBoundary(DecoderCore& core, const char* path, const char* other) {
+ using namespace sonora::uac;
+ const auto baseline=fdCount();
+ Reference ref;ref.load(path);
+ const auto plan=PacketPlan::create(PacketSpeed::Full,1,1023,48000,3,{48000});
+ const auto pcm=PcmFormat::create(3,24);
+ require(plan && pcm,"USB 48 kHz packed reference");
+ for(int iteration=0;iteration<2;++iteration) {
+  const int fd=open(path,O_RDONLY), mismatch=open(other,O_RDONLY);
+  require(core.open(fd) && core.channels==2 && core.rate==48000 && core.bits==24,"USB boundary open");
+  require(core.queueNext(mismatch)==DecoderCore::OutputError,"cross-rate cannot reuse USB lease");
+  require(core.queueNext(fd)==0,"queue equal-format FLAC");close(fd);close(mismatch);
+  Dsp64 dsp;dsp.configure(24,3,1,false,1,48000);
+  std::atomic<int> gain{0}; // memory-only oracle
+  MusicFeed feed(core,dsp,*plan,*pcm,48000,3,iteration+1,gain,true);
+  require(core.resume()==0,"start USB gapless render");
+  uint8_t packet[288]{};
+  if(iteration==0) {
+   require(feed.renderPacket(packet)==288,"prepare unreaped slot");
+   feed.retired=true;feed.complete(48);
+   require(feed.head==0 && core.pause()==0 && restoreUsbPause(core)==1 && !core.nextSource &&
+           core.generation==0 && core.actual==0 && core.submittedForTrack()==0,"discard stale generation and rewind pause");
+  } else {
+   const auto total=core.total;
+   const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(20);
+   for(uint64_t offset=0;offset<total+1200;offset+=48) {
+    while(core.ring.available()<4096 && !core.eof && !core.failed && std::chrono::steady_clock::now()<until)
+     std::this_thread::sleep_for(std::chrono::microseconds(200));
+    require(std::chrono::steady_clock::now()<until && feed.renderPacket(packet)==288 && !feed.underruns(),"bounded USB continuity");
+    if(offset+48>=total-960) for(int i=0;i<96;++i)
+     require(pcm->unpackI32(packet+3*i)==ref.data[(offset*2+i)%(total*2)],"no silence or second attack at track boundary");
+    feed.complete(48);core.updatePosition(feed.head);
+    require(core.actual==(offset+48)%total && core.generation==(offset+48)/total,"track-relative frame on USB completion");
+   }
+   feed.retired=true;
+  }
+  core.close();require(fdCount()==baseline,"USB boundary FDs released");
+ }
 }
 void runKnownVectors(DecoderCore& core) {
  Reference ref;
@@ -188,11 +280,12 @@ void runUsbSizerVectors() {
  require(s.measuredPerPacketQ16()==before,"zero feedback is ignored");
 }
 int main(int argc,char** argv) {
- if(argc==2 && std::strcmp(argv[1],"--usb-music")==0) return testMusicFlac();
+ if(argc==2 && std::strcmp(argv[1],"--usb-music")==0) {runUsbExactVectors();return testMusicFlac();}
  require(argc==4,"three FLAC fixtures required");
  runUsbSizerVectors();
  const auto fds=fdCount(),tasks=taskCount();
  DecoderCore core;
+ runUsbBoundary(core,argv[2],argv[3]);
  runKnownVectors(core);
  require(fdCount()==fds,"generated vector descriptors released");
  {

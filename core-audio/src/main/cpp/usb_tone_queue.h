@@ -1,6 +1,7 @@
 #pragma once
 
 #include "usb_tone_generator.h"
+#include "usb_feedback.h"
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
@@ -12,7 +13,7 @@ namespace sonora::uac {
 // Stable values shared with DirectUsbSink through usbToneStats[11..15].
 enum class IsoEvent {
     None = 0, LateCompletion = 1, NoProgress = 2, StopDeadline = 3, Submit = 4,
-    Reap = 5, Completion = 6, Detached = 7, Render = 8, RecoveryExhausted = 9,
+    Reap = 5, Completion = 6, Detached = 7, Render = 8, RecoveryExhausted = 9, Feedback = 10,
 };
 
 #ifdef ESHUTDOWN
@@ -24,6 +25,7 @@ constexpr int kUsbShutdown = 108;  // Linux usbfs errno in the Windows simulator
 // One native worker owns the queue. Only stop/detach and telemetry cross threads.
 static_assert(std::atomic<int>::is_always_lock_free);
 struct ToneStats {
+    FeedbackStats feedback;
     std::atomic<int> stop{0};  // 0=running, 1=fade and drain, 2=device detached, 3=drain expired
     std::atomic<int> submitted{0}, completed{0}, errors{0}, cancelled{0};
     std::atomic<int> elapsedMs{0}, xruns{0}, underruns{0}, pending{0};
@@ -33,6 +35,10 @@ struct ToneStats {
     // Monotonic time since this queue started, independent of the PCM clock.
     std::atomic<int> lastSubmitMs{-1}, lastCompleteMs{-1};
 
+    // Source frames, excluding zero fill, lookahead and packet padding.
+    static_assert(std::atomic<uint64_t>::is_always_lock_free);
+    std::atomic<uint64_t> submittedFrames{0}, completedFrames{0}, discardedFrames{0}, timelineFrames{0};
+
     void abortDrain() {
         // Only escalate a requested Stop. A simultaneous physical detach always wins.
         int draining = 1;
@@ -40,15 +46,20 @@ struct ToneStats {
     }
 
     void reset() {
+        feedback.reset();
         stop = submitted = completed = errors = cancelled = elapsedMs = 0;
         xruns = underruns = pending = fifo = nice = discardError = 0;
         event = eventGapMs = recoveries = eventErrno = affectedFrames = 0;
         lastSubmitMs = lastCompleteMs = -1;
+        submittedFrames = completedFrames = discardedFrames = timelineFrames = 0;
     }
 };
 
 constexpr int kToneSlots = 8;
+// A/B tuning for music only. Keep the U4 proof and its 8 ms batches unchanged.
 constexpr int kMusicSlots = 16;
+constexpr int kMusicUrbMs = 8;
+static_assert(kMusicSlots <= 16 && kMusicUrbMs >= 1 && kMusicUrbMs <= 8);
 constexpr int kTonePackets = 8;
 static_assert(kMusicSlots >= kToneSlots);
 // Up to one 8 ms transfer at 8,000 packets/s. Even at 192 kHz stereo
@@ -69,7 +80,8 @@ int runIsoQueue(Transport& io, Generator& tone, ToneStats& stats, int cadence) {
     if (cadence < 1000 || cadence > 8000 || cadence % 1000 != 0) return -EINVAL;
     constexpr int slots = music ? kMusicSlots : kToneSlots;
     constexpr int watchdogMs = 300;
-    const int batch = kTonePackets * cadence / 1000;
+    constexpr int batchMs = music ? kMusicUrbMs : kTonePackets;
+    const int batch = batchMs * cadence / 1000;
     int packets[slots]{};
     uint64_t frames[slots]{};
     uint64_t elapsedPackets = 0;
@@ -113,6 +125,9 @@ int runIsoQueue(Transport& io, Generator& tone, ToneStats& stats, int cadence) {
         const int count = packets[c.slot];
         packets[c.slot] = 0;
         stats.pending = --pending;
+        if constexpr (music) {
+            if (c.cancelled || c.status || c.underrun) stats.discardedFrames += frames[c.slot];
+        }
         if (c.cancelled) {
             ++stats.cancelled;
             return c.status ? c.status : -EIO;
@@ -131,6 +146,8 @@ int runIsoQueue(Transport& io, Generator& tone, ToneStats& stats, int cadence) {
             // Only a subsequent successful completion proves that the source
             // timeline passed a failed URB. Do not count it as delivered audio.
             tone.complete(frames[c.slot] + skippedFrames);
+            stats.completedFrames += frames[c.slot];
+            stats.timelineFrames += frames[c.slot] + skippedFrames;
             skippedFrames = 0;
         }
         return 0;
@@ -140,6 +157,7 @@ int runIsoQueue(Transport& io, Generator& tone, ToneStats& stats, int cadence) {
         if (!pending) lastProgress = io.nowMs();
         const int rc = io.submit(slot, count);
         if (rc < 0) { ++stats.errors; return report(IsoEvent::Submit, rc); }
+        if constexpr (music) stats.submittedFrames += frames[slot];
         packets[slot] = count;
         stats.lastSubmitMs.store(relativeMs(io.nowMs()), std::memory_order_relaxed);
         ++stats.submitted;
@@ -188,7 +206,7 @@ int runIsoQueue(Transport& io, Generator& tone, ToneStats& stats, int cadence) {
                 if (packets[i]) continue;
                 if constexpr (music) {
                     // Reap before rendering if descheduled between iterations.
-                    if (pending && io.nowMs() - lastProgress > pending * kTonePackets) break;
+                    if (pending && io.nowMs() - lastProgress > pending * batchMs) break;
                 }
                 int count = 0;
                 uint8_t* dst = io.buffer(i);
@@ -228,7 +246,7 @@ int runIsoQueue(Transport& io, Generator& tone, ToneStats& stats, int cadence) {
                 if (signal == 3) return report(IsoEvent::StopDeadline, -ETIMEDOUT);
                 if (signal && !pending && !stopping) return 0;  // Stop raced initial render or re-prime.
                 if constexpr (music) {
-                    if (pending && io.nowMs() - lastProgress > pending * kTonePackets) {
+                    if (pending && io.nowMs() - lastProgress > pending * batchMs) {
                         staged = {dst, i, count, length};
                         break;
                     }
@@ -241,7 +259,7 @@ int runIsoQueue(Transport& io, Generator& tone, ToneStats& stats, int cadence) {
             const int reaped = io.reap(c, 5);
             if (reaped < 0) { ++stats.errors; return report(IsoEvent::Reap, reaped); }
             if (!reaped) continue;
-            const int queuedMs = (music ? pending : slots) * kTonePackets;
+            const int queuedMs = (music ? pending : slots) * batchMs;
             const auto finishedAt = io.nowMs();
             const int status = accept(c, finishedAt);
             const auto gap = finishedAt - lastProgress;

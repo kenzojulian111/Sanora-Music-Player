@@ -21,7 +21,7 @@ internal object UsbToneSetup {
         maxPacketSize = 384, interval = 1, synchronization = 2, usage = 0,
         formats = listOf(UsbAudioFormat(2, 2, 16, listOf(48_000), formatType = 1)),
         formatTag = 1, protocol = 0, terminalLink = 1,
-        classEndpoint = UsbClassEndpoint(0x01, 1, 1),
+        classEndpoint = UsbClassEndpoint(0x01, 1, 1), declaredEndpointCount = 1, isoEndpointCount = 1,
     )
     private val master = UsbAudioFeatureUnit(2, 1, listOf(3, 0, 0))
 

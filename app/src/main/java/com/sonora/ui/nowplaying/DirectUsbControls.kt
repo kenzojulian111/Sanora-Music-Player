@@ -28,7 +28,14 @@ private val warning = Color(0xFFFFCC80)
 @Composable
 internal fun directUsbControlStatus(): State<DirectUsbStatus> {
     val source = DirectUsbRuntime.status.collectAsStateWithLifecycle()
-    return remember(source) { derivedStateOf(structuralEqualityPolicy()) { source.value.copy(report = "") } }
+    return remember(source) { derivedStateOf(structuralEqualityPolicy()) { source.value.copy(report = "", overview = null) } }
+}
+
+@Composable
+internal fun DirectUsbOverview() {
+    val state by DirectUsbRuntime.status.collectAsStateWithLifecycle()
+    val live = state.takeIf { it.active && it.busy && !it.switching }?.overview ?: return
+    Text(live, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /** Both entry points observe the playback service. Neither one owns a USB connection. */

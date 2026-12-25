@@ -186,7 +186,7 @@ class EngineCoordinatorTest {
         handoffTest(FrameEngine(), usb, restored) { coordinator ->
             val targets = MutableSharedFlow<Long?>(replay = 1)
             targets.emit(null)
-            val watcher = coordinator.watchDirectUsb(targets) { false }
+            val watcher = coordinator.watchDirectUsb(targets, pauseOnDetach = { false }) { false }
             runCurrent()
             val androidUsb = mapOf(1 to 2, 7 to 22)
             coordinator.outputsChanged(androidUsb)
@@ -213,6 +213,102 @@ class EngineCoordinatorTest {
             advanceTimeBy(300)
             assertEquals(0, restored.closes)
             watcher.cancel()
+        }
+    }
+
+    @Test fun detachParksAtTheCompletedHeadAndReplugRequiresPlayByDefault() {
+        val usb = FrameEngine()
+        val parked = FrameEngine()
+        val replugged = FrameEngine()
+        handoffTest(usb, parked, replugged) { coordinator ->
+            usb.reportOutput(DIRECT_USB_BACKEND)
+            usb.playbackState.value = EngineState.Playing
+            val targets = MutableStateFlow<Long?>(7L)
+            var resets = 0
+            val watch = coordinator.watchDirectUsb(targets, resetButtons = { resets++ }) { false }
+            runCurrent()
+            targets.value = null
+            runCurrent()
+            assertFalse(coordinator.wantsPlayback)
+            assertEquals(1, resets)
+            assertEquals(1, usb.closes)
+            assertEquals(listOf(96_017L), parked.frameSeeks)
+            assertEquals(0, parked.plays)
+            targets.value = 8L
+            runCurrent()
+            assertEquals(0, replugged.plays)
+            coordinator.resume()
+            runCurrent()
+            assertEquals(1, replugged.plays)
+            watch.cancel()
+        }
+    }
+
+    @Test fun staleAttachmentCannotResumeAfterASuspendedHandoff() {
+        val opening = CompletableDeferred<Unit>()
+        val old = FrameEngine(opening)
+        val replacement = FrameEngine()
+        handoffTest(FrameEngine(), old, replacement) { coordinator ->
+            val targets = MutableStateFlow<Long?>(null)
+            val watch = coordinator.watchDirectUsb(targets, isCurrent = { it == targets.value }) { false }
+            runCurrent()
+            targets.value = 55L
+            runCurrent()
+            targets.value = 56L
+            opening.complete(Unit)
+            runCurrent()
+            assertEquals(0, old.plays)
+            assertEquals(1, old.closes)
+            assertFalse(coordinator.wantsPlayback)
+            assertEquals(0, replacement.plays)
+            watch.cancel()
+        }
+    }
+
+    @Test fun retainedFdBlocksAndroidFallbackEvenWhenDisconnectPauseIsDisabled() {
+        val usb = FrameEngine()
+        handoffTest(usb) { coordinator ->
+            val targets = MutableStateFlow<Long?>(3L)
+            val watch = coordinator.watchDirectUsb(targets, pauseOnDetach = { false }) { true }
+            runCurrent()
+            targets.value = null
+            runCurrent()
+            assertFalse(coordinator.wantsPlayback)
+            assertEquals(EngineState.Paused, coordinator.state.value)
+            assertEquals(1, usb.plays)
+            watch.cancel()
+        }
+    }
+
+    @Test fun revokedPermissionRequiresPlayEvenAfterTheSameAttachmentIsGrantedAgain() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        mockStatic(Log::class.java).use {
+            val targets = MutableStateFlow<Long?>(7L)
+            val engines = mutableListOf<FrameEngine>()
+            val coordinator = EngineCoordinator(mock(Context::class.java), backgroundScope,
+                createEngine = { FrameEngine().also(engines::add) }, flacProbe = { true },
+                requiresDirect = { true })
+            val watch = coordinator.watchDirectUsb(targets, pauseOnDetach = { false }) { false }
+            try {
+                runCurrent()
+                assertTrue(coordinator.usesUsbFocusPolicy())
+                coordinator.openTrack(mock(Uri::class.java)).getOrThrow()
+                coordinator.play()
+                runCurrent()
+                engines.single().reportOutput(DIRECT_USB_BACKEND)
+                engines.single().playbackState.value = EngineState.Playing
+                targets.value = -7L
+                runCurrent()
+                assertFalse(coordinator.wantsPlayback)
+                assertEquals(EngineState.Paused, coordinator.state.value)
+                targets.value = 7L
+                runCurrent()
+                assertEquals(2, engines.size)
+                assertEquals(0, engines.last().plays)
+                coordinator.play()
+                runCurrent()
+                assertEquals(1, engines.last().plays)
+            } finally { watch.cancel(); coordinator.release(); Dispatchers.resetMain() }
         }
     }
 
@@ -336,9 +432,11 @@ class EngineCoordinatorTest {
                 targets.value = -7L
                 runCurrent()
                 assertEquals(EngineState.Paused, android.playbackState.value)
+                assertTrue(coordinator.usbOutputPending)
                 assertEquals(1, engines.size)
                 targets.value = 7L
                 advanceTimeBy(151)
+                assertFalse(coordinator.usbOutputPending)
                 assertEquals(1, android.closes)
                 assertEquals(2, engines.size)
                 assertEquals(1, engines.last().plays)
@@ -447,6 +545,7 @@ class EngineCoordinatorTest {
             targets.value = null
             advanceTimeBy(300)
             assertEquals(0, fallback.closes)
+            assertTrue(coordinator.wantsPlayback)
             watcher.cancel()
         }
     }
