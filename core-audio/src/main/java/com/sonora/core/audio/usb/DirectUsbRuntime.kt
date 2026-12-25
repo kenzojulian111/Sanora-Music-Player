@@ -27,13 +27,33 @@ data class DirectUsbStatus(
     val report: String = "",
 )
 
+internal fun DirectUsbStatus.opening() = DirectUsbStatus(
+    sessionId = sessionId + 1, busy = true, report = "Direct USB · Opening",
+)
+
 internal class UsbOutputBlocked(message: String, val reported: Boolean = false) : IllegalStateException(message)
 
 internal data class UsbOutputTarget(val device: UsbAudioDeviceInfo, val choice: UsbRateChoice)
 
 // The presence of an OUT endpoint reserves playback even before permission.
 // An unsupported source is not a transport fault and must not poison the next track.
-internal data class UsbRoutePolicy(val enabled: Boolean = true, val failed: Long? = null) {
+internal data class UsbRoutePolicy(
+    val enabled: Boolean = true,
+    val failed: Long? = null,
+    val lastFault: Long? = null,
+    val consecutiveFailures: Int = 0,
+    val reconnectMessage: String? = null,
+) {
+    /** Never schedules a restart. After the original fault, allow two explicit retries.
+     * A new attachment, clean session or 10 s of completed audio starts a fresh budget. */
+    fun afterClose(attachment: Long, fault: UsbTransportFailure?, completedMs: Int): UsbRoutePolicy {
+        if (!enabled || fault == null) return UsbRoutePolicy(enabled)
+        val attempts = if (lastFault == attachment && completedMs < 10_000) consecutiveFailures + 1 else 1
+        val blocked = fault.needsReconnect || attempts >= 3
+        return copy(failed = if (blocked) attachment else null, lastFault = attachment,
+            consecutiveFailures = attempts, reconnectMessage = if (blocked) fault.message(true) else null)
+    }
+
     fun requiresDirect(devices: List<UsbAudioDeviceInfo>) = enabled && devices.any { it.playbackAttached }
 
     // Positive IDs are ready, negative IDs are reserved. Do not turn transport
@@ -52,12 +72,16 @@ internal data class UsbRoutePolicy(val enabled: Boolean = true, val failed: Long
         if (permitted.isEmpty()) throw UsbOutputBlocked("Grant USB permission in Audio Pipeline → Raw")
         val device = permitted.singleOrNull() ?: throw UsbOutputBlocked("Connect one USB DAC at a time")
         if (device.read !is UsbDescriptorRead.Ready) throw UsbOutputBlocked("USB descriptors unavailable · run Probe in Raw")
-        if (failed == device.attachmentId) throw UsbOutputBlocked("USB transport failed · reconnect the DAC to retry")
+        if (failed == device.attachmentId) throw UsbOutputBlocked(reconnectMessage ?: "USB transport failed · reconnect the DAC to retry", reported = true)
         val ready = target(devices) ?: throw UsbOutputBlocked("Unsupported Direct USB profile or unknown bus speed")
         if (source.channels !in 1..2) throw UsbOutputBlocked("Direct USB requires mono or stereo FLAC")
         val choice = plan(ready, source) ?: run {
-            val rates = ready.descriptors.playbackStreams.filter { it.formatTag == 1 }
-                .flatMap { it.formats }.flatMap { it.sampleRates }.distinct().sorted()
+            val formats = ready.descriptors.playbackStreams.filter { it.formatTag == 1 && it.altSetting > 0 }
+                .flatMap { it.formats }
+            val rates = formats.flatMap { it.sampleRates }.distinct().sorted()
+            if (rates.isNotEmpty() && source.sampleRate !in rates && formats.none { it.continuous }) {
+                throw UsbOutputBlocked("Track ${source.sampleRate} Hz · DAC supports ${rates.joinToString()} Hz · SRC OFF")
+            }
             val advertised = if (rates.isEmpty()) "" else " · DAC ${rates.joinToString()} Hz"
             throw UsbOutputBlocked("No Direct USB format for ${source.sampleRate} Hz$advertised")
         }
@@ -98,6 +122,12 @@ object DirectUsbRuntime {
     private var owner: Long? = null
     private var removed = false
     private var stopping = false
+    // Visible Activity count is diagnostic only. The service owns playback across app switches.
+    @Volatile private var visibleActivities = 0
+    val isForeground: Boolean get() = visibleActivities > 0
+    fun activityVisibility(started: Boolean) {
+        visibleActivities = (visibleActivities + if (started) 1 else -1).coerceAtLeast(0)
+    }
     val suppressUsbRouteChanges: Boolean get() = state.value.busy ||
         (restoredAt != 0L && System.nanoTime() - restoredAt < 750_000_000L)
 
@@ -145,13 +175,13 @@ object DirectUsbRuntime {
         removed = false
         stopping = false
         owner = info.attachmentId
-        val next = DirectUsbStatus(sessionId = state.value.sessionId + 1, busy = true, report = "Direct USB · Opening")
+        val next = state.value.opening()
         state.value = next
         return next.sessionId
     }
 
     @Synchronized internal fun detached(attachment: Long) {
-        if (playbackDetached(attachment, owner, policy.value.failed, suppressUsbRouteChanges)) unplug.tryEmit(Unit)
+        if (playbackDetached(attachment, owner, policy.value.lastFault, suppressUsbRouteChanges)) unplug.tryEmit(Unit)
         if (owner != attachment) return
         removed = true
         stop(state.value.sessionId)
@@ -164,7 +194,11 @@ object DirectUsbRuntime {
         if (state.value.sessionId != id || owner == null) return
         stopping = true
         state.value = state.value.copy(active = false)
-        NativeEngine.usbToneStop(removed || abort)
+        when {
+            removed -> NativeEngine.usbToneStop(true)
+            abort -> NativeEngine.usbMusicAbortDrain()
+            else -> NativeEngine.usbToneStop(false)
+        }
     }
 
     @Synchronized internal fun update(id: Long, report: String) {
@@ -174,16 +208,21 @@ object DirectUsbRuntime {
 
     @Synchronized internal fun timedOut(id: Long) {
         if (state.value.sessionId != id || owner == null) return
-        policy.value = policy.value.copy(failed = owner)
-        state.value = state.value.copy(active = false, report = "USB close timeout · worker still owns the FD")
+        // The open/release lease remains held until the worker actually closes the FD.
+        state.value = state.value.copy(active = false, report = "USB stop drain timeout · worker still owns the FD")
     }
 
-    @Synchronized internal fun finish(id: Long, report: String, failed: Boolean) {
-        val attachment = owner ?: return
-        if (id != state.value.sessionId) return
-        if (failed && !removed && policy.value.enabled) policy.value = policy.value.copy(failed = attachment)
+    @Synchronized internal fun finish(id: Long, report: String, fault: UsbTransportFailure?, completedMs: Int = 0): String? {
+        val attachment = owner ?: return null
+        if (id != state.value.sessionId) return null
+        val activeFault = fault?.takeUnless { removed || !policy.value.enabled }
+        val next = policy.value.afterClose(attachment, activeFault, completedMs)
+        val message = activeFault?.message(next.failed == attachment)
         owner = null
         restoredAt = System.nanoTime()
-        state.value = DirectUsbStatus(enabled = policy.value.enabled, sessionId = id, report = report)
+        policy.value = next
+        state.value = DirectUsbStatus(enabled = next.enabled, sessionId = id,
+            report = if (message != null) "$report\n$message" else report)
+        return message
     }
 }

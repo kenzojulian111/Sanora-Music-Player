@@ -112,7 +112,15 @@ internal class UsbToneController(
                 check(audio != null && !audio.isMusicActive && audio.mode == AudioManager.MODE_NORMAL &&
                     audio.activeRecordingConfigurations.isEmpty()) { "Stop playback, calls and recording before testing USB" }
                 val connection = usb.openDevice(device) ?: error("USB open failed")
-                UsbToneSession.run(UsbToneConnection(connection, device, raw, fd), target, gainDb,
+                val owner = UsbConnectionTrace("tone", connection, info.attachmentId)
+                val port = UsbToneConnection(connection, device, raw, fd, owner) {
+                    when {
+                        detached -> "detached"
+                        stop -> "stop"
+                        else -> "tone session ended"
+                    }
+                }
+                UsbToneSession.run(port, target, gainDb,
                     checkRunning = ::checkRunning, detached = {
                         if (!detached && runCatching { usb.deviceList[device.deviceName] == null }.getOrDefault(false)) {
                             detached = true

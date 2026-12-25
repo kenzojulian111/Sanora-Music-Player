@@ -60,8 +60,7 @@ class UsbAudioProbeTest {
                 block()
             }
         } finally {
-            manager.stop()
-            Dispatchers.resetMain()
+            try { manager.stopAndJoin() } finally { Dispatchers.resetMain() }
         }
     }
 

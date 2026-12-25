@@ -99,7 +99,7 @@ class NativeFlacPlaybackEngine(
         // Join the only managed PCM consumer before the decoder or bound buffer can be reset.
         val previousUsb = usb
         usb = null
-        previousUsb?.close()
+        previousUsb?.close(if (failed) "engine-error" else "engine-release")
         direct?.stop()
         direct = null
         if (ownsNative) {
@@ -122,6 +122,14 @@ class NativeFlacPlaybackEngine(
     private fun fail(error: Throwable) {
         val blocked = error is UsbOutputBlocked || DirectUsbRuntime.requiresDirect
         val message = error.message ?: "Native control failed"
+        if (error is UsbOutputBlocked && usb != null && ownsNative) {
+            // The worker may have reaped several more packets since the last 100 ms poll.
+            // Save the actual head before stop() clears it, never the submitted head.
+            val head = NativeEngine.nativeGetActualPlaybackFrame()
+            val rate = source?.sampleRate ?: 0
+            if (rate > 0) position.value = position.value.copy(actualPlaybackFrame = head,
+                ringSubmittedFrames = NativeEngine.nativeGetRingSubmittedFrames(), positionMs = head * 1000L / rate)
+        }
         release(failed = true)
         if (blocked && (error as? UsbOutputBlocked)?.reported != true) DirectUsbRuntime.blocked(message)
         // Publish the refusal before the coordinator observes Error and considers a retry.
@@ -324,7 +332,7 @@ class NativeFlacPlaybackEngine(
     private fun pauseLocked() {
         if (opened && state.value in listOf(EngineState.Playing, EngineState.Draining)) {
             val wasUsb = usb != null
-            usb?.close()
+            usb?.close("pause")
             usb = null
             direct?.pauseFeeder()
             check(NativeEngine.nativePause() == 0) { "Native pause failed" }
@@ -367,7 +375,7 @@ class NativeFlacPlaybackEngine(
         val revision = transportRevision.get()
         if (playing && !wasUsb) DirectUsbRuntime.requirePlatformAllowed()
         if (wasUsb) {
-            usb?.close()
+            usb?.close("seek")
             usb = null
             check(NativeEngine.nativePause() == 0)
             eqRevision = -1L

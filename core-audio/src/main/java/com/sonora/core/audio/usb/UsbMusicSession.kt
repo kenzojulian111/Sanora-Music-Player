@@ -5,6 +5,31 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
 import java.io.Closeable
+import java.util.concurrent.CancellationException
+
+/** Android failed to open a DAC whose attachment and permission were both rechecked. */
+internal class UsbOpenFailedException(cause: Throwable? = null) :
+    IllegalStateException("USB openDevice failed", cause)
+
+internal class UsbCleanupException(cause: Throwable) : IllegalStateException(cause.message, cause)
+
+internal fun <D : Any, C : Any> openUsbMusicDevice(checkedDevice: () -> D, openDevice: (D) -> C?): Pair<D, C> {
+    val device = checkedDevice()
+    val cause = try {
+        openDevice(device)?.let { return device to it }
+        null
+    } catch (e: SecurityException) {
+        throw e
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: RuntimeException) {
+        e
+    }
+    // Permission may have been revoked or a detach broadcast may still be pending.
+    // Distinguish those from a transient failure of Android's openDevice call.
+    checkedDevice()
+    throw UsbOpenFailedException(cause)
+}
 
 /** The only outbound class control is UAC1 sampling frequency on the selected OUT endpoint. */
 internal class UsbMusicRateSet(choice: UsbRateChoice) {
@@ -20,6 +45,7 @@ internal interface UsbMusicPort : UsbProbePort {
     fun measure(): UsbSpeedMeasurement
     fun selectAlt(number: Int, alt: Int)
     fun writeRate(rate: UsbMusicRateSet): Int
+    fun recordClose(reason: String, cleanupFailed: Boolean)
 }
 
 private class UsbMusicConnection(
@@ -27,9 +53,11 @@ private class UsbMusicConnection(
     private val device: UsbDevice,
     expected: ByteArray,
     monitor: UsbFdMonitor,
+    private val trace: UsbConnectionTrace,
 ) : UsbMusicPort, UsbProbePort by UsbProbeConnection(connection, expected, monitor) {
     override val fd get() = connection.fileDescriptor
     override fun measure() = UsbSpeedMeasurement.read(connection)
+    override fun recordClose(reason: String, cleanupFailed: Boolean) = trace.closed(reason, cleanupFailed)
 
     override fun selectAlt(number: Int, alt: Int) {
         val setting = (0 until device.interfaceCount).map(device::getInterface).singleOrNull {
@@ -54,6 +82,7 @@ internal class UsbMusicSession private constructor(
     private var releaseSummary = ""
     private var selectedInterface: Int? = null
     private var closed = false
+    @Volatile var closeReason: String = "setup interrupted"
     val fd: Int get() {
         check(!closed) { "USB session is closed" }
         return port.fd
@@ -67,13 +96,17 @@ internal class UsbMusicSession private constructor(
             val raw = (info.read as? UsbDescriptorRead.Ready)?.bytes?.copyOf() ?: error("Probe USB descriptors first")
             check(UsbAudioDescriptorParser.parse(raw) == info.descriptors) { "USB descriptor snapshot changed" }
             val usb = checkNotNull(context.getSystemService(UsbManager::class.java)) { "USB host unavailable" }
-            val device = usb.deviceList.values.singleOrNull { it.deviceId == info.deviceId }
-                ?: error("USB device detached")
-            check(device.vendorId == info.vendorId && device.productId == info.productId) { "USB identity changed" }
-            check(usb.hasPermission(device)) { "USB permission lost" }
-            checkAttached()
-            val connection = usb.openDevice(device) ?: error("USB open failed")
-            UsbMusicConnection(connection, device, raw, monitor)
+            val (device, connection) = openUsbMusicDevice(checkedDevice = {
+                val current = usb.deviceList.values.singleOrNull { it.deviceId == info.deviceId }
+                    ?: error("USB device detached")
+                check(current.vendorId == info.vendorId && current.productId == info.productId) { "USB identity changed" }
+                check(usb.hasPermission(current)) { "USB permission lost" }
+                checkAttached()
+                check(!detached()) { "USB device detached" }
+                current
+            }, openDevice = usb::openDevice)
+            val trace = UsbConnectionTrace("music", connection, info.attachmentId, DirectUsbRuntime.status.value.sessionId)
+            UsbMusicConnection(connection, device, raw, monitor, trace)
         }
 
         /** Keep descriptor policy and cleanup identical for Android and injected transports. */
@@ -96,6 +129,7 @@ internal class UsbMusicSession private constructor(
                 session.prepare(info.speed, target, choice, ::guard)
                 return session
             } catch (failure: Throwable) {
+                session.closeReason = "setup failed (${failure.javaClass.simpleName})"
                 try { session.close() } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
                 throw failure
             }
@@ -152,7 +186,9 @@ internal class UsbMusicSession private constructor(
             log.appendLine("${releaseSummary}USB cleanup complete · FD closed")
         } catch (e: Exception) {
             log.appendLine("USB cleanup failed · ${e.message}")
-            throw e
+            port.recordClose(closeReason, cleanupFailed = true)
+            throw UsbCleanupException(e)
         }
+        port.recordClose(closeReason, cleanupFailed = false)
     }
 }

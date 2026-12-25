@@ -4,8 +4,33 @@ import android.hardware.usb.UsbDeviceConnection
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import android.util.Log
 import com.sonora.core.audio.NativeEngine
 import java.io.File
+
+/** Capture the borrowed fd while valid. The worker logs only at ownership boundaries. */
+internal class UsbConnectionTrace(owner: String, connection: UsbDeviceConnection, attachment: Long, session: Long? = null) {
+    private val label = "owner=$owner fd=${connection.fileDescriptor} attachment=$attachment session=${session ?: "-"}"
+
+    init {
+        Log.i("SonoraUSB", "open $label isForeground=${DirectUsbRuntime.isForeground}")
+    }
+
+    fun closed(reason: String, cleanupFailed: Boolean) {
+        Log.i("SonoraUSB", "close $label isForeground=${DirectUsbRuntime.isForeground} " +
+            "cleanupFailed=$cleanupFailed closeReason=$reason")
+    }
+}
+
+internal fun UsbDeviceConnection.closeWithTrace(trace: UsbConnectionTrace?, reason: String) {
+    try {
+        close()
+    } catch (failure: Exception) {
+        trace?.closed(reason, cleanupFailed = true)
+        throw failure
+    }
+    trace?.closed(reason, cleanupFailed = false)
+}
 
 internal data class UsbSpeedMeasurement(val speed: UsbSpeed, val diagnostic: String) {
     companion object {
@@ -69,6 +94,8 @@ internal class UsbProbeConnection(
     private val connection: UsbDeviceConnection,
     private val expected: ByteArray,
     private val monitor: UsbFdMonitor,
+    private val trace: UsbConnectionTrace? = null,
+    private val closeReason: () -> String = { "probe cycle" },
 ) : UsbProbePort {
     private val fd get() = connection.fileDescriptor
 
@@ -108,5 +135,5 @@ internal class UsbProbeConnection(
 
     override fun release(number: Int) = checked(NativeEngine.usbReleaseAudio(fd, number), "Release", number)
     override fun restore(number: Int) = checked(NativeEngine.usbRestoreAudio(fd, number), "Restore snd-usb-audio", number)
-    override fun close() = connection.close()
+    override fun close() = connection.closeWithTrace(trace, closeReason())
 }

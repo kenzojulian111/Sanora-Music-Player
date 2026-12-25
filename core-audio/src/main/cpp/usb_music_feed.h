@@ -45,9 +45,11 @@ public:
     int peakBytes() const { return peak; }
     bool done() { return renderer.done(); }
     void requestStop() { renderer.requestStop(); }
+    void restartAfterGap(uint8_t* staged, int bytes) { renderer.restartAfterGap(staged, bytes); }
     uint64_t renderedSourceFrames() { return renderer.renderedSourceFrames(); }
     void complete(uint64_t delta) { head.fetch_add(delta, std::memory_order_relaxed); }
     int underruns() { return renderer.underruns(); }
+    int recoveries() { return renderer.recoveries(); }
 };
 
 int runMusic(int fd, MusicFeed& feed);

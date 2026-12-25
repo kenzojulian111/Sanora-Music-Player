@@ -7,7 +7,6 @@ import android.os.Bundle
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
-import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -45,12 +44,6 @@ class PlaybackConnection(context: Context) {
             if (session == null && (events.contains(Player.EVENT_TIMELINE_CHANGED) ||
                 events.contains(Player.EVENT_MEDIA_METADATA_CHANGED) || events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED))) refreshQueue(player)
             publish()
-        }
-        override fun onPlayerError(error: PlaybackException) {
-            mutableState.value = mutableState.value.copy(error = "Unable to play this file: ${error.errorCodeName}. Select another track or retry.")
-        }
-        override fun onPlayerErrorChanged(error: PlaybackException?) {
-            if (error == null) mutableState.value = mutableState.value.copy(error = null)
         }
     }
     suspend fun observeProgress(lifecycle: Lifecycle) = lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -102,7 +95,10 @@ class PlaybackConnection(context: Context) {
             keys = local.entryKeys
             queue = local.items.map { it.queueTrack() }
         }
+        // onEvents also runs on error changes. Read the retained error on
+        // initial connection in case the Activity missed the failure event.
         mutableState.value = mutableState.value.copy(connected = true, playing = p.isPlaying,
+            error = p.playerError?.let { playbackErrorText(it.errorCode, it.message, it.errorCodeName) },
             buffering = p.playbackState == Player.STATE_BUFFERING,
             currentId = p.currentMediaItem?.mediaId, queueIndex = local?.index ?: p.currentMediaItemIndex,
             title = p.mediaMetadata.title?.toString() ?: "No track selected",

@@ -26,6 +26,7 @@ import android.database.ContentObserver
 import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
 import com.sonora.player.PlayerViewModel
 import com.sonora.playback.PlaybackRuntime
+import com.sonora.core.audio.usb.DirectUsbRuntime
 import com.sonora.ui.SonoraAppScaffold
 import com.sonora.ui.theme.SonoraAppMotion
 import com.sonora.ui.theme.SonoraTheme
@@ -131,6 +132,14 @@ class MainActivity : ComponentActivity() {
                     openNowPlayingRequest=openNowPlayingRequest)
             }
         }
+    }
+    override fun onStart() {
+        super.onStart()
+        DirectUsbRuntime.activityVisibility(true)
+    }
+    override fun onStop() {
+        DirectUsbRuntime.activityVisibility(false)
+        super.onStop()
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent);setIntent(intent);diagnosticIntent(intent)

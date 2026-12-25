@@ -330,6 +330,60 @@ class EngineCoordinatorTest {
         }
     }
 
+    @Test fun foregroundRouteRefreshAndFocusDoNotRetryUsbFailureUntilPlayRestoresFinalFrame() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        mockStatic(Log::class.java).use {
+            val engines = mutableListOf<FrameEngine>()
+            val coordinator = EngineCoordinator(mock(Context::class.java), backgroundScope,
+                createEngine = { native ->
+                    check(native) { "No Android retry while Direct USB is required" }
+                    check(engines.lastOrNull()?.closes != 0) { "Old owner must close before retry" }
+                    FrameEngine(rate = 48_000).also(engines::add)
+                }, flacProbe = { true }, requiresDirect = { true })
+            try {
+                val uri = mock(Uri::class.java)
+                coordinator.openTrack(uri, forceMedia3 = true).getOrThrow()
+                coordinator.play()
+                runCurrent()
+                val usb = engines.single()
+                usb.reportOutput(DIRECT_USB_BACKEND)
+                usb.playbackState.value = EngineState.Playing
+                runCurrent()
+                // Returning to foreground can refresh Android's output device IDs.
+                coordinator.outputsChanged(mapOf(1 to 2, 7 to 22))
+                coordinator.outputsChanged(mapOf(1 to 2))
+                advanceTimeBy(500)
+                assertEquals(0, usb.closes)
+                assertEquals(1, usb.plays)
+
+                val timeout = "USB timeout (errno=110) · Press Play to retry"
+                usb.progress.value = PlaybackProgress(actualPlaybackFrame = 816_017L, positionMs = 17_000L)
+                usb.diagnostics.value = usb.diagnostics.value.copy(detail = timeout, usbOutputBlocked = true)
+                usb.playbackState.value = EngineState.Error
+                runCurrent()
+                coordinator.setFocusSuppressed(true)
+                coordinator.setFocusSuppressed(false)
+                coordinator.outputsChanged(mapOf(1 to 2, 9 to 22))
+                coordinator.routeChanged()
+                advanceTimeBy(2_000)
+                assertEquals(timeout, coordinator.error.value)
+                assertTrue(coordinator.hasUsbFailure)
+                assertEquals(1, engines.size)
+                assertEquals(1, usb.plays)
+
+                coordinator.play()
+                runCurrent()
+                assertEquals(2, engines.size)
+                assertEquals(1, usb.closes)
+                assertSame(uri, engines.last().openedUri)
+                assertEquals(listOf(816_017L), engines.last().frameSeeks)
+                assertEquals(1, engines.last().plays)
+                assertFalse(coordinator.hasUsbFailure)
+                assertNull(coordinator.error.value)
+            } finally { coordinator.release(); Dispatchers.resetMain() }
+        }
+    }
+
     @Test fun removingUsbReservationDoesNotReopenAnAlreadyRunningAndroidSession() {
         val fallback = FrameEngine()
         handoffTest(fallback) { coordinator ->

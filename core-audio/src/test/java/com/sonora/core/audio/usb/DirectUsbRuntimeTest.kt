@@ -62,6 +62,79 @@ class DirectUsbRuntimeTest {
         assertNull(failed.plan(replugged.copy(hasPermission = false), source))
     }
 
+    @Test fun timeoutAllowsTwoExplicitReopensWithoutReroutingOrBypassingPermission() {
+        val fault = requireNotNull(usbMusicFailure(-110, stage = 2))
+        assertEquals("USB timeout (errno=110) · Press Play to retry", fault.message(false))
+        val first = policy.afterClose(41, fault, 80_000)
+        val second = first.afterClose(41, fault, 100)
+        for (retry in listOf(first, second)) {
+            assertNull(retry.failed)
+            assertEquals(policy.routeId(listOf(dac)), retry.routeId(listOf(dac)))
+            assertSame(dac, retry.select(listOf(dac), source)?.device)
+            assertEquals(48_000, retry.select(listOf(dac), source)?.choice?.rateHz)
+            val denied = dac.copy(hasPermission = false)
+            assertThrows(UsbOutputBlocked::class.java) { retry.select(listOf(denied), source) }
+            assertTrue(retry.requiresDirect(listOf(denied)))
+        }
+        val third = second.afterClose(41, fault, 0)
+        val blocked = assertThrows(UsbOutputBlocked::class.java) { third.select(listOf(dac), source) }
+        assertEquals("USB timeout (errno=110) · Reconnect DAC", blocked.message)
+        assertEquals(policy.routeId(listOf(dac)), third.routeId(listOf(dac)))
+        assertTrue(third.requiresDirect(listOf(dac)))
+        assertEquals(1, second.afterClose(41, fault, 10_000).consecutiveFailures)
+        assertEquals(1, third.afterClose(42, fault, 0).consecutiveFailures)
+        assertEquals(policy, second.afterClose(41, null, 0))
+    }
+
+    @Test fun onlyStopDrainTimeoutCanSuppressAnActualTimeoutFailure() {
+        assertNull(usbMusicFailure(0, stage = 0))
+        assertNull(usbMusicFailure(-110, stage = 3))
+        for (errno in listOf(19, 108)) {
+            val removal = requireNotNull(usbMusicFailure(-errno, stage = 3))
+            assertTrue(removal.needsReconnect)
+            assertEquals(dac.attachmentId, policy.afterClose(dac.attachmentId, removal, 0).failed)
+        }
+        for (stage in listOf(1, 2, 4, 5, 6, 8, 9)) {
+            assertEquals(UsbTransportFailure.native(110), usbMusicFailure(-110, stage))
+        }
+    }
+
+    @Test fun disconnectAndFailedOpenRequireNewAttachmentButProtocolErrorCanBeRetried() {
+        for (failure in listOf(UsbTransportFailure.native(19), UsbTransportFailure.native(108), UsbTransportFailure.open)) {
+            val closed = policy.afterClose(41, failure, 0)
+            assertEquals(41L, closed.failed)
+            assertNull(closed.target(listOf(dac)))
+            val next = dac.copy(attachmentId = 42L)
+            assertSame(next, closed.target(listOf(next)))
+            assertTrue(closed.reconnectMessage!!.endsWith("Reconnect DAC"))
+        }
+        assertNull(policy.afterClose(41, UsbTransportFailure.native(71), 0).failed)
+    }
+
+    @Test fun foregroundChangesAreDiagnosticOnlyAndDoNotChangeTheSession() {
+        val initial = DirectUsbRuntime.status.value
+        repeat(2) { DirectUsbRuntime.activityVisibility(true) }
+        DirectUsbRuntime.activityVisibility(false)
+        assertTrue(DirectUsbRuntime.isForeground)
+        DirectUsbRuntime.activityVisibility(false)
+        assertFalse(DirectUsbRuntime.isForeground)
+        assertSame(initial, DirectUsbRuntime.status.value)
+    }
+
+    @Test fun lateSuccessAndNoProgressHaveDistinctDiagnosticsEvenAtTheSameErrno() {
+        val stats = IntArray(16)
+        stats[11] = 1
+        stats[12] = 155
+        stats[13] = 1
+        assertTrue(usbTransferDiagnostic(stats, false).contains("stage=late-completion errno=0 elapsedSinceLastCompleteMs=155 isForeground=false recoveries=1"))
+        stats[11] = 2
+        stats[12] = 300
+        stats[14] = 110
+        assertTrue(usbTransferDiagnostic(stats, true).contains("stage=no-progress errno=110 elapsedSinceLastCompleteMs=300 isForeground=true"))
+        stats[11] = 5
+        assertTrue(usbTransferDiagnostic(stats, true).contains("stage=reap errno=110"))
+    }
+
     @Test fun killSwitchBlocksSelectionAndPlanningUntilEnabledAgain() {
         val disabled = policy.copy(enabled = false)
         assertNull(disabled.target(listOf(dac)))
@@ -90,7 +163,7 @@ class DirectUsbRuntimeTest {
         DirectUsbRuntime.setGainDb(idle.sessionId, 0)
         DirectUsbRuntime.setGainDb(idle.sessionId + 1, -10)
         DirectUsbRuntime.update(idle.sessionId, "stale stream")
-        DirectUsbRuntime.finish(idle.sessionId, "stale failure", failed = true)
+        DirectUsbRuntime.finish(idle.sessionId, "stale failure", UsbTransportFailure.native(110))
         assertEquals(idle, DirectUsbRuntime.status.value)
     }
 
@@ -100,7 +173,8 @@ class DirectUsbRuntimeTest {
             assertNull(policy.plan(dac, input))
             val refusal = assertThrows(UsbOutputBlocked::class.java) { policy.select(listOf(dac), input) }
             assertTrue(refusal.message!!.contains("$hz Hz"))
-            assertTrue(refusal.message!!.contains("DAC 48000 Hz"))
+            assertTrue(refusal.message!!.contains("DAC supports 48000 Hz"))
+            assertTrue(refusal.message!!.contains("SRC OFF"))
         }
         assertEquals(48_000, policy.select(listOf(dac), source)?.choice?.rateHz)
     }

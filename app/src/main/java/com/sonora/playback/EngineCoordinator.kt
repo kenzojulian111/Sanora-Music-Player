@@ -126,6 +126,9 @@ class EngineCoordinator internal constructor(
     val progress = mutableProgress.asStateFlow()
     private val mutableError = MutableStateFlow<String?>(null)
     val error = mutableError.asStateFlow()
+    internal val hasUsbFailure: Boolean get() = engine?.let {
+        it.playbackState.value == EngineState.Error && it.diagnostics.value.usbOutputBlocked
+    } == true
     private val engineType = MutableStateFlow<ActiveEngineType?>(null)
     val activeEngineType = engineType.asStateFlow()
     val diagnostics = PlaybackRuntime.diagnostics.asStateFlow()
@@ -620,12 +623,18 @@ class EngineCoordinator internal constructor(
     }
 
     private fun startRequestedPlayback(restart: Boolean) {
-        val version = generation
+        val version = if (restart && hasUsbFailure) invalidateRoute() else generation
         launchGuarded { mutex.withLock {
             if (version != generation || !canPlay || routeChange?.isActive == true && engineType.value == ActiveEngineType.NATIVE_FLAC) return@withLock
-            if (state.value == EngineState.Stopped || state.value == EngineState.Error) {
+            if (hasUsbFailure || state.value == EngineState.Stopped || state.value == EngineState.Error) {
                 if (!restart) return@withLock
-                current?.let { openLocked(it, forceFallback) }
+                val uri = current ?: return@withLock
+                // The failed native renderer already released its USB lease.
+                // Snapshot its final head before disposeLocked() clears it.
+                val restore = engine?.takeIf { hasUsbFailure }?.let {
+                    Checkpoint(uri, it.progress.value, it.diagnostics.value.source?.sampleRate)
+                }
+                if (openLocked(uri, forceFallback, restore = restore).isFailure) return@withLock
             }
             if (version != generation || !canPlay || closeAndroidForUsbLocked()) return@withLock
             val prepared = unverifiedOutput
@@ -753,7 +762,7 @@ class EngineCoordinator internal constructor(
                 // Interrupt pending backend verification before waiting for its mutex.
                 invalidateRoute()
                 mutex.withLock {
-                    if (!requiresDirect() || closeAndroidForUsbLocked()) return@collect
+                    if (!requiresDirect() || hasUsbFailure || closeAndroidForUsbLocked()) return@collect
                     if (!busy() && engine?.diagnostics?.value?.openBackend() != DIRECT_USB_BACKEND) engine?.pause()
                 }
             }
@@ -769,6 +778,10 @@ class EngineCoordinator internal constructor(
         val previous = outputs
         outputs = connected
         if (previous == connected || current == null) return
+        // Android HAL output notifications do not own an active usbfs stream.
+        // Driver restoration can also arrive after the suppression window and
+        // would clear a USB failure before the user could explicitly retry.
+        if (requiresDirect() && (hasUsbFailure || engine?.diagnostics?.value?.openBackend() == DIRECT_USB_BACKEND)) return
         // Claiming snd-usb-audio removes Android's USB endpoint. Restoring it adds a
         // new endpoint ID. Keep the latest map but let the USB receiver own detach.
         if (suppressUsbChanges) {
@@ -785,13 +798,13 @@ class EngineCoordinator internal constructor(
     }
 
     fun routeChanged() {
-        if (current == null) return
+        if (current == null || (hasUsbFailure && requiresDirect())) return
         val version = invalidateRoute()
         routeChange=scope.launch {
             try {
                 delay(150)
                 mutex.withLock {
-                    if (generation != version || current == null) return@withLock
+                    if (generation != version || current == null || (hasUsbFailure && requiresDirect())) return@withLock
                     if (engineType.value == ActiveEngineType.NATIVE_FLAC || checkpoint != null) reopenLocked(version)
                     else engine?.refreshRoute()
                 }

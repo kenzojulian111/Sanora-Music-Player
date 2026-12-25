@@ -180,7 +180,10 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
    .setIsLoading(playback==STATE_BUFFERING)
   if(items.isNotEmpty()) result.setCurrentMediaItemIndex(index)
   val message=coordinator.error.value.takeIf {playback==STATE_IDLE}
-  if(message!=errorText) {errorText=message;sessionError=message?.let {PlaybackException(it,null,PlaybackException.ERROR_CODE_UNSPECIFIED)}}
+  if(message!=errorText) {
+   errorText=message
+   sessionError=message?.let(::sessionPlaybackError)?.let { PlaybackException(it.message,null,it.code) }
+  }
   result.setPlayerError(sessionError)
   return result.build()
  }
@@ -254,7 +257,12 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
    if(!playWhenReady || version!=playVersion) return@action
    ready=true
    if(source!=sourceVersion) return@action
-   if(!prepared || coordinator.error.value!=null || coordinator.state.value==EngineState.Stopped) open() else playWithFocus()
+   if(prepared && coordinator.hasUsbFailure) {
+    // Retry the current occurrence at the last completed USB frame. A fresh
+    // open() here would discard that head and restart the song at zero.
+    queuedIndex=null;nextAttempted=false
+    playWithFocus()
+   } else if(!prepared || coordinator.error.value!=null || coordinator.state.value==EngineState.Stopped) open() else playWithFocus()
   }
  }
  override fun handleSeek(mediaItemIndex: Int,positionMs: Long,seekCommand: Int): ListenableFuture<*> {

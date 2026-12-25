@@ -1,8 +1,11 @@
 package com.sonora.core.audio.usb
 
+import com.sonora.core.audio.SourceStreamInfo
 import java.util.concurrent.CancellationException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -18,6 +21,7 @@ class UsbMusicSessionTest {
     private class FakePort(private val onEvent: (String) -> Unit = {}) : UsbMusicPort {
         val events = mutableListOf<String>()
         val writes = mutableListOf<UsbMusicRateSet>()
+        val closed = mutableListOf<Pair<String, Boolean>>()
         val log = StringBuilder()
         var measured = UsbSpeed.FULL
         var written = 3
@@ -64,6 +68,10 @@ class UsbMusicSessionTest {
         override fun release(number: Int) = event("release $number")
         override fun restore(number: Int) = event("restore $number")
         override fun close() = event("close")
+        override fun recordClose(reason: String, cleanupFailed: Boolean) {
+            assertEquals("close", events.last())
+            closed += reason to cleanupFailed
+        }
     }
 
     private fun open(port: FakePort, device: UsbAudioDeviceInfo = info, selected: UsbRateChoice = choice,
@@ -87,11 +95,41 @@ class UsbMusicSessionTest {
         }
         assertTrue(port.log.contains("GET_CUR = 48000 Hz [80 BB 00]"))
         assertTrue(port.log.contains("Volume GET_CUR = 0.0 dB"))
+        session.closeReason = "track ended"
         session.close()
         session.close()
+        assertEquals(listOf("track ended" to false), port.closed)
         assertEquals(claims + setup + "IF 1 alt 0" + cleanup, port.events)
         assertTrue(port.log.contains("Released IF 0/1 · USB cleanup complete · FD closed"))
         assertThrows(IllegalStateException::class.java) { session.fd }
+    }
+
+    @Test fun playAfterTimeoutReopensSameAttachmentWithCleanControlsAndSafeGain() {
+        val device = info.copy(attachmentId = 41L, read = UsbDescriptorRead.Ready(ab13xDescriptors()))
+        val source = SourceStreamInfo(48_000, 24, 2, mimeType = "audio/flac")
+        for (stage in listOf(2, 3)) { // No progress during playback vs timed out during stop drain.
+            val previous = DirectUsbStatus(busy = true, active = true, sessionId = 7L, gainDb = -15)
+            val old = FakePort()
+            val failure = open(old, device).use { usbMusicFailure(-110, stage) }
+            assertEquals(claims + setup + "IF 1 alt 0" + cleanup, old.events)
+            val policy = UsbRoutePolicy().afterClose(device.attachmentId, failure, 600)
+            assertNull(policy.reconnectMessage)
+            assertEquals(if (stage == 3) 0 else 1, policy.consecutiveFailures)
+
+            val retry = requireNotNull(policy.select(listOf(device), source))
+            assertSame(device, retry.device)
+            val opening = previous.opening()
+            assertEquals(8L, opening.sessionId)
+            assertEquals(-35, opening.gainDb)
+            assertTrue(opening.busy && !opening.active)
+            val fresh = FakePort()
+            open(fresh, retry.device, retry.choice).use {
+                assertEquals(claims + setup, fresh.events)
+                assertTrue(fresh.log.contains("GET_CUR = 48000 Hz [80 BB 00]"))
+            }
+            assertEquals(claims + setup + "IF 1 alt 0" + cleanup, fresh.events)
+            assertEquals(UsbRoutePolicy(), policy.afterClose(device.attachmentId, null, 600))
+        }
     }
 
     @Test fun rejectStaleChoicesChangedAb13xTopologyOrMissingPermissionBeforeOpening() {
@@ -155,8 +193,62 @@ class UsbMusicSessionTest {
         val failure = assertThrows(CancellationException::class.java) {
             open(port) { if (port.events.lastOrNull() == "GET 3") throw CancellationException("Stop") }
         }
+        assertTrue(failure.suppressed.single() is UsbCleanupException)
         assertEquals("Alt reset failed", failure.suppressed.single().message)
         assertEquals(claims + setup.take(3) + "IF 1 alt 0" + cleanup, port.events)
+    }
+
+    @Test fun onlyFailureWhileStillAttachedAndPermittedIsAnOpenFailure() {
+        var checks = 0
+        fun checked() = info.also { checks++ }
+        val opened = openUsbMusicDevice(::checked) { "fd" }
+        assertEquals(info to "fd", opened)
+        assertEquals(1, checks)
+        assertThrows(UsbOpenFailedException::class.java) {
+            openUsbMusicDevice<UsbAudioDeviceInfo, String>(::checked) { null }
+        }
+        assertEquals(3, checks)
+        val platformFailure = IllegalStateException("device busy")
+        val retryable = assertThrows(UsbOpenFailedException::class.java) {
+            openUsbMusicDevice<UsbAudioDeviceInfo, String>(::checked) { throw platformFailure }
+        }
+        assertSame(platformFailure, retryable.cause)
+        assertThrows(SecurityException::class.java) {
+            openUsbMusicDevice<UsbAudioDeviceInfo, String>(::checked) { throw SecurityException() }
+        }
+        assertThrows(CancellationException::class.java) {
+            openUsbMusicDevice<UsbAudioDeviceInfo, String>(::checked) { throw CancellationException() }
+        }
+    }
+
+    @Test fun revokedPermissionOrMissingDevicePreventsOpenAndRetry() {
+        for (reason in listOf("USB device detached", "USB permission lost")) {
+            var valid = true
+            var calls = 0
+            fun attempt() = openUsbMusicDevice<UsbAudioDeviceInfo, String>(
+                checkedDevice = { check(valid) { reason }; info },
+                openDevice = { calls++; valid = false; null },
+            )
+            repeat(2) {
+                val e = assertThrows(IllegalStateException::class.java) { attempt() }
+                assertEquals(reason, e.message)
+                assertTrue(e !is UsbOpenFailedException)
+            }
+            assertEquals(1, calls)
+        }
+    }
+
+    @Test fun cleanupFailureIsDistinctAndStillAttemptsEveryStepExactlyOnce() {
+        for (failedStep in listOf("IF 1 alt 0") + cleanup) {
+            val port = FakePort { if (it == failedStep) error("Failure in $it") }
+            val session = open(port)
+            session.closeReason = "stop"
+            val failure = assertThrows(UsbCleanupException::class.java) { session.close() }
+            assertEquals("Failure in $failedStep", failure.message)
+            session.close()
+            assertEquals(listOf("stop" to true), port.closed)
+            assertEquals(claims + setup + "IF 1 alt 0" + cleanup, port.events)
+        }
     }
 
     @Test fun secondAltSelectsItsOwnEndpointAndRequiresTheExactAdvertisedRate() {

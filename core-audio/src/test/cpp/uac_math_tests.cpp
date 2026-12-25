@@ -4,6 +4,7 @@
 #include "../../main/cpp/usb_packet_plan.h"
 #include "../../main/cpp/usb_pcm_format.h"
 #include "../../main/cpp/usb_tone_queue.h"
+#include "usb_stop_tests.h"
 
 #include <algorithm>
 #include <array>
@@ -533,17 +534,21 @@ struct MusicClock {
     int renderPacket(uint8_t* dst) { return renderer.renderPacket(dst); }
     bool done() const { return renderer.done(); }
     void requestStop() { renderer.requestStop(); }
+    void restartAfterGap(uint8_t* staged, int bytes) { renderer.restartAfterGap(staged, bytes); }
     uint64_t renderedSourceFrames() const { return renderer.renderedSourceFrames(); }
     int underruns() const { return renderer.underruns(); }
+    int recoveries() const { return renderer.recoveries(); }
 };
 
 struct MusicBus {
+    static constexpr int depth = sonora::uac::kMusicSlots;
+    static_assert(depth == 16);
     struct Slot {
         uint8_t data[sonora::uac::kTransferBytes + 1];
         int end = 0, size = 0, count = 0;
         bool cancelled = false;
     };
-    std::unique_ptr<Slot[]> slots = std::make_unique<Slot[]>(8);
+    std::unique_ptr<Slot[]> slots = std::make_unique<Slot[]>(depth);
     MusicClock& feed;
     int rate, cadence, stride, signal;
     uint64_t sourceLength;
@@ -559,7 +564,7 @@ struct MusicBus {
     int nowMs() const { return clock * 1000 / cadence; }
     uint64_t outputFrames(int packets) const { return uint64_t(packets) * rate / cadence; }
     uint8_t* buffer(int i) {
-        check(i >= 0 && i < 8 && !slots[i].end && feed.head == expectedHead, "reuse only reaped music slots");
+        check(i >= 0 && i < depth && !slots[i].end && feed.head == expectedHead, "reuse only reaped music slots");
         auto& s = slots[i];
         s.size = s.count = 0;
         std::fill_n(s.data, sizeof(s.data), uint8_t{0xA5});
@@ -596,7 +601,7 @@ struct MusicBus {
     int reap(sonora::uac::ToneCompletion& completion, int timeout) {
         check(feed.head == expectedHead && nowMs() < 65000, "head advances only on successful completions");
         int first = -1;
-        for (int i = 0; i < 8; ++i)
+        for (int i = 0; i < depth; ++i)
             if (slots[i].end && (first < 0 || slots[i].end < slots[first].end)) first = i;
         check(first >= 0, "music reap owns slot");
         auto& s = slots[first];
@@ -629,16 +634,258 @@ void checkMusicQueue(int rate, PacketSpeed speed, int subslot, uint32_t length, 
           "music reaped clock and queue accounting");
     check(io.mixed == (rate % io.cadence != 0), "fractional wire lengths");
     if (signal == 2) {
-        check(result == -ENODEV && stats.completed == 1 && stats.cancelled == 7 && stats.elapsedMs == 8 &&
+        check(result == -ENODEV && stats.completed == 1 && stats.cancelled == 15 && stats.elapsedMs == 8 &&
               feed.head < feed.renderedSourceFrames(), "unplug excludes all cancelled frames");
     } else if (signal == 1) {
-        check(result == 0 && stats.completed == 11 && !stats.cancelled && stats.elapsedMs == 84 &&
-              feed.head == uint64_t(rate) * 84 / 1000, "pause drains 64 ms plus 20 ms at source clock");
+        check(result == 0 && stats.completed == 19 && !stats.cancelled && stats.elapsedMs == 148 &&
+              feed.head == uint64_t(rate) * 148 / 1000, "pause drains 128 ms plus 20 ms at source clock");
     } else {
         check(result == 0 && !stats.cancelled && stats.completed == stats.submitted && feed.head == length &&
               stats.elapsedMs == io.nowMs() && io.lastCount < 8 * io.cadence / 1000,
               "natural EOF drains partial final URB without tone timeout");
     }
+}
+
+// Keep the worker's monotonic clock separate from the source/USB timeline.
+// A scheduler delay must never advance the decoder or be counted as payload.
+struct DelayedBus : MusicBus {
+    using MusicBus::MusicBus;
+    enum Event { Brief, Late, BeforeRender, MidRender, PartialPrime, StopMidRender, FinalSlot,
+                 Stop, Detach, Repeat, Exhausted, Stuck, StuckDrain, TooLate,
+                 Protocol, DoubleProtocol, UnknownSlot, FailedSubmit } event = Late;
+    int offsetMs = 0, returned = 0, rampFrames = 0, clockReads = 0;
+    bool teardown = false;
+    int nowMs() {
+        // The first clock read after reap timestamps the completion. Stall
+        // after it, before the next render of the newly available slot.
+        if (event == BeforeRender && returned == 2 && ++clockReads == 2) offsetMs += 150;
+        return MusicBus::nowMs() + offsetMs;
+    }
+    void setLength(int slot, int packet, int bytes) {
+        MusicBus::setLength(slot, packet, bytes);
+        // Only 8 ms is in flight while rendering the second URB.
+        if (event == PartialPrime && stats.submitted == 1 && packet == 0 && !offsetMs) offsetMs += 20;
+        if ((event == MidRender || event == StopMidRender || event == FinalSlot) &&
+            returned == 2 && packet == 0 && !offsetMs) {
+            offsetMs += 150;
+            if (event == StopMidRender) stats.stop = 1;
+        }
+    }
+    int discard(int slot) {
+        teardown = true;
+        return MusicBus::discard(slot);
+    }
+    int submit(int slot, int packets) {
+        if (event == FailedSubmit && stats.submitted == 3) return -EPROTO;
+        const bool between = event == BeforeRender || event == MidRender || event == FinalSlot;
+        if (event == PartialPrime && stats.submitted > 0 && rampFrames < rate / 50) {
+            check(returned >= 1, "initial prime uses actual queue depth before re-submit");
+            const auto format = PcmFormat::create(2, 16);
+            const double peak = 0.5 * std::pow(10.0, -35.0 / 20);
+            const auto& current = slots[slot];
+            for (int i = 0; i < current.size && rampFrames < rate / 50; i += stride, ++rampFrames) {
+                const int32_t sample = format->unpackI32(current.data + i);
+                check(sample >= 0 && sample == -format->unpackI32(current.data + i + 2) &&
+                      sample * 0x1p-31 <= peak + 0x1p-16, "bounded stereo after partial prime gap");
+                if (!rampFrames) check(!sample, "partial prime recovery starts silent");
+                if (rampFrames == rate / 50 - 1) check(std::abs(sample * 0x1p-31 - peak) <= 0x1p-16,
+                                                       "partial prime recovery reaches target in 20 ms");
+            }
+        }
+        const int primed = between ? depth + 1 : depth;
+        if ((event == Late || event == Protocol || between) && stats.submitted >= primed && rampFrames < rate / 50) {
+            check(returned >= primed, "drain all owned URBs before reusing any slot after a gap");
+            const auto format = PcmFormat::create(2, 16);
+            double peak = 0.5 * std::pow(10.0, -35.0 / 20);
+            const Slot& current = slots[slot];
+            if (event == FinalSlot) {
+                check(current.size == 192 && format->unpackI32(current.data) == 0, "partial final re-prime begins silent");
+                return MusicBus::submit(slot, packets);
+            }
+            // One mid-render slot was already quantized before the interruption.
+            if (event == MidRender && !rampFrames) peak = std::round(peak * 32768) / 32768;
+            for (int i = 0; i < current.size && rampFrames < rate / 50; i += stride, ++rampFrames) {
+                const double expected = peak * rampFrames / (rate / 50 - 1);
+                const double left = format->unpackI32(current.data + i) * 0x1p-31;
+                const double right = format->unpackI32(current.data + i + 2) * 0x1p-31;
+                check(std::abs(expected - left) <= 0x1p-16 && left == -right,
+                      "re-prime from zero with 20 ms stereo ramp to unchanged software gain");
+            }
+        }
+        return MusicBus::submit(slot, packets);
+    }
+    int reap(sonora::uac::ToneCompletion& c, int timeout) {
+        check(timeout > 0 && timeout <= 5 && offsetMs < 1000, "bounded music poll and recovery");
+        if (!teardown && (event == Stuck || (returned && event == StuckDrain))) {
+            offsetMs += timeout;
+            return 0;
+        }
+        if (!teardown && event == UnknownSlot) return -EPROTO;
+        const int rc = MusicBus::reap(c, timeout);
+        if (!rc || teardown) return rc;
+        ++returned;
+        if (returned == 1) check(stats.pending == (event == PartialPrime ? 1 : depth), "expected music queue depth");
+        if (event == Protocol || event == DoubleProtocol) {
+            if (returned == 1 || (event == DoubleProtocol && returned == 2)) {
+                c.status = -EPROTO;
+                c.underrun = true;
+                expectedHead = feed.head;  // Error alone cannot prove playback advanced.
+            }
+        } else if (event == BeforeRender || event == MidRender || event == PartialPrime ||
+                   event == StopMidRender || event == FinalSlot) {
+            // Inject between reaps instead.
+        } else if (returned == 1 || (event == Repeat && returned == depth + 2) ||
+                   (event == Exhausted && (returned - 1) % (depth + 1) == 0)) {
+            offsetMs += event == Brief ? 100 : event == TooLate ? 300 : 150;
+        } else if (returned == 2) {
+            if (event == Stop) stats.stop = 1;
+            if (event == Detach) stats.stop = 2;
+        }
+        return rc;
+    }
+};
+
+void checkMusicDelay(DelayedBus::Event event, PacketSpeed speed = PacketSpeed::Full, int rate = 48000) {
+    using sonora::uac::IsoEvent;
+    const auto plan = PacketPlan::create(speed, 1, 384, rate, 2, {rate});
+    const auto pcm = PcmFormat::create(2, 16);
+    MusicSource src{rate, 2, 0, static_cast<uint32_t>(rate + 1)};
+    if (event == DelayedBus::FinalSlot) src.length = rate * 136 / 1000 + 24;
+    Dsp64 dsp;
+    dsp.configure(32, 2, 1, false, 1, rate);
+    std::atomic<int> gain{-35};
+    auto renderer = std::make_unique<Music>(src, dsp, *plan, *pcm, rate, rate, 2, gain);
+    MusicClock feed{*renderer, plan->peakBytes};
+    DelayedBus io(feed, src, *plan, 0);
+    io.event = event;
+    auto& s = io.stats;
+    const int rc = sonora::uac::runIsoQueue(io, feed, s, io.cadence);
+    const auto stage = static_cast<IsoEvent>(s.event.load());
+    check(!s.pending && feed.head == io.expectedHead, "drain or cancel every slot and preserve the source clock");
+    switch (event) {
+        case DelayedBus::Brief:
+            check(rc == 0 && stage == IsoEvent::None && !s.xruns && !s.recoveries && feed.head == src.length,
+                  "100 ms worker delay fits in the 128 ms music queue");
+            break;
+        case DelayedBus::Late:
+        case DelayedBus::BeforeRender:
+        case DelayedBus::MidRender:
+        case DelayedBus::Protocol:
+            check(rc == 0 && s.xruns == 1 && s.underruns == 1 && s.recoveries == 1 && !s.cancelled &&
+                  io.rampFrames == rate / 50 && feed.head == src.length && src.read == src.length &&
+                  s.submitted == s.completed + s.errors, "single isolated fault recovers and reaches exact EOF");
+            if (event != DelayedBus::Protocol) {
+                check(stage == IsoEvent::LateCompletion && s.eventGapMs == 158 && !s.eventErrno &&
+                      !s.errors && !s.affectedFrames, "scheduler delay distinct from kernel fault");
+            } else {
+                check(stage == IsoEvent::Completion && s.eventGapMs == 8 && s.eventErrno == EPROTO &&
+                      s.errors == 1 && s.affectedFrames == rate * 8 / 1000 && s.elapsedMs == 993,
+                      "failed URB never credited as delivered audio");
+            }
+            break;
+        case DelayedBus::PartialPrime:
+            check(rc == 0 && stage == IsoEvent::LateCompletion && s.eventGapMs == 28 &&
+                  s.recoveries == 1 && s.xruns == 1 && s.underruns == 1 && !s.errors &&
+                  io.rampFrames == rate / 50 && feed.head == src.length && s.submitted == s.completed,
+                  "render delay beyond a partially primed queue recovers without losing source frames");
+            break;
+        case DelayedBus::FinalSlot:
+            check(rc == 0 && s.recoveries == 1 && feed.head == src.length && s.completed == 18,
+                  "EOF in the staged slot remains audible and completes the exact timeline");
+            break;
+        case DelayedBus::StopMidRender:
+            check(rc == 0 && s.completed == 17 && s.submitted == 17 && !s.recoveries &&
+                  feed.head < feed.renderedSourceFrames(), "stop during render never submits or credits a held slot");
+            break;
+        case DelayedBus::Stop:
+            check(rc == 0 && s.completed == 16 && s.submitted == 16 && !s.recoveries && !s.cancelled,
+                  "stop during gap drains without starting another envelope");
+            break;
+        case DelayedBus::Detach:
+            check(rc == -ENODEV && stage == IsoEvent::Detached && s.completed == 2 && s.cancelled == 14 &&
+                  !s.recoveries, "detach during recovery aborts immediately");
+            break;
+        case DelayedBus::Repeat:
+            check(rc == 0 && s.xruns == 2 && s.recoveries == 2 && !s.cancelled && feed.head == src.length,
+                  "two nearby worker stalls with successful progress recover to EOF");
+            break;
+        case DelayedBus::Exhausted:
+            check(rc == -ETIMEDOUT && stage == IsoEvent::RecoveryExhausted && s.xruns == 4 &&
+                  s.recoveries == 3 && s.cancelled == 15, "bound repeated restarts of a starving queue");
+            break;
+        case DelayedBus::Stuck:
+        case DelayedBus::StuckDrain:
+            check(rc == -ETIMEDOUT && stage == IsoEvent::NoProgress && s.eventGapMs == 300 &&
+                  s.eventErrno == ETIMEDOUT && !s.recoveries && s.cancelled == 16 - s.completed,
+                  "normal and recovery drains retain 300 ms watchdog");
+            break;
+        case DelayedBus::TooLate:
+            check(rc == -ETIMEDOUT && stage == IsoEvent::LateCompletion && s.eventGapMs == 308 &&
+                  !s.recoveries && s.cancelled == 15, "completion after watchdog cannot restart");
+            break;
+        case DelayedBus::DoubleProtocol:
+            check(rc == -EPROTO && stage == IsoEvent::Completion && s.errors == 2 && !s.completed &&
+                  s.cancelled == 14 && !s.recoveries, "repeated EPROTO is fatal");
+            break;
+        case DelayedBus::UnknownSlot:
+        case DelayedBus::FailedSubmit:
+            check(rc == -EPROTO && s.errors == 1 && !s.completed && !s.recoveries && s.cancelled == s.submitted &&
+                  stage == (event == DelayedBus::UnknownSlot ? IsoEvent::Reap : IsoEvent::Submit),
+                  "failed syscall cannot be retried as a returned slot");
+            break;
+    }
+    s.reset();
+    check(!s.event && !s.eventGapMs && !s.recoveries && !s.eventErrno && !s.affectedFrames,
+          "fresh lease resets transport telemetry");
+}
+
+// The decoder stalls halfway through a packet, then stays empty through a
+// second URB. Every reused buffer starts poisoned in MusicBus::buffer().
+void testMusicStarvation() {
+    constexpr int cutoff = 136 * 48 + 24, resume = 152 * 48, end = 48000;
+    const auto plan = PacketPlan::create(PacketSpeed::Full, 1, 384, 48000, 2, {48000});
+    const auto pcm = PcmFormat::create(2, 16);
+    MusicSource src{48000, 2, 0, cutoff, 0, false};
+    Dsp64 dsp;
+    dsp.configure(32, 2, 1, false, 1, 48000);
+    std::atomic<int> gain{-35};
+    auto renderer = std::make_unique<Music>(src, dsp, *plan, *pcm, 48000, 48000, 2, gain);
+    MusicClock feed{*renderer, plan->peakBytes};
+    struct ProducerGap : MusicBus {
+        MusicSource& source;
+        ProducerGap(MusicClock& m, MusicSource& s, const PacketPlan& p) : MusicBus(m, s, p, 0), source(s) {
+            sourceLength = end + resume - cutoff;  // USB time includes the silent interval.
+        }
+        int submit(int slot, int packets) {
+            const Slot& s = slots[slot];
+            const auto format = PcmFormat::create(2, 16);
+            const double peak = 0.5 * std::pow(10.0, -35.0 / 20);
+            for (int i = 0; i < s.size; i += stride) {
+                const int frame = queued * 48 + i / stride;
+                if (frame < cutoff - 1 || frame >= resume + 960) continue;
+                const double expected = frame < resume ? 0.0 : peak * (frame - resume) / 959.0;
+                const int32_t left = format->unpackI32(s.data + i), right = format->unpackI32(s.data + i + 2);
+                check(std::abs(left * 0x1p-31 - expected) <= 0x1p-16 && right == -left,
+                      "zero-fill partial and full packets, then ramp both channels over 20 ms");
+            }
+            if ((queued + packets) * 48 == resume) {
+                check(feed.renderedSourceFrames() == cutoff && !feed.recoveries(),
+                      "starvation never consumes missing frames or reports premature recovery");
+                source.length = end;
+                source.eof = true;
+            }
+            return MusicBus::submit(slot, packets);
+        }
+        int reap(sonora::uac::ToneCompletion& c, int timeout) {
+            const int rc = MusicBus::reap(c, timeout);
+            if (rc && expectedHead > cutoff) expectedHead -= std::min<uint64_t>(expectedHead - cutoff, resume - cutoff);
+            return rc;
+        }
+    } io(feed, src, *plan);
+    const auto& s = io.stats;
+    check(sonora::uac::runIsoQueue(io, feed, io.stats, io.cadence) == 0 && s.xruns == 16 &&
+          s.underruns == 16 && s.recoveries == 1 && s.completed == s.submitted && !s.errors &&
+          !s.pending && feed.head == end && src.read == end, "one producer recovery without dropped PCM or drift");
 }
 
 void testMusicQueue() {
@@ -649,6 +896,16 @@ void testMusicQueue() {
     checkMusicQueue(44100, PacketSpeed::Full, 2, 44100, 1);
     checkMusicQueue(44100, PacketSpeed::High, 4, 44100, 1);
     checkMusicQueue(192000, PacketSpeed::High, 4, 192000, 2);
+    for (const auto event : {DelayedBus::Brief, DelayedBus::Late, DelayedBus::Stop, DelayedBus::Detach,
+                             DelayedBus::BeforeRender, DelayedBus::MidRender, DelayedBus::StopMidRender,
+                             DelayedBus::PartialPrime, DelayedBus::FinalSlot, DelayedBus::Exhausted,
+                             DelayedBus::Repeat, DelayedBus::Stuck, DelayedBus::StuckDrain, DelayedBus::TooLate,
+                             DelayedBus::Protocol, DelayedBus::DoubleProtocol, DelayedBus::UnknownSlot,
+                             DelayedBus::FailedSubmit}) checkMusicDelay(event);
+    checkMusicDelay(DelayedBus::Brief, PacketSpeed::High, 44100);
+    checkMusicDelay(DelayedBus::Late, PacketSpeed::High, 44100);
+    checkMusicDelay(DelayedBus::MidRender, PacketSpeed::High, 44100);
+    checkMusicDelay(DelayedBus::PartialPrime, PacketSpeed::High, 44100);
 }
 
 }  // namespace
@@ -665,5 +922,7 @@ int main() {
     testToneDurationAndStop();
     testToneQueue();
     testMusicQueue();
+    testMusicStarvation();
+    checkUsbStopDrain();
     std::puts("PASS: packet matrix, PCM, music renderer, feedback, tone and fake URB queue (no USB I/O)");
 }

@@ -15,6 +15,7 @@ import com.sonora.core.audio.NativeEngine
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -24,10 +25,22 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+/**
+ * A voluntary refresh must neither invalidate a playback snapshot nor queue a second
+ * open behind a live stream. A new attachment or permission grant has no snapshot
+ * yet, so let it wait for the previous owner's close and recheck identity afterwards.
+ */
+internal suspend fun <T : Any> Mutex.withDescriptorLease(refreshing: Boolean, read: suspend () -> T?): T? {
+    if (refreshing) {
+        if (!tryLock()) return null
+    } else lock()
+    return try { read() } finally { unlock() }
+}
 
 enum class UsbSpeed(val label: String) {
     UNKNOWN("Unknown"), LOW("Low-Speed"), FULL("Full-Speed"), HIGH("High-Speed"), SUPER("SuperSpeed"), SUPER_PLUS("SuperSpeed+")
@@ -173,6 +186,13 @@ class UsbAudioRouteManager(
         refresh()
     }
 
+    /** Await borrowed descriptor connections when their dispatcher is being torn down. */
+    suspend fun stopAndJoin() {
+        val reads = scope.coroutineContext[Job]!!.children.toList()
+        stop()
+        reads.joinAll()
+    }
+
     fun stop() {
         stopTone()
         receiver?.let { runCatching { context.unregisterReceiver(it) } }
@@ -280,23 +300,33 @@ class UsbAudioRouteManager(
         val device = attached[info.deviceId] ?: return
         val reading = info.copy(read = UsbDescriptorRead.Reading, descriptors = UsbAudioDescriptorSet(),
             speed = UsbSpeed.UNKNOWN, speedDiagnostic = null)
-        publish(reading)
-        jobs[info.deviceId] = scope.launch {
-            // An Activity recreated during fade-out must wait for the old manager to close its FD.
-            val result = openReleaseLock.withLock {
-                if (devices.value.none { it === reading }) return@launch
+        val refreshing = info.read is UsbDescriptorRead.Ready
+        if (!refreshing) publish(reading)
+        // Raw's snapshot() observes Reading synchronously. For a cached device, acquire
+        // the same lease as DirectUsbSink before publishing any change to its identity.
+        val start = if (refreshing) CoroutineStart.UNDISPATCHED else CoroutineStart.DEFAULT
+        val job = scope.launch(start = start) {
+            val result = openReleaseLock.withDescriptorLease(refreshing) {
+                if (refreshing) publish(reading)
+                if (devices.value.none { it === reading }) return@withDescriptorLease null
                 withContext(Dispatchers.IO) { readOnce(device, reading) }
-            }
+            } ?: return@launch
+            if (devices.value.none { it === reading }) return@launch
             jobs.remove(info.deviceId)
             publish(result)
         }
+        if (!job.isCompleted) jobs[info.deviceId] = job
     }
 
     private fun readOnce(device: UsbDevice, info: UsbAudioDeviceInfo): UsbAudioDeviceInfo {
         return try {
             // A late or forged broadcast is never authority to open a device.
-            if (!usb.hasPermission(device)) return info.copy(hasPermission = false, read = UsbDescriptorRead.Denied)
-            val connection = usb.openDevice(device) ?: return info.copy(read = UsbDescriptorRead.Failed)
+            val current = usb.deviceList[device.deviceName]
+            if (current == null || current.deviceId != info.deviceId || current.vendorId != info.vendorId ||
+                current.productId != info.productId) return info.copy(read = UsbDescriptorRead.Failed)
+            if (!usb.hasPermission(current)) return info.copy(hasPermission = false, read = UsbDescriptorRead.Denied)
+            val connection = usb.openDevice(current) ?: return info.copy(read = UsbDescriptorRead.Failed)
+            val trace = if (speedReader == null) UsbConnectionTrace("descriptors", connection, info.attachmentId) else null
             val bytes: ByteArray?
             val measurement: UsbSpeedMeasurement
             try {
@@ -307,7 +337,7 @@ class UsbAudioRouteManager(
                     UsbSpeedMeasurement(UsbSpeed.UNKNOWN, "Speed unavailable · ${e.javaClass.simpleName}")
                 }
             } finally {
-                connection.close()
+                connection.closeWithTrace(trace, "descriptor read")
             }
             if (bytes == null || bytes.isEmpty()) return info.copy(read = UsbDescriptorRead.Empty)
             info.copy(descriptors = UsbAudioDescriptorParser.parse(bytes), speed = measurement.speed,
@@ -342,7 +372,7 @@ class UsbAudioRouteManager(
                     check(audio != null && !audio.isMusicActive && audio.mode == AudioManager.MODE_NORMAL &&
                         audio.activeRecordingConfigurations.isEmpty()) { "Stop playback, calls and recording before testing USB" }
                     val connection = usb.openDevice(device) ?: error("USB open failed")
-                    UsbProbeConnection(connection, raw, monitor)
+                    UsbProbeConnection(connection, raw, monitor, UsbConnectionTrace("probe", connection, info.attachmentId))
                 }, count = monitor::count, progress = progress)
             }
         } finally {
@@ -350,8 +380,9 @@ class UsbAudioRouteManager(
         }
     }
 
-    /** Opens the device connection after permission is granted; null otherwise. */
+    /** Legacy raw output has no exclusive lease and must stay disabled. */
     fun openConnection(deviceId: Int): UsbDeviceConnection? {
+        UsbAudioRuntime.requireLegacyPlaybackEnabled()
         val device = attached[deviceId] ?: return null
         if (!usb.hasPermission(device)) return null
         return usb.openDevice(device)

@@ -22,7 +22,7 @@ struct Slot {
 // The process-wide USB test mutex covers reset, run, cleanup and FD close.
 // A disconnected kernel may stop accepting reaps. Keep the entire pool alive
 // even in that case, with no reuse until the previous FD has been closed.
-Slot pool[kToneSlots];
+Slot pool[kMusicSlots];
 ToneStats stats;
 
 struct UsbfsOut {
@@ -66,7 +66,8 @@ struct UsbfsOut {
             if (errno != EAGAIN && errno != EINTR) return -errno;
             return (pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) ? -ENODEV : 0;
         }
-        for (int i = 0; i < kToneSlots; ++i) if (pool[i].urb == urb) result.slot = i;
+        const int slots = music ? kMusicSlots : kToneSlots;
+        for (int i = 0; i < slots; ++i) if (pool[i].urb == urb) result.slot = i;
         if (result.slot < 0 || urb->number_of_packets < 1 || urb->number_of_packets > kMaxPackets) return -EPROTO;
         result.status = urb->status;
         if (urb->status == -ENOENT || urb->status == -ECONNRESET || urb->status == -ESHUTDOWN || urb->status == -ENODEV) {
@@ -95,6 +96,10 @@ extern "C" JNIEXPORT void JNICALL JNI_FN(usbToneStop)(JNIEnv*, jobject, jboolean
         int running = 0;
         stats.stop.compare_exchange_strong(running, 1);  // Never downgrade detach to fade.
     }
+}
+
+extern "C" JNIEXPORT void JNICALL JNI_FN(usbMusicAbortDrain)(JNIEnv*, jobject) {
+    stats.abortDrain();
 }
 
 template<class Generator>
@@ -129,7 +134,8 @@ int sonora::uac::runMusic(int fd, MusicFeed& feed) {
 // Called by the monitor only, never by the realtime loop. See UsbToneCounters.
 extern "C" JNIEXPORT jintArray JNICALL JNI_FN(usbToneStats)(JNIEnv* env, jobject) {
     const jint values[] = {stats.elapsedMs, stats.submitted, stats.completed, stats.errors,
-        stats.cancelled, stats.xruns, stats.underruns, stats.pending, stats.fifo, stats.nice, stats.discardError};
+        stats.cancelled, stats.xruns, stats.underruns, stats.pending, stats.fifo, stats.nice, stats.discardError,
+        stats.event, stats.eventGapMs, stats.recoveries, stats.eventErrno, stats.affectedFrames};
     constexpr int size = sizeof(values) / sizeof(values[0]);
     auto result = env->NewIntArray(size);
     if (result) env->SetIntArrayRegion(result, 0, size, values);

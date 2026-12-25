@@ -26,12 +26,39 @@ public:
             plan.peakBytes != (outputHz + plan.packetsPerSecond - 1) / plan.packetsPerSecond * plan.frameBytes) return;
         for (int n = 0; n <= 60; ++n) gains_[n] = std::pow(10.0, -n / 20.0);
         gain_ = target_ = requestedGain();
+        riseStep_ = 1.0 / (ramp_ - 1);
         valid_ = true;
     }
 
     bool done() const { return done_; }
     uint64_t renderedSourceFrames() const { return position_; }
     int underruns() const { return underruns_; }
+    int recoveries() const { return recoveries_; }
+
+    // A drained queue must start at silence. Keep the DSP, requested gain,
+    // source lookahead and fractional packet clock at their current positions.
+    void restartAfterGap(uint8_t* staged, int bytes) {
+        if (!staged) {
+            resetAttack();
+            return;
+        }
+        // Descheduled mid-render: this unsent slot has already consumed its
+        // samples and DSP state. Attenuate it in place, then continue the
+        // envelope at the next frame. Preserve any existing EOF attenuation.
+        const int frames = bytes / plan_.frameBytes;
+        for (int i = 0; i < frames; ++i) {
+            const double scale = static_cast<double>(i) / (ramp_ - 1);
+            for (int channel = 0; channel < 2; ++channel) {
+                pcm_.packNormalized(staged, pcm_.unpackI32(staged) * 0x1p-31 * scale);
+                staged += pcm_.subslotBytes;
+            }
+        }
+        envelope_ *= static_cast<double>(frames - 1) / (ramp_ - 1);
+        // During initial priming the held slot may itself be part of the
+        // start ramp. Continue from its attenuated end and reach target at
+        // 20 ms, still respecting the falling envelope on starvation or EOF.
+        if (playing_ && frames < ramp_) riseStep_ = (1.0 - envelope_) / (ramp_ - frames);
+    }
 
     void requestStop() {
         if (done_ || stopLeft_ >= 0) return;
@@ -57,6 +84,10 @@ public:
         if (draining && !available) { done_ = true; return 0; }
         if (!draining && !playing_ && available < ramp_) available = 0;
         const int count = std::min(frames, available);
+        if (starved_ && count) {
+            ++recoveries_;  // One restart per gap, even after many silent packets.
+            starved_ = false;
+        }
         const double requested = requestedGain();
         if (requested != target_) {
             target_ = requested;
@@ -66,7 +97,7 @@ public:
         for (int i = 0; i < count; ++i) {
             const int32_t* src = pending_ + (position_ % kCapacity) * channels_;
             if (gainLeft_) gain_ = --gainLeft_ ? gain_ + gainStep_ : target_;
-            const double rising = playing_ ? std::min(1.0, envelope_ + 1.0 / (ramp_ - 1)) : 0;
+            const double rising = playing_ ? std::min(1.0, envelope_ + riseStep_) : 0;
             const double falling = static_cast<double>(available - i - 1) / (ramp_ - 1);
             envelope_ = std::min(rising, falling);
             if (stopLeft_ >= 0) envelope_ = std::min(envelope_, stopStart_ * (stopLeft_ - i - 1) / (ramp_ - 1));
@@ -80,7 +111,11 @@ public:
         if (count == available && draining) done_ = true;
         if (count < frames) {
             std::memset(dst, 0, (frames - count) * plan_.frameBytes);
-            if (!done_) { ++underruns_; playing_ = false; }
+            if (!done_) {
+                ++underruns_;
+                starved_ = true;
+                resetAttack();
+            }
         }
         return bytes;
     }
@@ -95,11 +130,19 @@ private:
     std::atomic<int>& gainDb_;
     const int ramp_;
     bool valid_ = false, playing_ = false, eof_ = false, done_ = false;
-    int underruns_ = 0;
+    bool starved_ = false;
+    int underruns_ = 0, recoveries_ = 0;
     uint64_t position_ = 0, loaded_ = 0;
     int stopLeft_ = -1, gainLeft_ = 0;
     double gains_[61], gain_ = 0, target_ = 0, gainStep_ = 0, envelope_ = 0, stopStart_ = 0;
+    double riseStep_ = 0;
     int32_t pending_[kCapacity * 2];
+
+    void resetAttack() {
+        playing_ = false;
+        envelope_ = 0;
+        riseStep_ = 1.0 / (ramp_ - 1);
+    }
 
     double requestedGain() const {
         const int db = gainDb_.load(std::memory_order_relaxed);

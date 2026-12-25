@@ -29,7 +29,8 @@ Hasil berlaku untuk worktree `feat/direct-usb-uac` di commit awal `b63cb1505eaaf
 | U6 | 2026-12-25 | Fixture PCM | 1.0 | S16LE, S24_3LE, 24-in-32, S32LE | 24 sweep native | 1 s per sweep | — | PASS unit/native | Verifikasi fisik 24/32 bit menunggu DAC kedua di U14. |
 | U7 | 2026-12-25 | Fixture AB13X dan DAC sintetis | 1.0 | Rate asli 44,1/16, 48/16, 96/24 | 8 URB × 8 ms | Hingga 63 dtk simulasi | — | PASS unit/native | Tanpa I/O USB. AB13X menolak 44,1 dan 96 kHz. Tes playback kedua rate tersebut menggunakan endpoint simulasi yang mendukungnya. |
 | U7 | 2026-12-25 | 2312DRA50G | — | APK QA arm64-v8a | — | 20 dtk build, 12 dtk QA | — | PASS | 428/428 tes JVM, instalasi dan SHA-256 terverifikasi. Belum menjalankan audio. |
-| U7 | 2026-12-25 | AB13X (001F:0B21) | 1.0 | 48 kHz S16LE stereo | Target 192 B/ms | — | — | MENUNGGU | Uji fisik musik, bypass mixer, pause, seek, next dan cabut kabel menunggu pengguna. |
+| U7 | 2026-12-25 | AB13X (001F:0B21) | 1.0 | 48 kHz S16LE stereo hening | 16 × 8 ms | 2 × 40 s | Tidak dinilai secara analog | PASS transport | Dua EOF bersih dan empat snapshot AudioFlinger saat berpindah aplikasi. |
+| U7 | 2026-12-25 | AB13X (001F:0B21) | 1.0 | 48/24 → 48/S16LE | 16 × 8 ms | 35,496 s selesai saat snapshot | 0 XRun, 0 underrun | Sampel aktif | Konfirmasi musik saat beban berat dan recovery timeout fisik masih terbuka. |
 
 ## Keputusan U1 dan persiapan U2 · 25 Desember 2026
 
@@ -144,7 +145,34 @@ Kecocokan rate diverifikasi dari descriptor, GET_CUR dan rate decoder. U7 menduk
 - Setelah koreksi parameter tipe Mockito di tes koordinator, `./gradlew.bat testDebugUnitTest assembleDebug` lulus. Hasil XML 160 core-audio dan 268 app, nol gagal dan nol terlewat. Termasuk kasus izin, cache, penolakan Shared dan Media3, serta DAC terpasang ketika sesi Android sudah berjalan.
 - `./gradlew.bat :app:assembleDebug -PisolatedQa=true` menghasilkan `app/build/outputs/apk/uac-u7/SONORA-U7-test.apk` untuk `com.sonora.streamingqa` arm64-v8a. Tanda tangan sesuai QA sebelumnya dan library native cocok dengan CMake. Instalasi ADB nirkabel berhasil. SHA-256 lokal dan terpasang `910B724492667139C0817369109ED8300E5D35105D4A593603E2B9DB7A2C8855`. Lokasi instalasi harian `com.sonora` tetap. Tidak membuka aplikasi atau menekan Play.
 
-### Gate U7 — menunggu laporan pengguna
+### Revisi stabilitas U7 · 25 Desember 2026
+
+- Insiden awal terjadi saat SONORA kembali ke foreground pada 18:43:34.006. Log lama mencatat `UsbDeviceConnectionJNI: close` pada 18:43:34.281 (+275 ms, PID 14166/TID 632) dan errno=110 di koordinator pada 18:43:34.980 (+699 ms). Tidak ada identitas pemilik, FD, tahap atau waktu return native dalam log tersebut. Urutan ini tidak membuktikan siapa pemanggil close, watchdog mana yang aktif, atau throttling oleh MIUI. Perubahan fokus terakhir sekitar 49 detik sebelumnya.
+- Penyebab yang terbukti di kode lama dan simulasi adalah keterlambatan satu completion yang valid melewati antrean 64 ms sudah cukup untuk menggagalkan sesi. Kegagalan kemudian mengunci attachment sampai replug. Worker musik kembali dari native sebelum menutup sesi, baru setelah cleanup galat diteruskan lewat poll. Kini SonoraUSB mencatat pemilik, FD, alasan close, stage, errno, jeda completion dan foreground. Service mempertahankan sesi saat Activity hilang. Probe sukarela melewati FD yang sedang dipakai. Refresh rute Android tidak membuka ulang stream usbfs. Setelah timeout, Play memulihkan posisi terakhir dan membuka sesi baru pada −35 dB, maksimal dua retry manual berurutan. Tidak ada retry otomatis. Cabut fisik atau gagal openDevice tetap meminta reconnect.
+- Musik memakai 16 URB × 8 ms = 128 ms. Tambahan toleransi 64 ms juga bisa menambah waktu drain hingga 64 ms. U4 tetap 8 × 8 ms. Jika worker telat saat render, slot yang belum dikirim tetap dimiliki sampai antrean lama selesai lalu masuk lagi dari nol dengan ramp 20 ms. Perhitungan memakai jumlah slot aktual saat awal pengisian. Saat decoder kehabisan data, sisa paket diisi nol tanpa memajukan posisi sumber. XRun, underrun dan recovery dicatat. Simulasi memeriksa memori berisi 0xA5, 16 paket terdampak, satu recovery, dan ramp 960 frame pada 48 kHz. Tiga pemulihan berdekatan diizinkan sebelum satu antrean sehat, berikutnya gagal. EPROTO berulang tetap fatal.
+- Stop lama meneruskan abort sebagai detach. Sinyal drain paksa sekarang terpisah. Tanpa kemajuan 300 ms atau batas drain 350 ms saat Stop/EOF menghasilkan `stop drain timeout`, tanpa memblokir Play berikutnya. Pembatalan dicoba untuk semua URB dengan polling maksimal 150 ms. ENODEV, ESHUTDOWN atau broadcast detach tetap diutamakan. Worker memegang lease hingga alt 0 bila terpasang, release, restore dan close. Durasi ioctl sinkron tetap bergantung pada kernel.
+- Pesan untuk rate diskret yang tidak diiklankan kini menampilkan rate lagu, daftar rate DAC dan SRC OFF. Contoh AB13X hanya 48000 Hz. Tidak ada pengiriman 44100/96000 Hz ke DAC ini.
+
+### Bukti fisik U7 sebelum dua koreksi terakhir
+
+Build QA SHA-256 `9DCB892C7BC0EBC4EDB6C047E2B74ADC144A05761844913538EF8EE79141C49B` lulus 441/441 JVM dan tiga executable native arm64. FLAC uji 1.920.000 frame stereo nol, 48 kHz/16 bit. PID 19127, UID 10413.
+
+| Sesi | Buka | TID / FD | Return native | Close EOF |
+|---|---|---|---|---|
+| 2 | 19:25:39.415 | 29958 / 184 | 0, stage=none · 19:26:19.449 | 19:26:19.526, cleanupFailed=false |
+| 3 | 19:27:08.631 | 30556 / 181, nice −19 | 0, stage=none · 19:27:48.665 | 19:27:48.744, cleanupFailed=false |
+
+Sesi 3 mempertahankan worker dan FD 181 yang sama pada /dev/bus/usb/002/002. Service foreground id 1001 aktif. Empat snapshot `dumpsys media.audio_flinger` pada 19:27:11 (QA), 19:27:13 (Home), 19:27:15 (kembali pertama), 19:27:19 (kembali kedua) menunjukkan nol track aktif milik QA. AudioOut_D-MIXER, AudioOut_25-MIXER dan AudioOut_235-MIXER masing-masing memiliki 0/2, 0/1 dan 0/1 track aktif. FD USB hilang setelah EOF. Ini hanya bukti pada empat waktu tersebut.
+
+Copy Report pengguna saat streaming 48000 Hz/24-bit → 48000 Hz/S16LE stereo, 192 B/ms, SRC OFF, SW −15 dB, ramp 20 ms, bit-perfect OFF. 4453 submitted, 4437 completed, 16 in flight, nol error/cancel/XRun/underrun, stage=none, errno=0, jeda 0 ms, foreground=true, recoveries=0, affectedFrames=0. FD proses 223 → 260, USB 0 → 1, eventfd 13 → 14, timerfd 0 → 0. Snapshot aktif belum mengukur kebocoran pasca-close. FIFO errno=1, nice −19 OK. IF 1 dan IF 0 semula snd-usb-audio, Full-Speed 2/2/slow=0, IF 1 alt=1, SET/GET_CUR EP 0x03 48000 Hz [80 BB 00], FU 2 master read-only mute=false dan volume 0,0 dB.
+
+### Validasi akhir revisi U7
+
+Build pertama mendeteksi coroutine pembacaan descriptor yang kembali ke Main setelah dispatcher tes direset. Teardown menunggu semua job pembacaan selesai sebelum reset. Pengulangan `./gradlew.bat testDebugUnitTest assembleDebug` lulus 443/443 JVM (271 app, 172 core), nol skip. MSVC x64 UAC termasuk ASan dan tes primitif lulus. Android arm64 menjalankan sonora_uac_tests, sonora_native_tests, sonora_core_tests --usb-music dan seluruh suite runtime tiga fixture FLAC (2.988.045 assertion) tanpa I/O DAC. git diff --check bersih.
+
+APK SONORA-U7-test.apk, com.sonora.streamingqa arm64-v8a, dipasang melalui ADB. Tanda tangan valid, SHA-256 lokal dan terpasang 7A0D5971A6ED5D0CA7F90E0D1608749AC56475E155FF5B61C716DF2975E562BB. Lokasi paket harian tetap sama. Pengguna mengizinkan implementasi U8 setelah checkpoint ini. Tidak ada tes musik tambahan saat instalasi.
+
+### Gate U7 — konfirmasi musik saat pindah aplikasi berat dan recovery timeout fisik masih menunggu pengguna
 
 1. Lepas IEM. Beri izin AB13X di Audio Pipeline → Raw dan pastikan Direct USB ON. Putar FLAC 48000/16. Simpan Copy Report saat streaming dan setelah pause. Periksa SRC OFF, 192 B/paket, GET_CUR 48000, gain −35 dB dan FU 2 read-only. Periksa URB, XRuns, underrun, FD USB, eventfd dan timerfd serta pemulihan alt 0 dan pelepasan IF 0/1.
 2. Periksa `adb shell dumpsys media.audio_flinger` selama lagu 48 kHz. Cocokkan UID/PID aplikasi QA dengan track mixer aktif. Keberadaan nama DAC saja tidak membuktikan ada stream SONORA di mixer. Output analog belum diukur.

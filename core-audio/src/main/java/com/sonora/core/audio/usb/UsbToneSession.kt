@@ -18,7 +18,9 @@ internal class UsbToneConnection(
     private val device: UsbDevice,
     expected: ByteArray,
     monitor: UsbFdMonitor,
-) : UsbTonePort, UsbProbePort by UsbProbeConnection(connection, expected, monitor) {
+    trace: UsbConnectionTrace,
+    closeReason: () -> String,
+) : UsbTonePort, UsbProbePort by UsbProbeConnection(connection, expected, monitor, trace, closeReason) {
     override fun measure() = UsbSpeedMeasurement.read(connection)
 
     override fun selectAlt(alt: Int) {
