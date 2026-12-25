@@ -1,5 +1,32 @@
 package com.sonora.core.audio.usb
 
+data class UsbDeviceDescriptor(
+    val bcdUSB: Int,
+    val maxPacketSize0: Int,
+    val vendorId: Int,
+    val productId: Int,
+    val configurationCount: Int,
+)
+
+data class UsbConfigurationDescriptor(
+    val value: Int,
+    val attributes: Int,
+    /** Raw bMaxPower. Units depend on the bus generation. */
+    val maxPower: Int,
+)
+
+/** Retain non-audio interfaces and zero-bandwidth alts for checking claim targets. */
+data class UsbInterfaceDescriptor(
+    val number: Int,
+    val alternateSetting: Int,
+    val interfaceClass: Int,
+    val subclass: Int,
+    val protocol: Int,
+)
+
+/** UAC1/2 class-specific AS endpoint descriptor, separate from the standard endpoint. */
+data class UsbClassEndpoint(val attributes: Int, val lockDelayUnits: Int, val lockDelay: Int)
+
 /**
  * Parsed USB Audio Class (UAC1/UAC2/UAC3) descriptors from the raw descriptor
  * blob Android exposes through UsbDeviceConnection.getRawDescriptors().
@@ -18,6 +45,8 @@ data class UsbAudioTerminal(
     val direction: Direction,
     /** UAC2/3 bCSourceID of this terminal's clock source, else 0. */
     val clockSourceId: Int = 0,
+    /** bSourceID on an output terminal. */
+    val sourceId: Int = 0,
 ) {
     enum class Direction { INPUT, OUTPUT }
 }
@@ -80,6 +109,8 @@ data class UsbAudioStream(
     val feedbackInterval: Int = 0,
     /** AudioStreaming bInterfaceProtocol. Zero is a real value. */
     val protocol: Int? = null,
+    val terminalLink: Int = 0,
+    val classEndpoint: UsbClassEndpoint? = null,
 )
 
 data class UsbAudioControl(
@@ -92,11 +123,16 @@ data class UsbAudioControl(
     val protocol: Int? = null,
     /** Raw AC header version. UAC3 identifies itself by protocol instead. */
     val bcdADC: Int? = null,
+    /** Only a single, unambiguous AC interface can address an entity. */
+    val interfaceNumber: Int = -1,
 )
 
 data class UsbAudioDescriptorSet(
     val control: UsbAudioControl? = null,
     val streams: List<UsbAudioStream> = emptyList(),
+    val device: UsbDeviceDescriptor? = null,
+    val configurations: List<UsbConfigurationDescriptor> = emptyList(),
+    val interfaces: List<UsbInterfaceDescriptor> = emptyList(),
 ) {
     val isAudioDevice: Boolean get() = control != null || streams.isNotEmpty()
     val isUac2: Boolean get() = control?.version == 0x0200
@@ -135,9 +171,13 @@ data class UsbAudioDescriptorSet(
 }
 
 object UsbAudioDescriptorParser {
+    private const val DESC_DEVICE = 0x01
+    private const val DESC_CONFIGURATION = 0x02
     private const val DESC_INTERFACE = 0x04
     private const val DESC_ENDPOINT = 0x05
     private const val DESC_CS_INTERFACE = 0x24
+    private const val DESC_CS_ENDPOINT = 0x25
+    private const val DESC_SS_ENDPOINT_COMPANION = 0x30
 
     private const val CLASS_AUDIO = 0x01
     private const val SUBCLASS_AUDIOCONTROL = 0x01
@@ -167,6 +207,9 @@ object UsbAudioDescriptorParser {
      * bLength/bDescriptorType and byte 2 is bDescriptorSubtype.
      */
     fun parse(raw: ByteArray): UsbAudioDescriptorSet {
+        var device: UsbDeviceDescriptor? = null
+        val configurations = mutableListOf<UsbConfigurationDescriptor>()
+        val interfaces = mutableListOf<UsbInterfaceDescriptor>()
         var version = 0
         var category = 0
         var controlProtocol: Int? = null
@@ -203,6 +246,8 @@ object UsbAudioDescriptorParser {
         // the last one misclassifies devices whose feedback endpoint follows
         // the data endpoint (the common layout).
         val endpoints = mutableListOf<ByteArray>()
+        val classEndpoints = mutableMapOf<Int, UsbClassEndpoint>()
+        var pendingEndpoint: Int? = null
 
         fun flushStream() {
             if (!inStreaming || formats.isEmpty() || endpoints.isEmpty()) {
@@ -239,6 +284,8 @@ object UsbAudioDescriptorParser {
                 feedbackMaxPacketSize = feedback?.let { le16(it, 4) and 0x7ff } ?: 0,
                 feedbackInterval = feedback?.let { it[6].toInt() and 0xff } ?: 0,
                 protocol = streamProtocol,
+                terminalLink = streamTerminalLink,
+                classEndpoint = classEndpoints[endpoint[2].toInt() and 0xff],
             )
         }
 
@@ -248,12 +295,31 @@ object UsbAudioDescriptorParser {
             if (length !in 2..(raw.size - i)) break
             val type = raw[i + 1].toInt() and 0xff
             val d = raw.copyOfRange(i, i + length)
+            if (type != DESC_CS_ENDPOINT && type != DESC_SS_ENDPOINT_COMPANION) pendingEndpoint = null
             when (type) {
+                DESC_DEVICE -> if (i == 0 && length >= 18) {
+                    device = UsbDeviceDescriptor(
+                        bcdUSB = le16(d, 2), maxPacketSize0 = d[7].toInt() and 0xff,
+                        vendorId = le16(d, 8), productId = le16(d, 10),
+                        configurationCount = d[17].toInt() and 0xff,
+                    )
+                }
+                DESC_CONFIGURATION -> {
+                    if (length < 9) break
+                    flushStream()
+                    inStreaming = false
+                    inControl = false
+                    configurations += UsbConfigurationDescriptor(
+                        value = d[5].toInt() and 0xff, attributes = d[7].toInt() and 0xff,
+                        maxPower = d[8].toInt() and 0xff,
+                    )
+                }
                 DESC_INTERFACE -> {
                     if (d.size < 9) break
                     flushStream()
                     formats.clear()
                     endpoints.clear()
+                    classEndpoints.clear()
                     streamChannels = 0
                     streamTerminalLink = 0
                     val interfaceClass = d[5].toInt() and 0xff
@@ -261,6 +327,7 @@ object UsbAudioDescriptorParser {
                     val protocol = d[7].toInt() and 0xff
                     streamInterface = d[2].toInt() and 0xff
                     altSetting = d[3].toInt() and 0xff
+                    interfaces += UsbInterfaceDescriptor(streamInterface, altSetting, interfaceClass, subClass, protocol)
                     val audio = interfaceClass == CLASS_AUDIO
                     inControl = audio && subClass == SUBCLASS_AUDIOCONTROL
                     inStreaming = audio && subClass == SUBCLASS_AUDIOSTREAMING
@@ -280,6 +347,23 @@ object UsbAudioDescriptorParser {
                     // Isochronous endpoint (data and/or feedback): the only
                     // transfer type audio streaming uses.
                     endpoints += d
+                    pendingEndpoint = d[2].toInt() and 0xff
+                }
+                DESC_CS_ENDPOINT -> {
+                    // A feedback endpoint has its own address. Never replace the
+                    // data endpoint's controls with another endpoint's fields.
+                    val address = pendingEndpoint
+                    pendingEndpoint = null
+                    if (address != null && length >= 3 && d[2].toInt() == 1) {
+                        // UAC2 adds bmControls before bLockDelayUnits. UAC3
+                        // replaces bmAttributes altogether with a 32-bit mask.
+                        val units = when (version) { 0x0100 -> 4; 0x0200 -> 5; else -> null }
+                        if (units != null && length >= units + 3) {
+                            classEndpoints[address] = UsbClassEndpoint(
+                                d[3].toInt() and 0xff, d[units].toInt() and 0xff, le16(d, units + 1),
+                            )
+                        }
+                    }
                 }
                 DESC_CS_INTERFACE -> if (d.size >= 3 && inStreaming) when (d[2].toInt() and 0xff) {
                     AS_GENERAL -> {
@@ -367,6 +451,7 @@ object UsbAudioDescriptorParser {
                             channels = 0,
                             direction = UsbAudioTerminal.Direction.OUTPUT,
                             clockSourceId = if (version >= 0x0200) d[8].toInt() and 0xff else 0,
+                            sourceId = d[7].toInt() and 0xff,
                         )
                     }
                     AC_FEATURE_UNIT, AC3_FEATURE_UNIT -> {
@@ -382,9 +467,10 @@ object UsbAudioDescriptorParser {
         flushStream()
 
         val control = if (version != 0 || terminals.isNotEmpty() || featureUnits.isNotEmpty() || clockSources.isNotEmpty()) {
-            UsbAudioControl(version, category, terminals, featureUnits, clockSources, controlProtocol, bcdADC)
+            val ac = interfaces.singleOrNull { it.interfaceClass == CLASS_AUDIO && it.subclass == SUBCLASS_AUDIOCONTROL }
+            UsbAudioControl(version, category, terminals, featureUnits, clockSources, controlProtocol, bcdADC, ac?.number ?: -1)
         } else null
-        return UsbAudioDescriptorSet(control, streams)
+        return UsbAudioDescriptorSet(control, streams, device, configurations, interfaces)
     }
 
     private fun parseUac1Format(d: ByteArray): UsbAudioFormat? {

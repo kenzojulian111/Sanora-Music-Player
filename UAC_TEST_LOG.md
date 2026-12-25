@@ -13,7 +13,11 @@ Hasil berlaku untuk worktree `feat/direct-usb-uac` di commit awal `b63cb1505eaaf
 | U2 | 2026-12-25 | Sintetis / mock | 1, 2, 3 | 16/48, 24 packed/96, 24-in-32, PCM32 | — | 8 dtk | — | PASS | 38/38 tes USB terarah. Angka format dan rate berasal dari data uji, belum diverifikasi pada AB13X. |
 | U2 | 2026-12-25 | — | — | — | — | 32 dtk | — | PASS | `./gradlew.bat testDebugUnitTest assembleDebug` lulus. 337/337 tes JVM, APK debug arm64-v8a terverifikasi. |
 | U2 | 2026-12-25 | — | — | — | — | 9 dtk | — | PASS | APK probe dengan opsi `-PisolatedQa=true` dibangun terpisah. Verifikasi tanda tangan dan ID paket lulus. |
-| U2 | 2026-12-25 | — | — | — | — | — | — | PASS | Instalasi melalui ADB nirkabel pada 2312DRA50G dan pembukaan `com.sonora.streamingqa` berhasil. SHA-256 APK terpasang cocok dengan artefak probe. `com.sonora` tetap terpasang terpisah. Belum ada uji audio. Gate U2 menunggu dump AB13X. |
+| U2 | 2026-12-25 | — | — | — | — | — | — | PASS | Instalasi melalui ADB nirkabel pada 2312DRA50G dan pembukaan `com.sonora.streamingqa` berhasil. SHA-256 APK terpasang cocok dengan artefak probe. `com.sonora` tetap terpasang terpisah. Belum ada uji audio. |
+| U2 | 2026-12-25 | AB13X (001F:0B21) | 1.0 | 48 kHz / S16LE stereo | — | — | — | PASS | Dump fisik 236 byte diterima dan diperiksa. Adaptive, tanpa feedback. Pemilik menyetujui U3. |
+| U3 | 2026-12-25 | Sintetis | — | Paket FS/HS dan feedback | — | — | — | PASS | `sonora_uac_tests` lulus di Windows x64 dan Android arm64-v8a pada 2312DRA50G. Tidak membuka perangkat USB. |
+| U3 | 2026-12-25 | Fixture AB13X dan simulasi | 1.0, 2.0, 3.0 | Descriptor, kontrol IN, siklus FD | — | 51 dtk | — | PASS | `./gradlew.bat testDebugUnitTest assembleDebug` lulus 365/365 tes JVM. Pembacaan kontrol dan 20 siklus pada tahap ini memakai simulasi. |
+| U3 | 2026-12-25 | — | — | — | — | 20 dtk build | — | PASS | QA terisolasi arm64-v8a berhasil dibuat dan dipasang melalui ADB nirkabel. SHA-256 terpasang cocok. Uji fisik 20 siklus belum dijalankan. |
 
 ## Keputusan U1 dan persiapan U2 · 25 Desember 2026
 
@@ -37,11 +41,33 @@ U1 disetujui dengan revisi. Gunakan `UsbDeviceConnection` sebagai pemilik tungga
 - Build awal lulus 335 tes dalam 53 detik. Setelah memperketat panjang Clock Source UAC3 menjadi 12 byte dan menambahkan dua tes lifecycle, pengujian terarah dan build lengkap diulang. Peringatan build mencakup dukungan compile SDK 37 pada AGP, tata letak URB GNU di `usb_iso_out.h` dan simbol `libsonora_native.so` yang tidak di-strip. Tidak ada perubahan C++, internal Oboe/AudioTrack, switcher, dependency atau vendor di patch U2.
 - Pemeriksaan perubahan memakai `git diff --check`, `git diff --name-only`, `git diff --cached --name-only` dan `git status -s`, termasuk empat file Kotlin baru. Artefak debug berada di folder build yang diabaikan Git.
 
-### Gate U2 · menunggu dump AB13X
+### Gate U2 · dump AB13X diterima
 
 1. Gunakan `app/build/outputs/apk/uac-u2/SONORA-U2-probe.apk` di worktree UAC. Paket `com.sonora.streamingqa`, label SONORA, arm64-v8a, SHA-256 `5F3F1F958022CFEA207906457C7E562D7AA06A714F588F6532BB39D604D28C29`. APK terpisah ini dibuat dengan `./gradlew.bat :app:assembleDebug -PisolatedQa=true` dan disalin sebelum build standar.
 2. Hentikan playback. Hubungkan AB13X, buka Settings → Audio Engine → Device audio capabilities → Audio Pipeline → Raw. Tekan **Probe USB DAC Descriptors**, izinkan akses, lalu **Copy Report**. Pratinjau dipersingkat, salinan memuat laporan lengkap. Jangan tekan Play.
-3. Tempel laporan untuk memeriksa VID:PID, versi, protokol, format, rate dan endpoint fisik. Jika gagal, catat pesan yang muncul. Tunggu persetujuan sebelum U3.
+3. Hasil pengguna tersimpan sebagai [fixture mentah 236 byte](core-audio/src/test/java/com/sonora/core/audio/usb/Ab13x.kt). Checkpoint U2 di `e899be8f1f0143608cb2760534fc015ccd114a3e`, sebelum perubahan U3.
+
+## U3 · hasil descriptor dan batas perangkat · 25 Desember 2026
+
+- Generic AB13X USB Audio `001F:0B21` melaporkan `bcdUSB=0x0200`, EP0 64 byte dan konfigurasi bus-powered `bMaxPower=50` (100 mA). Header `bcdADC=0x0100` dan protokol AC/AS `0x00` mengonfirmasi UAC1. Satu-satunya alt playback adalah IF 1 alt 1, PCM stereo 2 × 16 bit, slot 2 byte, hanya 48.000 Hz. Tidak ada alt 24-bit atau 96 kHz.
+- IT 1 → FU 2 → OT 3. Hanya master CN=0 punya mute dan volume (`0x03`). EP OUT `0x03` Adaptive, kapasitas 384 byte, `bInterval=1`, tanpa feedback IN. CS_ENDPOINT `bmAttributes=0x01`, `bLockDelayUnits=1`, `wLockDelay=1`. IF 2 adalah mic mono 48 kHz 16-bit Async IN `0x83` melalui FU 5. IF 3 adalah HID IN `0x82`. SONORA tidak mengklaim IF 2 atau IF 3.
+- Kecepatan fisik belum diketahui. ADB shell tidak punya izin membaca direktori sysfs perangkat. Aplikasi memeriksa `USBDEVFS_GET_SPEED` dan `USBDEVFS_CONNINFO_EX`, serta mencatat nilai atau errno dan flag `CONNECTINFO.slow`. Nilai 0 saja tidak membedakan FS dari HS. Konflik atau bukti tidak cukup menghasilkan `Unknown`. Pada 48 kHz stereo S16LE, skenario FS adalah 192 byte/ms dan HS 24 byte/125 µs. Kedua angka hanya vektor uji.
+
+### Implementasi dan validasi U3
+
+- Hanya [empat file C++ MagosVox](core-audio/third_party/MagosVox-libuac/UPSTREAM.md) pada `71d82fd14a1a93d28b0807c5744dfe901df9cf21` masuk ke target tes native terpisah. Pembandingan dengan sumber lokal mengonfirmasi isi implementasi identik setelah header atribusi tambahan diabaikan. LICENSE dan NOTICE identik byte per byte. Tidak ada libusb. Ekspor JNI untuk pengukuran speed, pemeriksaan driver, klaim, pelepasan dan pemulihan tersedia di `libsonora_native.so`.
+- `UsbDeviceConnection` adalah pemilik tunggal FD. Worker IO memeriksa identitas, descriptor, izin dan status audio sebelum mengklaim. Hanya driver `snd-usb-audio` boleh dilepas dengan pemeriksaan nama atomik. Pada AB13X, tes mengklaim IF 1 dan IF 0 untuk FU 2. Sesi membaca speed, EP GET_CUR 3 byte, mute master GET_CUR 1 byte, volume master GET_CUR/MIN/MAX/RES LE 2 byte (1/256 dB). UAC2 membaca CUR dan RANGE pada Clock Source yang terhubung, `wValue=0x0100` dan `wIndex=(clockId << 8) | acInterface`. UAC3 tetap sebatas descriptor.
+- Setiap permintaan kontrol dibatasi 500 ms. Penutupan melepaskan semua klaim sebelum mencoba memasang kembali driver yang sebelumnya terikat, memeriksa hasil, lalu menutup koneksi. Kesalahan menghentikan pengulangan dan tampil sebagai FAIL. Hitung FD proses dan FD khusus DAC melalui `/proc/self/fd` sesudah setiap close. Tanpa bukti jumlah FD perangkat yang stabil, tes tidak lulus. PASS siklus tidak membuktikan rute mic Android sudah pulih atau speed telah terukur.
+- Kompilasi awal menemukan pesan galat Kotlin nullable di pemeriksaan hasil EP. Setelah diperbaiki, build lengkap lulus 363 tes. Setelah menambahkan pengujian kegagalan GET_RES dan rate di luar descriptor, XML akhir memuat 106 tes `:core-audio` dan 259 tes `:app`, nol gagal atau terlewat. Termasuk 66 tes kelas USB (20 parser, 7 kontrol, 9 target, 15 sesi, 10 probe dan 5 laporan). `:prototype:testDebugUnitTest` berstatus NO-SOURCE. Peringatan lama tentang layout URB GNU masih muncul. `git diff --check` dan daftar file diperiksa. Tidak ada perubahan internal Oboe atau AudioTrack. Blokir raw USB FLAC dan DoP tetap aktif.
+- `./gradlew.bat :app:assembleDebug -PisolatedQa=true` menghasilkan `app/build/outputs/apk/uac-u3/SONORA-U3-test.apk`. Tanda tangan cocok dengan U2. Paket `com.sonora.streamingqa` di 2312DRA50G diperbarui tanpa mengubah lokasi paket harian `com.sonora`. SHA-256 lokal dan terpasang `C7D6031695A239EDFFA73C0B5143A05EFBB7C32EF2A50770103E7D722BD1667F`. Tidak ada klaim fisik atau playback dari tes otomatis.
+
+### Gate U3 · menunggu hasil fisik AB13X
+
+**Jangan tekan Play. Hentikan playback, panggilan dan perekaman sebelum tes. U3 tidak mengirim URB audio, mengubah alt streaming atau menulis SET_CUR. Dilarang menguji audio AB13X sebelum gain awal −40 dB dan ramp USB 10–20 ms masuk dan terverifikasi di U4.**
+
+1. Di APK QA, buka Audio Pipeline → Raw. Sambungkan AB13X, tekan **Probe USB DAC Descriptors** dan izinkan akses. Simpan laporan bila speed belum terukur.
+2. Tekan **Test Open/Release 20x** sekali. Biarkan panel terbuka hingga selesai, lalu tekan **Copy Report** dan kirim hasilnya termasuk bila FAIL. Cek speed mentah, rate EP, mute, rentang FU 2, waktu rata-rata, jumlah FD, dan hasil pemulihan driver.
+3. Simpan laporan sebelum mencabut kabel. Uji cabut dan pasang kembali tanpa memutar audio. Pengambilalihan IF 0 sementara dapat memengaruhi rute audio Android. Bila rute tidak kembali, cabut dan pasang ulang DAC serta laporkan gejalanya. Tunggu verifikasi fisik dan persetujuan sebelum U4.
 
 ## Catatan reproduksi U1
 

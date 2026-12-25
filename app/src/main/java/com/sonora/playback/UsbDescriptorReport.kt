@@ -3,6 +3,7 @@ package com.sonora.playback
 import com.sonora.core.audio.usb.UsbAudioDeviceInfo
 import com.sonora.core.audio.usb.UsbAudioFeatureUnit
 import com.sonora.core.audio.usb.UsbAudioFormat
+import com.sonora.core.audio.usb.UsbSpeed
 
 private fun Int.hex(width: Int = 2) = toUInt().toString(16).uppercase().padStart(width, '0')
 
@@ -21,6 +22,20 @@ internal fun usbDescriptorReport(device: UsbAudioDeviceInfo, raw: ByteArray): St
     val product = device.displayName.replace('\n', ' ').replace('\r', ' ')
     appendLine("USB DAC descriptors · $product")
     appendLine("VID:PID ${device.vendorId.hex(4)}:${device.productId.hex(4)} · USB speed ${device.speed.label}")
+    device.speedDiagnostic?.let { appendLine(it) }
+    val usb = descriptors.device
+    if (usb != null) appendLine("bcdUSB=0x${usb.bcdUSB.hex(4)} bMaxPacketSize0=${usb.maxPacketSize0}")
+    for (config in descriptors.configurations) {
+        append("Configuration ${config.value} · bMaxPower=${config.maxPower}")
+        // bcdUSB describes capability, not the negotiated USB speed.
+        val unitMa = when {
+            device.speed == UsbSpeed.SUPER || device.speed == UsbSpeed.SUPER_PLUS -> 8
+            device.speed != UsbSpeed.UNKNOWN || (usb != null && usb.bcdUSB in 0x0100..0x02ff) -> 2
+            else -> null
+        }
+        if (unitMa != null) append(" (${config.maxPower * unitMa} mA)")
+        appendLine(if (config.attributes and 0x40 != 0) " · self-powered" else " · bus-powered")
+    }
     val version = when (ac?.version) {
         0x0100 -> "1.0"
         0x0200 -> "2.0"
@@ -35,6 +50,7 @@ internal fun usbDescriptorReport(device: UsbAudioDeviceInfo, raw: ByteArray): St
             ac.version != 0 -> append(" · inferred from protocol")
         }
         ac.protocol?.let { append(" · AC protocol=0x${it.hex()}") }
+        if (ac.interfaceNumber >= 0) append(" · AC interface=${ac.interfaceNumber}")
     }
     appendLine()
     ac?.clockSources?.forEach { appendLine("Clock Source ID=$it") }
@@ -42,6 +58,7 @@ internal fun usbDescriptorReport(device: UsbAudioDeviceInfo, raw: ByteArray): St
         append("${terminal.direction} Terminal ID=${terminal.id} type=0x${terminal.type.hex(4)}")
         if (terminal.channels > 0) append(" channels=${terminal.channels}")
         if (terminal.clockSourceId > 0) append(" clock=${terminal.clockSourceId}")
+        if (terminal.sourceId > 0) append(" source=${terminal.sourceId}")
         appendLine()
     }
     ac?.featureUnits?.forEach { unit ->
@@ -61,6 +78,7 @@ internal fun usbDescriptorReport(device: UsbAudioDeviceInfo, raw: ByteArray): St
         append("AS OUT interface=${stream.interfaceNumber} alt=${stream.altSetting}")
         stream.protocol?.let { append(" protocol=0x${it.hex()}") }
         if (stream.formatTag != 0) append(" wFormatTag=0x${stream.formatTag.hex(4)}")
+        if (stream.terminalLink > 0) append(" bTerminalLink=${stream.terminalLink}")
         appendLine()
         for (format in stream.formats) {
             format.formatType?.let { append("bFormatType=0x${it.hex()} ") }
@@ -79,6 +97,10 @@ internal fun usbDescriptorReport(device: UsbAudioDeviceInfo, raw: ByteArray): St
         }
         append("OUT EP=0x${stream.endpointAddress.hex()} sync=$sync")
         appendLine(" wMaxPacketSize=${stream.maxPacketSize} bInterval=${stream.interval}")
+        stream.classEndpoint?.let { ep ->
+            append("CS_ENDPOINT bmAttributes=0x${ep.attributes.hex()} bLockDelayUnits=${ep.lockDelayUnits}")
+            appendLine(" wLockDelay=${ep.lockDelay}")
+        }
         if (stream.feedbackEndpointAddress == 0) appendLine("Feedback IN · none detected") else {
             append("Feedback IN EP=0x${stream.feedbackEndpointAddress.hex()}")
             appendLine(" maxBytes=${stream.feedbackMaxPacketSize} bInterval=${stream.feedbackInterval}")

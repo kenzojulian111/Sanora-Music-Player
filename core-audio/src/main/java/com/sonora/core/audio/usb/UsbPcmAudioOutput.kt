@@ -156,7 +156,7 @@ internal class UsbPcmAudioOutput(
         // rate is fixed by their (already rate-matched) alt setting may not
         // implement SET_CUR; the packet pacing still determines the rate.
         if (!target.device.descriptors.isUac2 && !target.device.descriptors.isUac3) {
-            setUac1EndpointRate(opened, device, stream, plan.rate)
+            setUac1EndpointRate(opened, stream, plan.rate)
         }
         connection = opened
         claimed = audioInterface
@@ -234,7 +234,8 @@ internal class UsbPcmAudioOutput(
             val data = ByteArray(2)
             val index = (feature.id shl 8) or controlInterface.id
             val value = (0x02 shl 8) or channel
-            val read = runCatching { conn.controlTransfer(0xa1, 0x81, value, index, data, 2, 1000) }.getOrDefault(-1)
+            val request = if (uac2) 0x01 else 0x81
+            val read = runCatching { conn.controlTransfer(0xa1, request, value, index, data, 2, 1000) }.getOrDefault(-1)
             if (read != 2 || maximum <= minimum) null else {
                 val current = ((data[0].toInt() and 0xff) or (data[1].toInt() shl 8)).toShort().toInt()
                 ((current - minimum) * 100f / (maximum - minimum)).coerceIn(0f, 100f)
@@ -254,15 +255,14 @@ internal class UsbPcmAudioOutput(
         if (uac2) {
             // UAC2 GET_RANGE: count followed by (minimum, maximum, resolution) signed 1/256 dB tuples.
             val header = ByteArray(2)
-            val headerRead = runCatching { connection.controlTransfer(0xa1, 0x82, value, index, header, 2, 1000) }.getOrDefault(-1)
+            val headerRead = runCatching { connection.controlTransfer(0xa1, 0x02, value, index, header, 2, 1000) }.getOrDefault(-1)
             if (headerRead != 2) return null
             val ranges = (header[0].toInt() and 0xff) or ((header[1].toInt() and 0xff) shl 8)
             if (ranges !in 1..64) return null
             val data = ByteArray(2 + ranges * 6)
-            val read = runCatching { connection.controlTransfer(0xa1, 0x82, value, index, data, data.size, 1000) }.getOrDefault(-1)
-            if (read < 8) return null
+            val read = runCatching { connection.controlTransfer(0xa1, 0x02, value, index, data, data.size, 1000) }.getOrDefault(-1)
+            if (read != data.size || data[0] != header[0] || data[1] != header[1]) return null
             fun signed16(at: Int) = ((data[at].toInt() and 0xff) or (data[at + 1].toInt() shl 8)).toShort().toInt()
-            if (read < 8) return null
             return signed16(2) to signed16(4)
         }
         fun query(selector: Int): Int? {
@@ -299,60 +299,41 @@ internal class UsbPcmAudioOutput(
         return null
     }
 
-    /**
-     * UAC2 SAM_FREQ_CONTROL: SET_CUR the rate on this target's clock source
-     * (falling back to every clock the control interface advertises), then
-     * GET_CUR it back. True only when the device confirms the exact rate;
-     * anything else falls back to the platform USB audio path via the
-     * caller's OutputRejected, never a resampled stream.
-     */
+    /** The blocked legacy path must only address the selected playback clock. */
     private fun setUac2ClockRate(connection: UsbDeviceConnection, device: UsbDevice, rate: Int): Boolean {
-        val control = device.let { target.device.descriptors.control } ?: return false
-        val controlInterface = findAudioControlInterface(device) ?: return false
-        val clockIds = buildList {
-            if (target.clockSourceId != 0) add(target.clockSourceId)
-            addAll(control.clockSources.filter { it != target.clockSourceId })
-        }
+        val control = target.device.descriptors.control ?: return false
+        if (control.interfaceNumber != findAudioControlInterface(device)?.id) return false
+        if (target.clockSourceId !in 1..255 || target.clockSourceId !in control.clockSources) return false
+        val cur = UsbControlQueries.uac2Current(control.interfaceNumber, target.clockSourceId)
         val setData = byteArrayOf(
             (rate and 0xff).toByte(), ((rate shr 8) and 0xff).toByte(),
             ((rate shr 16) and 0xff).toByte(), ((rate shr 24) and 0xff).toByte(),
         )
-        for (clockId in clockIds) {
-            val value = (1 shl 8) or clockId // SAM_FREQ_CONTROL=1 in the high byte
-            val index = controlInterface.id shl 8
-            val written = runCatching {
-                connection.controlTransfer(0x21, 0x01, value, index, setData, setData.size, 1000)
-            }.getOrDefault(-1)
-            if (written != setData.size) continue
-            val readBack = ByteArray(4)
-            val read = runCatching {
-                connection.controlTransfer(0xa1, 0x81, value, index, readBack, readBack.size, 1000)
-            }.getOrDefault(-1)
-            if (read != 4) continue
-            val actual = (readBack[0].toInt() and 0xff) or
-                ((readBack[1].toInt() and 0xff) shl 8) or
-                ((readBack[2].toInt() and 0xff) shl 16) or
-                ((readBack[3].toInt() and 0xff) shl 24)
-            if (actual == rate) return true
-        }
-        return false
+        val written = runCatching {
+            connection.controlTransfer(0x21, cur.request, cur.value, cur.index, setData, setData.size, 1000)
+        }.getOrDefault(-1)
+        if (written != setData.size) return false
+        val readBack = ByteArray(cur.length)
+        val read = runCatching {
+            connection.controlTransfer(cur.type, cur.request, cur.value, cur.index, readBack, cur.length, 1000)
+        }.getOrDefault(-1)
+        return read == cur.length && readBack.contentEquals(setData)
     }
 
     /** UAC1 per-endpoint SAM_FREQ_CONTROL (3-byte rate), best effort. */
     private fun setUac1EndpointRate(
         connection: UsbDeviceConnection,
-        device: UsbDevice,
         stream: UsbAudioStream,
         rate: Int,
     ) {
-        val controlInterface = findAudioControlInterface(device) ?: return
+        if (stream.endpointAddress !in 1..15 || stream.classEndpoint?.attributes?.and(1) != 1) return
+        val cur = UsbControlQueries.uac1Current(stream.endpointAddress)
         val data = byteArrayOf(
             (rate and 0xff).toByte(), ((rate shr 8) and 0xff).toByte(), ((rate shr 16) and 0xff).toByte(),
         )
         runCatching {
             connection.controlTransfer(
-                0x22, 0x01, 1 shl 8,
-                (controlInterface.id shl 8) or stream.endpointAddress,
+                0x22, 0x01, cur.value, cur.index,
                 data, data.size, 1000,
             )
         }

@@ -6,6 +6,57 @@ import org.junit.Test
 class UsbAudioDescriptorParserTest {
     private fun bytes(vararg parts: IntArray): ByteArray = parts.flatMap { it.toList() }.map { it.toByte() }.toByteArray()
 
+    @Test fun physicalAb13xSeparatesPlaybackFromMicrophoneAndHid() {
+        val raw = ab13xDescriptors()
+        assertEquals(236, raw.size)
+        val d = UsbAudioDescriptorParser.parse(raw)
+        assertEquals(UsbDeviceDescriptor(0x0200, 64, 0x001f, 0x0b21, 1), d.device)
+        assertEquals(UsbConfigurationDescriptor(1, 0x80, 50), d.configurations.single())
+        val ac = requireNotNull(d.control)
+        assertEquals(0x0100, ac.bcdADC)
+        assertEquals(0, ac.protocol)
+        assertEquals(0, ac.interfaceNumber)
+        val out = d.playbackStreams.single()
+        assertEquals(1, out.interfaceNumber)
+        assertEquals(1, out.altSetting)
+        assertEquals(0, out.protocol)
+        assertEquals(1, out.formatTag)
+        assertEquals(UsbAudioFormat(2, 2, 16, listOf(48000), formatType = 1), out.formats.single())
+        assertEquals(false, d.supportsRate(96000))
+        assertEquals(0x03, out.endpointAddress)
+        assertEquals(2, out.synchronization) // Adaptive
+        assertEquals(384, out.maxPacketSize)
+        assertEquals(1, out.interval)
+        assertEquals(UsbClassEndpoint(0x01, 1, 1), out.classEndpoint)
+        assertEquals(0, out.feedbackEndpointAddress)
+
+        assertEquals(1, out.terminalLink)
+        assertEquals(0x0101, ac.terminals.single { it.id == out.terminalLink }.type)
+        val master = ac.featureUnits.single { it.sourceId == out.terminalLink }
+        assertEquals(2, master.id)
+        assertEquals(listOf(3, 0, 0), master.rawControls)
+        assertEquals(listOf(UsbAudioFeatureUnit.MUTE or UsbAudioFeatureUnit.VOLUME, 0, 0), master.controls)
+        assertEquals(0x0301, ac.terminals.single { it.id == 3 && it.sourceId == master.id }.type)
+
+        val mic = d.captureStreams.single()
+        assertEquals(2, mic.interfaceNumber)
+        assertEquals(0x83, mic.endpointAddress)
+        assertEquals(UsbClassEndpoint(0x01, 0, 0), mic.classEndpoint)
+        assertEquals(UsbAudioFormat(1, 2, 16, listOf(48000), formatType = 1), mic.formats.single())
+        assertEquals(5, ac.terminals.single { it.id == mic.terminalLink }.sourceId)
+        assertEquals(UsbInterfaceDescriptor(3, 0, 3, 0, 0), d.interfaces.single { it.number == 3 })
+        assertEquals(listOf(0, 1), d.interfaces.filter { it.number == 1 }.map { it.alternateSetting })
+        assertFalse(d.streams.any { it.interfaceNumber == 3 })
+    }
+
+    @Test fun repeatedAcAndMultipleConfigurationsAreVisibleToClaimValidation() {
+        val raw = ab13xDescriptors()
+        val d = UsbAudioDescriptorParser.parse(raw + raw.copyOfRange(18, raw.size))
+        assertEquals(2, d.configurations.size)
+        assertEquals(-1, d.control?.interfaceNumber)
+        assertEquals(2, d.interfaces.count { it.interfaceClass == 1 && it.subclass == 1 })
+    }
+
     /** UAC1 stereo 24-bit playback DAC: 44.1/48/96 kHz, Feature Unit with volume. */
     private val uac1Dac = bytes(
         intArrayOf(0x09, 0x04, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00), // AC interface
@@ -169,6 +220,20 @@ class UsbAudioDescriptorParserTest {
         assertEquals(0, stream.feedbackMaxPacketSize)
     }
 
+    @Test fun csEndpointFieldsFollowDataEndpointAndVersionSpecificOffsets() {
+        val data = uac1WithFeedback.copyOf(uac1WithFeedback.size - 9)
+        val feedback = uac1WithFeedback.takeLast(9).toByteArray()
+        fun playback(raw: ByteArray) = UsbAudioDescriptorParser.parse(raw).playbackStreams.single().classEndpoint
+        val cs = byteArrayOf(7, 0x25, 1, 1, 2, 0x34, 0x12)
+        assertEquals(UsbClassEndpoint(1, 2, 0x1234), playback(data + cs + feedback + byteArrayOf(7, 0x25, 1, 0, 0, 0, 0)))
+        assertNull(playback(data + feedback + cs))
+        assertNull(playback(data + byteArrayOf(6, 0x25, 1, 1, 1, 1)))
+        assertNull(playback(data + byteArrayOf(7, 0x25, 2, 1, 1, 1, 1)))
+        assertNull(playback(uac2Dac + cs))
+        assertEquals(UsbClassEndpoint(0x80, 1, 0x1234), playback(uac2Dac +
+            byteArrayOf(8, 0x25, 1, 0x80.toByte(), 0x0c, 1, 0x34, 0x12)))
+    }
+
     @Test fun uacLabelIsUnknownUntilDescriptorsAreRead() {
         fun info(descriptors: UsbAudioDescriptorSet) = UsbAudioDeviceInfo(
             deviceId = 1, vendorId = 1, productId = 1, manufacturer = null,
@@ -190,7 +255,7 @@ class UsbAudioDescriptorParserTest {
     }
 
     @Test fun rejectsMalformedLengthsAndToleratesEveryTruncatedPrefix() {
-        for (raw in listOf(uac1Dac, uac1Continuous, uac1WithFeedback, uac2Dac, uac3Dac)) {
+        for (raw in listOf(uac1Dac, uac1Continuous, uac1WithFeedback, uac2Dac, uac3Dac, ab13xDescriptors())) {
             for (size in 0..raw.size) UsbAudioDescriptorParser.parse(raw.copyOf(size))
         }
         for (badLength in listOf(0, 1, 255)) {

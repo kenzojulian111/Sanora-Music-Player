@@ -34,6 +34,12 @@ internal object NativeEngine {
  external fun usbStart(fd: Int, endpoint: Int, bytesPerSample: Int, maxPacketSize: Int, interval: Int, feedbackEndpoint: Int, feedbackMaxPacketSize: Int): Int
  external fun usbFlush(): Int
  external fun usbStop()
+ // Synchronous, borrowed UsbDeviceConnection FD. No transfer thread or audio output.
+ external fun usbProbeSpeed(fd: Int): IntArray
+ external fun usbAudioDriver(fd: Int, number: Int): Int
+ external fun usbClaimAudio(fd: Int, number: Int, detachAudio: Boolean): Int
+ external fun usbReleaseAudio(fd: Int, number: Int): Int
+ external fun usbRestoreAudio(fd: Int, number: Int): Int
  external fun nativePause(): Int
  external fun nativeResume(): Int
  external fun nativeSeekToFrame(targetFrame: Long): Int

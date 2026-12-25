@@ -44,6 +44,12 @@ SOFTWARE.
 - [Plus Jakarta Sans](app/src/main/assets/licenses/plus-jakarta-sans-ofl.txt)
 - [Roboto](app/src/main/assets/licenses/roboto-ofl.txt)
 
+## Direct USB source import (U3)
+
+On 25 December 2026 SONORA imported four files from [MagosVox/libuac](https://github.com/MagosVox/libuac/tree/71d82fd14a1a93d28b0807c5744dfe901df9cf21) at `71d82fd14a1a93d28b0807c5744dfe901df9cf21`. Copyright (C) 2026 MagosVox. The [complete sources](core-audio/third_party/MagosVox-libuac/native/src) for `packet_sizer.h`, `packet_sizer.cpp`, `feedback.h` and `feedback.cpp` include added attribution and license comments. U3 builds them only in the standalone native test executable.
+
+The imported files retain their [MPL-2.0 license](core-audio/third_party/MagosVox-libuac/LICENSE) and [upstream NOTICE](core-audio/third_party/MagosVox-libuac/NOTICE). As part of the combined work, they are also available under [GPL-3.0](LICENSE) under MPL section 3.3. See [UPSTREAM.md](core-audio/third_party/MagosVox-libuac/UPSTREAM.md) for the file list, changes and test instructions. All other USB projects below remain references only.
+
 ## Direct USB research references (U1)
 
 Reviewed on 25 December 2026. These entries record source studies only. No files from these revisions were incorporated, adapted or linked in U1. The licenses below cover the reviewed project code. Bundled third-party materials may have separate terms.

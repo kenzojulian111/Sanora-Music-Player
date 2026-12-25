@@ -207,7 +207,9 @@ This is layout and interaction inspiration, not a copy of their code. SONORA's p
 
 ## Acknowledgments & References
 
-The [Direct USB study](docs/UAC_U1_AUDIT.md) reviewed [MagosVox/libuac](https://github.com/MagosVox/libuac) for packet timing and feedback, [ostrichbat2k/libusbdac](https://github.com/ostrichbat2k/libusbdac) for descriptors and fallback, [johnneerdael/usbdac](https://github.com/johnneerdael/usbdac) for interface ownership and volume safety, and [nExtCamera/libuac](https://github.com/nExtCamera/libuac) for Android file descriptors. It also evaluated [libusb](https://github.com/libusb/libusb) for control transfers. U1 added no upstream code or dependencies. See the [reviewed revisions and licenses](THIRD_PARTY_NOTICES.md#direct-usb-research-references-u1) and [test log](UAC_TEST_LOG.md).
+The U3 development branch includes four C++ files for packet sizing and feedback from [MagosVox/libuac](https://github.com/MagosVox/libuac/tree/71d82fd14a1a93d28b0807c5744dfe901df9cf21) at `71d82fd14a1a93d28b0807c5744dfe901df9cf21`. Only attribution and license comments changed. The [MPL-2.0 sources and GPL-3.0 distribution notes](core-audio/third_party/MagosVox-libuac/UPSTREAM.md) include instructions for the standalone native tests. Direct USB playback stays disabled during U3. **Keep playback stopped during USB tests.**
+
+The [Direct USB study](docs/UAC_U1_AUDIT.md) consulted [ostrichbat2k/libusbdac](https://github.com/ostrichbat2k/libusbdac) for descriptors and fallback, [johnneerdael/usbdac](https://github.com/johnneerdael/usbdac) for interface ownership and volume safety, and [nExtCamera/libuac](https://github.com/nExtCamera/libuac) for Android file descriptors. These projects and [libusb](https://github.com/libusb/libusb) remain references only. SONORA uses Android `UsbDeviceConnection` with native usbfs. See [third-party notices](THIRD_PARTY_NOTICES.md#direct-usb-source-import-u3) and the [test log](UAC_TEST_LOG.md).
 
 ## License and contributions
 

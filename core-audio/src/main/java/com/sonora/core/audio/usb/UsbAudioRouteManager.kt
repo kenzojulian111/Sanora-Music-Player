@@ -9,7 +9,9 @@ import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
+import android.media.AudioManager
 import android.os.Build
+import com.sonora.core.audio.NativeEngine
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,17 +19,19 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 
 enum class UsbSpeed(val label: String) {
-    UNKNOWN("Unknown"), FULL("Full-Speed"), HIGH("High-Speed"), SUPER("SuperSpeed"), SUPER_PLUS("SuperSpeed+")
+    UNKNOWN("Unknown"), LOW("Low-Speed"), FULL("Full-Speed"), HIGH("High-Speed"), SUPER("SuperSpeed"), SUPER_PLUS("SuperSpeed+")
 }
 
-/** The provider borrows this connection only during a read. U3 may supply a measured usbfs speed. */
+/** The provider borrows this connection only during a read. */
 fun interface UsbSpeedReader {
     fun read(connection: UsbDeviceConnection): UsbSpeed
 }
@@ -55,6 +59,7 @@ data class UsbAudioDeviceInfo(
     val speed: UsbSpeed = UsbSpeed.UNKNOWN,
     val attachmentId: Long = 0,
     val read: UsbDescriptorRead = UsbDescriptorRead.Idle,
+    val speedDiagnostic: String? = null,
 ) {
     val displayName: String
         get() = listOfNotNull(
@@ -76,14 +81,15 @@ data class UsbAudioDeviceInfo(
  */
 class UsbAudioRouteManager(
     context: Context,
-    // CONNECTINFO.slow == 0 cannot distinguish full-speed and high-speed.
-    private val speedReader: UsbSpeedReader = UsbSpeedReader { UsbSpeed.UNKNOWN },
+    private val speedReader: UsbSpeedReader? = null,
 ) {
     companion object {
         const val ACTION_USB_PERMISSION = "com.sonora.core.audio.usb.PERMISSION"
         private const val EXTRA_REQUEST = "com.sonora.core.audio.usb.REQUEST"
         private val requestIds = AtomicInteger()
         private const val PERMISSION_TIMEOUT_MS = 60_000L
+        // Shared across Activity recreation. A canceled test retains ownership until its finally runs.
+        private val openReleaseLock = Mutex()
 
         fun isAudioDevice(device: UsbDevice): Boolean =
             device.deviceClass == UsbConstants.USB_CLASS_AUDIO ||
@@ -207,7 +213,7 @@ class UsbAudioRouteManager(
         val flags = PendingIntent.FLAG_ONE_SHOT or
             if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
         val waiting = info.copy(hasPermission = false, descriptors = UsbAudioDescriptorSet(),
-            speed = UsbSpeed.UNKNOWN, read = UsbDescriptorRead.WaitingForPermission)
+            speed = UsbSpeed.UNKNOWN, speedDiagnostic = null, read = UsbDescriptorRead.WaitingForPermission)
         publish(waiting)
         permissionRequested[deviceId] = token
         jobs[deviceId] = scope.launch {
@@ -237,7 +243,8 @@ class UsbAudioRouteManager(
 
     private fun readDescriptors(info: UsbAudioDeviceInfo) {
         val device = attached[info.deviceId] ?: return
-        val reading = info.copy(read = UsbDescriptorRead.Reading, descriptors = UsbAudioDescriptorSet(), speed = UsbSpeed.UNKNOWN)
+        val reading = info.copy(read = UsbDescriptorRead.Reading, descriptors = UsbAudioDescriptorSet(),
+            speed = UsbSpeed.UNKNOWN, speedDiagnostic = null)
         publish(reading)
         jobs[info.deviceId] = scope.launch {
             val result = withContext(Dispatchers.IO) { readOnce(device, reading) }
@@ -252,19 +259,55 @@ class UsbAudioRouteManager(
             if (!usb.hasPermission(device)) return info.copy(hasPermission = false, read = UsbDescriptorRead.Denied)
             val connection = usb.openDevice(device) ?: return info.copy(read = UsbDescriptorRead.Failed)
             val bytes: ByteArray?
-            val speed: UsbSpeed
+            val measurement: UsbSpeedMeasurement
             try {
                 bytes = connection.rawDescriptors
-                speed = try { speedReader.read(connection) } catch (_: Exception) { UsbSpeed.UNKNOWN }
+                measurement = try {
+                    speedReader?.let { UsbSpeedMeasurement(it.read(connection), "") } ?: UsbSpeedMeasurement.read(connection)
+                } catch (e: Exception) {
+                    UsbSpeedMeasurement(UsbSpeed.UNKNOWN, "Speed unavailable · ${e.javaClass.simpleName}")
+                }
             } finally {
                 connection.close()
             }
             if (bytes == null || bytes.isEmpty()) return info.copy(read = UsbDescriptorRead.Empty)
-            info.copy(descriptors = UsbAudioDescriptorParser.parse(bytes), speed = speed, read = UsbDescriptorRead.Ready(bytes))
+            info.copy(descriptors = UsbAudioDescriptorParser.parse(bytes), speed = measurement.speed,
+                speedDiagnostic = measurement.diagnostic.takeIf { it.isNotEmpty() }, read = UsbDescriptorRead.Ready(bytes))
         } catch (_: SecurityException) {
             info.copy(hasPermission = false, read = UsbDescriptorRead.Denied)
         } catch (_: RuntimeException) {
             info.copy(read = UsbDescriptorRead.Failed)
+        }
+    }
+
+    /** Explicit Raw action only. Never called by attachment, permission broadcasts or playback. */
+    suspend fun testOpenRelease(info: UsbAudioDeviceInfo, progress: (Int) -> Unit): String {
+        val device = attached[info.deviceId] ?: return "U3 FAIL · device detached"
+        val raw = (info.read as? UsbDescriptorRead.Ready)?.bytes ?: return "U3 FAIL · probe descriptors first"
+        val descriptor = info.descriptors.device
+        if (descriptor?.vendorId != device.vendorId || descriptor.productId != device.productId) {
+            return "U3 FAIL · device identity changed"
+        }
+        if (!openReleaseLock.tryLock()) return "U3 FAIL · USB test already running"
+        return try {
+            withContext(Dispatchers.IO) {
+                if (!NativeEngine.available) return@withContext "U3 FAIL · native USB support unavailable"
+                val monitor = UsbFdMonitor(device.deviceName)
+                val audio = context.getSystemService(AudioManager::class.java)
+                val worker = coroutineContext
+                UsbOpenReleaseTest.run(info, guard = {
+                    worker.ensureActive()
+                    check(devices.value.any { it === info }) { "Device detached or changed" }
+                }, open = {
+                    check(usb.hasPermission(device)) { "USB permission lost" }
+                    check(audio != null && !audio.isMusicActive && audio.mode == AudioManager.MODE_NORMAL &&
+                        audio.activeRecordingConfigurations.isEmpty()) { "Stop playback, calls and recording before testing USB" }
+                    val connection = usb.openDevice(device) ?: error("USB open failed")
+                    UsbProbeConnection(connection, raw, monitor)
+                }, count = monitor::count, progress = progress)
+            }
+        } finally {
+            openReleaseLock.unlock()
         }
     }
 

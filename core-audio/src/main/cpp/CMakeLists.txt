@@ -16,10 +16,18 @@ if(ANDROID AND CMAKE_SIZEOF_VOID_P EQUAL 4 AND ANDROID_PLATFORM_LEVEL GREATER_EQ
     add_compile_definitions(_FILE_OFFSET_BITS=64 HAVE_FSEEKO=1)
 endif()
 add_subdirectory(vendor/flac-1.5.0 EXCLUDE_FROM_ALL)
-add_library(sonora_native SHARED engine.cpp)
+add_library(sonora_native SHARED engine.cpp usb_probe.cpp)
 target_link_libraries(sonora_native PRIVATE oboe FLAC android log)
 
 add_executable(sonora_native_tests native_tests.cpp)
 
 add_executable(sonora_core_tests core_runtime_tests.cpp)
 target_link_libraries(sonora_core_tests PRIVATE FLAC)
+
+# U3 exercises the imported timing code only in this standalone executable.
+set(UAC_MATH_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/MagosVox-libuac/native/src")
+add_executable(sonora_uac_tests
+    ../../test/cpp/uac_math_tests.cpp
+    "${UAC_MATH_DIR}/packet_sizer.cpp"
+    "${UAC_MATH_DIR}/feedback.cpp")
+target_include_directories(sonora_uac_tests PRIVATE "${UAC_MATH_DIR}")

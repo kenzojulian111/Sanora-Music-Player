@@ -1,4 +1,5 @@
 #pragma once
+#include "usb_speed.h"
 #include <linux/usbdevice_fs.h>
 #include <sys/ioctl.h>
 #include <poll.h>
@@ -188,15 +189,14 @@ public:
             fd = -1;
             return false;
         }
-        usbdevfs_connectinfo info{};
-        if (ioctl(fd, USBDEVFS_CONNECTINFO, &info) < 0) {
-            reason = "USBDEVFS_CONNECTINFO failed";
+        const auto speed = usbfs::readSpeed(fd).resolved();
+        if (speed != USB_SPEED_FULL && speed != USB_SPEED_HIGH &&
+            speed != USB_SPEED_SUPER && speed != USB_SPEED_SUPER_PLUS) {
+            reason = "No reliable USB audio bus speed";
             fd = -1;
             return false;
         }
-        // CONNECTINFO reports "slow" for low/full-speed buses. High-speed and
-        // SuperSpeed schedule isochronous endpoints every 125 us microframe.
-        highSpeed = info.slow == 0;
+        highSpeed = speed != USB_SPEED_FULL;
         const uint32_t shift = highSpeed ? static_cast<uint32_t>(std::min(3, std::max(0, endpointInterval - 1))) : 0;
         const uint32_t packetsPerSecond = highSpeed ? (8000u >> shift) : 1000u;
         const uint32_t referencePerSecond = highSpeed ? 8000u : 1000u;

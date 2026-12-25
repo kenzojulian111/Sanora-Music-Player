@@ -40,6 +40,26 @@ class UsbDescriptorReportTest {
         assertFalse(report.contains("PRIVATE-023"))
     }
 
+    @Test fun separatesUsbCapabilityAndPowerFromNegotiatedSpeedAndReportsClassEndpoint() {
+        val report = report(
+            18, 1, 0, 2, 0, 0, 0, 64, 0xab, 0, 0x12, 0xf0, 0, 1, 1, 2, 3, 1,
+            9, 2, 70, 0, 2, 1, 0, 0x80, 50,
+            9, 4, 0, 0, 0, 1, 1, 0, 0,
+            9, 0x24, 1, 0, 1, 9, 0, 1, 1,
+            9, 4, 1, 1, 1, 1, 2, 0, 0,
+            7, 0x24, 1, 1, 1, 1, 0,
+            11, 0x24, 2, 1, 2, 2, 16, 1, 0x80, 0xbb, 0,
+            9, 5, 3, 9, 0x80, 1, 1, 0, 0,
+            7, 0x25, 1, 1, 1, 1, 0,
+        ).substringBefore("Raw descriptors")
+        assertTrue(report.contains("USB speed Unknown"))
+        assertTrue(report.contains("bcdUSB=0x0200 bMaxPacketSize0=64"))
+        assertTrue(report.contains("bMaxPower=50 (100 mA) · bus-powered"))
+        assertTrue(report.contains("AC interface=0"))
+        assertTrue(report.contains("bTerminalLink=1"))
+        assertTrue(report.contains("CS_ENDPOINT bmAttributes=0x01 bLockDelayUnits=1 wLockDelay=1"))
+    }
+
     @Test fun uac2ShowsRawAccessMasksAndClockLinkWithoutGuessingRates() {
         val report = report(
             9, 4, 0, 0, 0, 1, 1, 0x20, 0,

@@ -49,7 +49,7 @@ class UsbAudioProbeTest {
         `when`(usb.hasPermission(device)).thenAnswer { granted }
         `when`(usb.openDevice(device)).thenReturn(connection)
         `when`(connection.rawDescriptors).thenReturn(raw)
-        manager = UsbAudioRouteManager(context)
+        manager = UsbAudioRouteManager(context) { UsbSpeed.UNKNOWN }
         probe = UsbAudioProbe(manager)
         try {
             mockConstruction(IntentFilter::class.java).use {
@@ -204,5 +204,37 @@ class UsbAudioProbeTest {
         assertTrue(probe.devices.value.isEmpty())
         verify(context).unregisterReceiver(receiver)
         verify(usb, never()).openDevice(device)
+    }
+
+    @Test fun stressTestWaitsForPermissionAndNeverOpensAfterDenialOrDetach() = session(false) {
+        val denied = ask()
+        val first = async { probe.testOpenRelease(info) { fail("unexpected progress") } }
+        runCurrent()
+        permission(denied)
+        assertEquals(UsbAudioProbe.Result.Denied, first.await())
+        val stale = ask()
+        val second = async { probe.testOpenRelease(info) { fail("unexpected progress") } }
+        runCurrent()
+        detach()
+        granted = true
+        permission(stale, reported = true)
+        assertEquals(UsbAudioProbe.Result.Detached, second.await())
+        verify(usb, never()).openDevice(device)
+    }
+
+    @Test fun stressTestRejectsInvalidIdentityAfterExplicitGrantAndKeepsFailureForCopy() = session(false) {
+        val token = ask()
+        val pending = async { probe.testOpenRelease(info) { fail("unexpected progress") } }
+        runCurrent()
+        granted = true
+        permission(token)
+        val report = pending.await()
+        assertTrue(report is UsbAudioProbe.Result.TestReport)
+        detach()
+        assertEquals("U3 FAIL · device identity changed", probe.copyText(report))
+        verify(usb).openDevice(device)
+        verify(connection).rawDescriptors
+        verify(connection).close()
+        verifyNoMoreInteractions(connection)
     }
 }
