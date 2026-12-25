@@ -123,12 +123,11 @@ class NativeFlacPlaybackEngine(
         val blocked = error is UsbOutputBlocked || DirectUsbRuntime.requiresDirect
         val message = error.message ?: "Native control failed"
         if (error is UsbOutputBlocked && usb != null && ownsNative) {
-            // The worker may have reaped several more packets since the last 100 ms poll.
-            // Save the actual head before stop() clears it, never the submitted head.
-            val head = NativeEngine.nativeGetActualPlaybackFrame()
-            val rate = source?.sampleRate ?: 0
-            if (rate > 0) position.value = position.value.copy(actualPlaybackFrame = head,
-                ringSubmittedFrames = NativeEngine.nativeGetRingSubmittedFrames(), positionMs = head * 1000L / rate)
+            // A final completion can cross a gapless boundary after the last poll.
+            // Keep source, generation and presented head together before release clears them.
+            val snapshot = NativeEngine.nativeSnapshot()
+            publishHead(snapshot)
+            signal.value = signal.value.copy(source = snapshot.source)
         }
         release(failed = true)
         if (blocked && (error as? UsbOutputBlocked)?.reported != true) DirectUsbRuntime.blocked(message)
@@ -137,13 +136,13 @@ class NativeFlacPlaybackEngine(
         state.value = EngineState.Error
     }
 
-    private suspend fun descriptor(uri: Uri) = descriptorOpener?.invoke(uri) ?: boundedProviderRead {
+    private suspend fun descriptor(uri: Uri, timeoutMs: Long = 5_000) = descriptorOpener?.invoke(uri) ?: boundedProviderRead(timeoutMs) {
         context.contentResolver.openFileDescriptor(uri, "r") ?: error("Cannot open source")
     }
 
-    private suspend fun metadata(uri: Uri) = descriptorOpener?.invoke(uri)?.let { fd ->
+    private suspend fun metadata(uri: Uri, timeoutMs: Long = 5_000) = descriptorOpener?.invoke(uri)?.let { fd ->
         ParcelFileDescriptor.AutoCloseInputStream(fd).use(FlacMetadataReader::read)
-    } ?: boundedProviderRead {
+    } ?: boundedProviderRead(timeoutMs) {
         context.contentResolver.openInputStream(uri)?.use(FlacMetadataReader::read) ?: error("Cannot read metadata")
     }
 
@@ -208,12 +207,15 @@ class NativeFlacPlaybackEngine(
                 // Matching USB tracks share the existing ring, packet clock and gain.
                 // A format change or track-specific gain needs a drained reopen.
                 check(settings.locked || settings.mode==ReplayGainMode.Off) { "Reopen to update ReplayGain" }
-                val metadata = metadata(uri).source
+                // Speculative local reads must yield quickly to pause/focus loss.
+                // A missed preopen falls back to a sequential open at the boundary.
+                val readBudgetMs = if (usb != null) 100L else 5_000L
+                val metadata = metadata(uri, readBudgetMs).source
                 check(metadata.sampleRate == source?.sampleRate && metadata.channels == source?.channels && metadata.bitsPerSample == source?.bitsPerSample) {
                     "Format change requires endpoint reconfiguration"
                 }
                 check(direct?.actualEncoding != 21 || (metadata.bitsPerSample ?: 32) <= 24) { "Next precision requires I32 endpoint" }
-                descriptor(uri).use {
+                descriptor(uri, readBudgetMs).use {
                     check(NativeEngine.nativeSetNextTrack(it.fd) == 0) { "Next track could not be committed before decoder EOF" }
                 }
                 nextUri = uri
@@ -427,11 +429,7 @@ class NativeFlacPlaybackEngine(
         if (opened) refresh() else signal.value = signal.value.copy(platformRoute = route)
     }
 
-    private fun refresh() {
-        val music = usb
-        music?.poll()
-        direct?.refreshDiagnostics()
-        val snapshot = NativeEngine.nativeSnapshot()
+    private fun publishHead(snapshot: NativeSnapshot) {
         source = snapshot.source
         if (nextUri != null && snapshot.progress.seekGeneration > position.value.seekGeneration) {
             sourceScheme = nextUri?.scheme
@@ -440,6 +438,14 @@ class NativeFlacPlaybackEngine(
             nextInfo = null
         }
         position.value = snapshot.progress
+    }
+
+    private fun refresh() {
+        val music = usb
+        music?.poll()
+        direct?.refreshDiagnostics()
+        val snapshot = NativeEngine.nativeSnapshot()
+        publishHead(snapshot)
         val client = music?.client ?: when (plan?.backend) {
             OutputBackend.AAudio -> snapshot.client
             OutputBackend.DirectPcm -> direct?.clientInfo() ?: ClientStreamInfo()

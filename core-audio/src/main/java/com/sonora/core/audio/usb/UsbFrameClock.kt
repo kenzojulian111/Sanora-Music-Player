@@ -18,7 +18,7 @@ internal data class UsbFrameClock(
     val queueMs get() = estimatedQueuedFrames * 1000L / rate
 
     fun report() = "VERIFIED · Session frames decoded $decodedFrames · submitted $submittedFrames · completed $completedFrames · discarded $discardedFrames\n" +
-        "ESTIMATED · queued $estimatedQueuedFrames ($queueMs ms) · timeline $timelineFrames · track generation $generation · presentation $estimatedPresentationFrames ($positionMs ms)\n" +
+        "ESTIMATED · Queued source PCM $estimatedQueuedFrames ($queueMs ms) · timeline $timelineFrames · track generation $generation · presentation $estimatedPresentationFrames ($positionMs ms)\n" +
         "UNAVAILABLE · DAC internal latency"
 
     companion object {

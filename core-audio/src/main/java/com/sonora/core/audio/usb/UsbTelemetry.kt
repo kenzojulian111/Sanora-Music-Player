@@ -1,7 +1,7 @@
 package com.sonora.core.audio.usb
 
 /** Compact overview from a live lease. The descriptor describes the layout. Only
- * the rate was read back. Queue latency excludes the DAC and the decode ring. */
+ * the rate was read back. Queued PCM excludes silence, padding, the DAC and the decode ring. */
 internal fun usbOverview(
     choice: UsbRateChoice, counters: IntArray, clock: UsbFrameClock?,
 ): String? {
@@ -23,6 +23,6 @@ internal fun usbOverview(
         }
         appendLine("VERIFIED · URB "+counters[7]+"/"+counters[34]+" · Errors "+counters[3]+
             " · XRuns "+counters[5]+" · Underruns "+counters[6])
-        append(if (clock != null) "ESTIMATED · USB queue "+clock.queueMs+" ms" else "UNAVAILABLE · USB queue latency")
+        append(if (clock != null) "ESTIMATED · Queued source PCM "+clock.queueMs+" ms" else "UNAVAILABLE · Queued source PCM")
     }
 }

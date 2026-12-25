@@ -590,6 +590,44 @@ class EngineCoordinatorTest {
         }
     }
 
+    @Test fun usbRetryUsesThePresentedTrackEvenIfTheTransitionCollectorHasNotRun() {
+        for (crossed in listOf(false, true)) {
+            val first = FrameEngine()
+            val retry = FrameEngine()
+            handoffTest(first, retry) { coordinator ->
+                first.reportOutput(DIRECT_USB_BACKEND)
+                val next = mock(Uri::class.java)
+                `when`(next.scheme).thenReturn("content")
+                `when`(next.authority).thenReturn("media")
+                coordinator.setNextTrack(next, "audio/flac").getOrThrow()
+                first.progress.value = PlaybackProgress(actualPlaybackFrame = 41, seekGeneration = if (crossed) 1 else 0)
+                first.diagnostics.value = first.diagnostics.value.copy(usbOutputBlocked = true, detail = "USB timeout (errno=110)")
+                first.playbackState.value = EngineState.Error
+                runCurrent()
+                coordinator.play()
+                runCurrent()
+                assertSame(if (crossed) next else first.openedUri, retry.openedUri)
+                assertEquals(listOf(41L), retry.frameSeeks)
+                assertEquals(1, retry.plays)
+            }
+        }
+    }
+
+    @Test fun usbPreopenSkipsNetworkAndUnknownProvidersWithoutStallingPause() {
+        val usb = FrameEngine()
+        handoffTest(usb) { coordinator ->
+            usb.reportOutput(DIRECT_USB_BACKEND)
+            for (scheme in listOf("qobuz", "https", "content")) {
+                val next = mock(Uri::class.java)
+                `when`(next.scheme).thenReturn(scheme)
+                assertTrue(coordinator.setNextTrack(next, "audio/flac").isFailure)
+            }
+            coordinator.pause()
+            runCurrent()
+            assertEquals(EngineState.Paused, usb.playbackState.value)
+        }
+    }
+
     @Test fun routeChangeAcrossGaplessBoundaryRestoresTheAudibleTrack() {
         val first = FrameEngine()
         val second = FrameEngine()

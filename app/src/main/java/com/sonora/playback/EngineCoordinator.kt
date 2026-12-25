@@ -599,6 +599,11 @@ class EngineCoordinator internal constructor(
             })
         } else value
     }
+    private suspend fun reconcilePresentedTrack(head: PlaybackProgress) {
+        val next = pendingNext ?: return
+        transitionLocked(TrackTransitionEvent(next, true, head.seekGeneration))
+    }
+
     private suspend fun transitionLocked(event: TrackTransitionEvent) {
         if (pendingNext != event.uri || event.generation <= queuedGeneration) return
         current = event.uri
@@ -615,8 +620,15 @@ class EngineCoordinator internal constructor(
         if (uri?.scheme == "ytm" || uri?.scheme == "addon") return@withLock Result.failure(IllegalArgumentException("Streamed tracks open on demand"))
         // A different engine always requires a full sequential handoff through openLocked.
         if (uri != null) {
+            val usbPreopen = requiresDirect() || selected.diagnostics.value.openBackend() == DIRECT_USB_BACKEND
+            // Do not wait for provider/network probes under the handover mutex while USB is playing.
+            // Only attempt identified local FLAC. The decoder still validates its format.
+            if (usbPreopen && (!(uri.scheme == "file" || uri.scheme == "content" && uri.authority == "media") ||
+                    !EngineRouting.prefersNative(trackMime, uri.lastPathSegment) { false })) {
+                return@withLock Result.failure(IllegalArgumentException("Open this source at the USB track boundary"))
+            }
             val native = try {
-                uri.scheme == "qobuz" || ((!forceFallback || requiresDirect()) && (flacProbe?.invoke(uri) ?: isFlac(uri, trackMime)))
+                usbPreopen || uri.scheme == "qobuz" || (!forceFallback && (flacProbe?.invoke(uri) ?: isFlac(uri, trackMime)))
             } catch (e: java.io.IOException) {
                 return@withLock Result.failure(e)
             }
@@ -644,12 +656,14 @@ class EngineCoordinator internal constructor(
             if (version != generation || !canPlay || routeChange?.isActive == true && engineType.value == ActiveEngineType.NATIVE_FLAC) return@withLock
             if (hasUsbFailure || state.value == EngineState.Stopped || state.value == EngineState.Error) {
                 if (!restart) return@withLock
+                val failedUsb = engine?.takeIf { hasUsbFailure }
+                // The error can win the race with the normal transition collector.
+                // Resolve the URI from the final presented generation before reopening.
+                val head = failedUsb?.progress?.value
+                if (head != null) reconcilePresentedTrack(head)
                 val uri = current ?: return@withLock
-                // The failed native renderer already released its USB lease.
-                // Snapshot its final head before disposeLocked() clears it.
-                val restore = engine?.takeIf { hasUsbFailure }?.let {
-                    Checkpoint(uri, it.progress.value, it.diagnostics.value.source?.sampleRate)
-                }
+                val restore = if (failedUsb != null && head != null)
+                    Checkpoint(uri, head, failedUsb.diagnostics.value.source?.sampleRate) else null
                 if (openLocked(uri, forceFallback, restore = restore).isFailure) return@withLock
             }
             if (version != generation || !canPlay || closeAndroidForUsbLocked()) return@withLock
@@ -1042,10 +1056,7 @@ class EngineCoordinator internal constructor(
             }
             if (previous.playbackState.value == EngineState.Stopped) return
             if (previous.playbackState.value == EngineState.Error) playbackRequested.value = false
-            // Native refresh can cross a gapless boundary before its event acquires this mutex.
-            pendingNext?.let { next ->
-                if (head.seekGeneration > queuedGeneration) transitionLocked(TrackTransitionEvent(next, true, head.seekGeneration))
-            }
+            reconcilePresentedTrack(head)
             checkpoint = Checkpoint(current ?: return, head, previous.diagnostics.value.source?.sampleRate)
         }
     }
