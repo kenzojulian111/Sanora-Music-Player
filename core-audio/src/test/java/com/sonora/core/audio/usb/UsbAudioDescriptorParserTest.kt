@@ -90,9 +90,9 @@ class UsbAudioDescriptorParserTest {
     /** UAC3 stereo PCM32 DAC with a cluster reference and a 44.1–768 kHz range. */
     private val uac3Dac = bytes(
         intArrayOf(0x09, 0x04, 0x00, 0x00, 0x00, 0x01, 0x01, 0x30, 0x00),
-        intArrayOf(0x09, 0x24, 0x01, 0x00, 0x03, 0x01, 0x0A, 0x00, 0x00),
+        intArrayOf(0x0A, 0x24, 0x01, 0x03, 0x21, 0x00, 0x00, 0x00, 0x00, 0x00), // category 3, length 33
         intArrayOf(0x08, 0x26, 0x01, 0x00, 0x09, 0x00, 0x02, 0x00), // stereo cluster 9
-        intArrayOf(0x0B, 0x24, 0x0B, 0x03, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00), // clock source 3
+        intArrayOf(0x0C, 0x24, 0x0B, 0x03, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00), // clock source 3
         intArrayOf(0x0B, 0x24, 0x07, 0x04, 0x01, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00), // master volume
         intArrayOf(0x09, 0x04, 0x01, 0x01, 0x01, 0x01, 0x02, 0x30, 0x00),
         intArrayOf(0x17, 0x24, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x09, 0x00,
@@ -187,5 +187,122 @@ class UsbAudioDescriptorParserTest {
         // A HID interface must not be mistaken for audio.
         val hid = bytes(intArrayOf(0x09, 0x04, 0x00, 0x00, 0x01, 0x03, 0x01, 0x00, 0x00))
         assertFalse(UsbAudioDescriptorParser.parse(hid).isAudioDevice)
+    }
+
+    @Test fun rejectsMalformedLengthsAndToleratesEveryTruncatedPrefix() {
+        for (raw in listOf(uac1Dac, uac1Continuous, uac1WithFeedback, uac2Dac, uac3Dac)) {
+            for (size in 0..raw.size) UsbAudioDescriptorParser.parse(raw.copyOf(size))
+        }
+        for (badLength in listOf(0, 1, 255)) {
+            val raw = byteArrayOf(badLength.toByte()) + uac1Dac
+            assertFalse(UsbAudioDescriptorParser.parse(raw).isAudioDevice)
+        }
+    }
+
+    @Test fun uac1FeatureUnitRequiresWholeControlsAndExcludesStringIndex() {
+        val header = uac1Dac.copyOf(18)
+        fun parse(vararg fields: Int) = UsbAudioDescriptorParser.parse(
+            header + bytes(intArrayOf(5 + fields.size, 0x24, 6, 3, 2, *fields))
+        ).control!!.featureUnits
+
+        assertTrue(parse().isEmpty()) // exactly 5 bytes, no bControlSize
+        assertTrue(parse(0, 3, 0).isEmpty())
+        assertTrue(parse(5, 3, 0).isEmpty())
+        assertTrue(parse(1, 3).isEmpty()) // no complete control plus iFeature
+        assertTrue(parse(2, 3, 0, 2, 0).isEmpty()) // incomplete channel
+        val master = parse(1, 0, 3).single()
+        assertEquals(listOf(0), master.controls)
+        assertFalse(master.hasVolume || master.hasMute)
+        assertEquals(listOf(3, 0x102), parse(2, 3, 0, 2, 1, 7).single().controls)
+    }
+
+    @Test fun zeroProtocolUsesAudioContextAndAdvertisedRatesOnly() {
+        // Synthetic USB Audio descriptors. No product name, VID/PID or assumed device rates.
+        fun alt(number: Int, slot: Int, rate: Int) = bytes(
+            intArrayOf(9, 4, 1, number, 1, 1, 2, 0, 0),
+            intArrayOf(7, 0x24, 1, 1, 0, 1, 0),
+            intArrayOf(11, 0x24, 2, 1, 2, slot, slot * 8, 1, rate, rate ushr 8, rate ushr 16),
+            intArrayOf(9, 5, 1, 9, 0x40, 2, 1, 0, 0),
+        )
+        val raw = alt(1, 2, 48000) + alt(2, 3, 96000)
+        val d = UsbAudioDescriptorParser.parse(raw)
+        assertEquals(0x0100, d.control?.version)
+        assertNull(d.control?.bcdADC)
+        assertEquals(listOf(1, 2), d.playbackStreams.map { it.altSetting })
+        assertTrue(d.playbackStreams.all { it.protocol == 0 })
+        val (pcm16, pcm24) = d.playbackStreams.map { it.formats.single() }
+        assertEquals(UsbAudioFormat(2, 2, 16, listOf(48000), formatType = 1), pcm16)
+        assertEquals(UsbAudioFormat(2, 3, 24, listOf(96000), formatType = 1), pcm24)
+        assertEquals(false, d.supportsRate(44100))
+        assertNull(UsbAudioDescriptorParser.parse(raw.copyOf(9)).control) // interface alone is ambiguous
+        val midi = byteArrayOf(9, 4, 0, 0, 0, 1, 3, 0, 0)
+        assertFalse(UsbAudioDescriptorParser.parse(midi).isAudioDevice)
+        assertTrue(UsbAudioDescriptorParser.parse(uac2Dac).isUac2) // zero protocol, valid UAC2 header
+    }
+
+    @Test fun incompleteUac1RateListsAndInvalidSlotWidthsCannotAdvertisePcm() {
+        val format = uac1Continuous.copyOf()
+        format[16 + 7] = 3 // only two frequencies fit in the descriptor
+        assertTrue(UsbAudioDescriptorParser.parse(format).playbackStreams.isEmpty())
+        format[16 + 7] = 0
+        format[16 + 6] = 32 // 32 bits in a 3-byte slot
+        assertTrue(UsbAudioDescriptorParser.parse(format).playbackStreams.isEmpty())
+    }
+
+    @Test fun uac2ClockAndFeedbackBelongToThePlaybackAlt() {
+        val raw = uac2Dac.copyOf(uac2Dac.size - 9).apply {
+            this[7] = 0x20
+            val streaming = size - 6 - 16 - 9
+            this[streaming + 4] = 2
+            this[streaming + 7] = 0x20
+        } + byteArrayOf(7, 5, 1, 5, 0, 4, 1, 7, 5, 0x82.toByte(), 0x11, 4, 0, 4)
+        val d = UsbAudioDescriptorParser.parse(raw)
+        assertEquals(0x0200, d.control?.bcdADC)
+        assertEquals(0x20, d.control?.protocol)
+        assertEquals(listOf(3), d.control?.clockSources)
+        assertTrue(d.sampleRatesRequireQuery)
+        val stream = d.playbackStreams.single()
+        assertEquals(0x20, stream.protocol)
+        assertEquals(1, stream.synchronization)
+        assertEquals(0x82, stream.feedbackEndpointAddress)
+        assertEquals(4, stream.feedbackMaxPacketSize)
+        assertEquals(4, stream.feedbackInterval)
+        assertEquals(UsbAudioFormat(2, 4, 24, clockSourceId = 3, formatType = 1), stream.formats.single())
+    }
+
+    @Test fun shortUac2ControlDescriptorsDoNotAdvertiseClocksTerminalsOrChannelMasks() {
+        val raw = uac2Dac.copyOf(18) + bytes(
+            intArrayOf(4, 0x24, 10, 3),
+            intArrayOf(9, 0x24, 2, 1, 1, 1, 0, 3, 2),
+            intArrayOf(6, 0x24, 3, 2, 3, 1),
+            intArrayOf(9, 0x24, 6, 3, 2, 15, 0, 0, 0),
+        )
+        val control = UsbAudioDescriptorParser.parse(raw).control!!
+        assertTrue(control.clockSources.isEmpty())
+        assertTrue(control.terminals.isEmpty())
+        assertTrue(control.featureUnits.isEmpty())
+    }
+
+    @Test fun dataInIsNotExplicitFeedbackWithoutUsageOrSynchAddress() {
+        val raw = uac1WithFeedback.copyOf().apply { this[size - 9 + 3] = 1 }
+        fun playback() = UsbAudioDescriptorParser.parse(raw).playbackStreams.single()
+        assertEquals(0, playback().feedbackEndpointAddress)
+        raw[raw.size - 18 + 8] = 0x81.toByte() // OUT bSynchAddress points to the IN endpoint
+        assertEquals(0x81, playback().feedbackEndpointAddress)
+    }
+
+    @Test fun uac3CategoryAndLengthCannotOverwriteVersionBeforeStreaming() {
+        // No following AS descriptor can restore the version and mask a bad AC header read.
+        val controlOnly = uac3Dac.copyOf(9 + 10 + 8 + 12 + 11)
+        val control = UsbAudioDescriptorParser.parse(controlOnly).control!!
+        assertEquals(0x0300, control.version)
+        assertEquals(0x30, control.protocol)
+        assertNull(control.bcdADC)
+        assertEquals(3, control.category)
+        assertEquals(listOf(3), control.clockSources)
+        assertEquals(listOf(4), control.featureUnits.single().rawControls)
+        assertTrue(control.featureUnits.single().hasVolume)
+        val truncatedClock = uac3Dac.copyOf(9 + 10 + 8 + 11).apply { this[9 + 10 + 8] = 11 }
+        assertTrue(UsbAudioDescriptorParser.parse(truncatedClock).control!!.clockSources.isEmpty())
     }
 }

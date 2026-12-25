@@ -78,6 +78,8 @@ class DsdPlaybackEngine(
         lock.withLock {
             runCatching {
                 check(!closed) { "Engine is closed" }
+                // DoP requires raw USB. Refuse before opening the source or configuring native PCM.
+                UsbAudioRuntime.requireLegacyPlaybackEnabled()
                 check(NativeEngine.available) { "Native engine unavailable" }
                 release()
 

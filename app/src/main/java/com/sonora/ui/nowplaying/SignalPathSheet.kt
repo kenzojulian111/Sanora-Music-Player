@@ -11,7 +11,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -23,15 +25,19 @@ import androidx.compose.ui.graphics.Color
 import com.sonora.ui.components.liquidGlass
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import com.sonora.core.audio.*
+import com.sonora.core.audio.usb.UsbAudioDeviceInfo
 import com.sonora.core.audio.usb.capabilitySummary
 import com.sonora.playback.PlaybackRuntime
+import com.sonora.playback.UsbAudioProbe
 import com.sonora.ui.*
+import kotlinx.coroutines.launch
 
 // Uniform parameter scale for this page: every value/title/fact uses the
 // same modest size; only category labels stay small and the page title and
@@ -206,6 +212,7 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, onBackend: (OutputBacken
             }
             } else {
             Text("Route ID " + (stream.routedDeviceId ?: "unknown") + " / Session " + (stream.sessionId ?: "unknown"), style=captionStyle)
+            UsbDescriptorPanel()
             OutlinedButton({ studio.value=true }) { Text("EQ Advanced") }
             ExportSignal { PlaybackRuntime.diagnostics.value.report(bitrate) }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -343,6 +350,63 @@ private fun BitPerfectEvidenceCard(signal: AudioSignalPathDiagnostics) {
             Text(detail, style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+}
+
+@Composable
+private fun UsbDescriptorPanel() {
+    val manager = PlaybackRuntime.usbRouteManager ?: return
+    val probe = remember(manager) { UsbAudioProbe(manager) }
+    val devices by probe.devices.collectAsStateWithLifecycle()
+    GlassSurface {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("USB DAC · Read only", style = paramStrong)
+            Text("Reads descriptors only. Do not test audio on AB13X yet.", style = captionStyle)
+            if (devices.isEmpty()) Text("No USB audio device connected", style = paramStyle)
+            devices.forEach { device ->
+                key(manager, device.attachmentId) { UsbDescriptorActions(probe, device) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UsbDescriptorActions(probe: UsbAudioProbe, device: UsbAudioDeviceInfo) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pending by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<UsbAudioProbe.Result?>(null) }
+    var copyStatus by remember { mutableStateOf<String?>(null) }
+    Text(device.displayName, style = paramStyle)
+    OutlinedButton(onClick = {
+        pending = true
+        copyStatus = null
+        result = null
+        scope.launch {
+            try { result = probe.probe(device) } finally { pending = false }
+        }
+    }, enabled = !pending, modifier = Modifier.fillMaxWidth()) { Text("Probe USB DAC Descriptors") }
+    val report = probe.copyText(result)
+    TextButton(onClick = {
+        val text = probe.copyText(result) ?: return@TextButton
+        copyStatus = try {
+            val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("USB DAC descriptors", text))
+            "Report copied"
+        } catch (_: RuntimeException) {
+            "Could not copy the report"
+        }
+    }, enabled = report != null) { Text("Copy Report") }
+    if (report != null) copyStatus?.let { Text(it, style = captionStyle) }
+    val message = when {
+        pending -> if (device.hasPermission) "Reading descriptors…" else "Waiting for USB permission…"
+        result == UsbAudioProbe.Result.Denied -> "USB permission denied. Tap Probe to retry."
+        result == UsbAudioProbe.Result.Empty -> "The device returned no descriptors."
+        result == UsbAudioProbe.Result.Failed -> "Could not read USB descriptors. Tap Probe to retry."
+        result != null && report == null -> "Device changed. Probe again."
+        else -> report
+    }
+    if (message != null) Text(message, style = captionStyle, maxLines = 18,
+        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
 }
 
 /** USB DACs attached to the device, with the capabilities parsed from their own descriptors. */

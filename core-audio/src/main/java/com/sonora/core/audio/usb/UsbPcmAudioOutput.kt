@@ -126,6 +126,7 @@ internal class UsbPcmAudioOutput(
     }
 
     override fun start(plan: StreamPlan, deviceId: Int, burst: Int, record: (MixerRequest) -> Unit) {
+        UsbAudioRuntime.requireLegacyPlaybackEnabled()
         val device = manager.device(target.device.deviceId)
             ?: throw OutputRejected(OpenFailure.DEVICE_DISCONNECTED, "USB audio device detached")
         val stream = target.stream
@@ -374,6 +375,14 @@ internal class UsbPcmAudioOutput(
 
 /** Process-wide USB audio state shared by the app UI and the native engine. */
 object UsbAudioRuntime {
+    // U2–U6: Android USB permission is for inspection only. Test tones in U4–U6
+    // must use their own attenuated path, never this legacy unity-gain sink.
+    private const val LEGACY_PLAYBACK_ENABLED = false
+
+    internal fun requireLegacyPlaybackEnabled() {
+        check(LEGACY_PLAYBACK_ENABLED) { "Raw USB playback (including DoP) is disabled during USB testing" }
+    }
+
     @Volatile var manager: UsbAudioRouteManager? = null
     @Volatile private var activeOutput: UsbPcmAudioOutput? = null
     private val _hardwareVolumePercent = kotlinx.coroutines.flow.MutableStateFlow<Float?>(null)
