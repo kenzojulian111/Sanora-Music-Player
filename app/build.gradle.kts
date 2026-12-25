@@ -45,11 +45,11 @@ android {
   manifestPlaceholders["redirectSchemeName"] = "https"
   minSdk = 26
   targetSdk = 36
-  versionCode = 10
-  versionName = "1.5.0"
+  // 1.2 Stable follows the 1.5.0 build (10) in Android's update order.
+  versionCode = 11
+  versionName = "1.2"
   ndk {
-   // Two release variants: ARM64-only (default) and Universal (all ABIs).
-   // build-release.ps1 builds both; -PsonoraUniversal=true selects Universal.
+   // ARM64 by default; -PsonoraUniversal=true includes all four ABIs.
    abiFilters += "arm64-v8a"
    if (providers.gradleProperty("sonoraUniversal").orNull == "true") {
     abiFilters += listOf("armeabi-v7a", "x86", "x86_64")
