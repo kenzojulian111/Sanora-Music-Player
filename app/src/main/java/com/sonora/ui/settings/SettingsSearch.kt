@@ -44,12 +44,11 @@ internal enum class SettingsPage(
 private val delimiters = Regex("[^\\p{L}\\p{N}]+")
 private fun String.searchTerms() = lowercase().replace(delimiters, " ").trim()
 
-internal fun searchSettings(query: String, spotify: Boolean, profile: String = ""): List<SettingsPage> {
+internal fun searchSettings(query: String, profile: String = ""): List<SettingsPage> {
     val terms = query.searchTerms().split(' ')
     if (terms.first().isEmpty()) return SettingsPage.entries
     return SettingsPage.entries.filter { page ->
         val extra = when (page) {
-            SettingsPage.Services -> if (spotify) "Spotify remote" else ""
             SettingsPage.Replay -> profile
             else -> ""
         }

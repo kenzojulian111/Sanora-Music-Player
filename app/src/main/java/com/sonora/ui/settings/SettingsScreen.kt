@@ -122,8 +122,10 @@ fun SettingsScreen(
                     SymbolButton(Symbol.Back, "Back", ::back)
                 }
                 Text(screen?.title ?: "Settings", Modifier.weight(1f), fontWeight = FontWeight.SemiBold,
-                    style = if (screen == null) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.headlineSmall)
-                if (screen == null) BadgeText("v" + BuildConfig.VERSION_NAME)
+                    style = if (screen == null) MaterialTheme.typography.headlineLarge else
+                        MaterialTheme.typography.headlineSmall.copy(fontSize = if (screen == SettingsPage.Services) 23.sp else MaterialTheme.typography.headlineSmall.fontSize),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (screen == null || screen == SettingsPage.Services) BadgeText("v" + BuildConfig.VERSION_NAME)
             }
             if (screen == null) {
                 OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
@@ -136,7 +138,7 @@ fun SettingsScreen(
                         unfocusedBorderColor = hairline, focusedBorderColor = Color.White.copy(.4f)))
                 LaunchedEffect(query) { if (query.isNotEmpty()) rootScroll.scrollToItem(0) }
                 val identity = profileHandle?.takeIf { it.isNotBlank() } ?: profileName
-                val groups = remember(query, identity) { searchSettings(query, spotifyConfigured, identity).groupBy { it.group } }
+                val groups = remember(query, identity) { searchSettings(query, identity).groupBy { it.group } }
                 LazyColumn(Modifier.fillMaxSize(), state = rootScroll,
                     contentPadding = PaddingValues(18.dp, 8.dp, 18.dp, LocalDockClearance.current + 24.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -169,7 +171,7 @@ fun SettingsScreen(
                     when (screen) {
                         SettingsPage.Services -> item {
                             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                ConnectedServices(settings.playerTheme, profileName, profileAvatar, profileHandle, onProfile)
+                                ConnectedServices(profileName, profileAvatar, profileHandle, onProfile)
                                 SettingsCard("MUSIC ADDONS", "Connect a compatible catalogue to search and stream music.") { AddonSettings() }
                             }
                         }

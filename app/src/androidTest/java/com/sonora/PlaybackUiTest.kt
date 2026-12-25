@@ -45,8 +45,10 @@ class PlaybackUiTest {
     @Test fun youtubeMusicAccountActionsRequireASignedInSession() {
         Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("liveMusic") == "true")
         ui.setContent { SonoraTheme { androidx.compose.foundation.layout.Column {
-            com.sonora.ui.settings.ConnectedServices(com.sonora.player.PlayerTheme.Poster)
+            com.sonora.ui.settings.ConnectedServices()
         } } }
+        ui.waitUntil(12000) { ui.onAllNodesWithText("Manage").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("Manage").performClick()
         ui.waitUntil(12000) { ui.onAllNodesWithText("Listen as").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("Switch channel").assertHasClickAction()
         ui.onNodeWithText("My channels").assertHasClickAction()
@@ -56,14 +58,13 @@ class PlaybackUiTest {
 
     @Test fun connectedServicesOnlyOfferConfiguredIntegrations() {
         ui.setContent { SonoraTheme { androidx.compose.foundation.layout.Column {
-            com.sonora.ui.settings.ConnectedServices(com.sonora.player.PlayerTheme.Default)
+            com.sonora.ui.settings.ConnectedServices()
         } } }
-        listOf("PROFILE", "YOUTUBE MUSIC", "QOBUZ").forEach { ui.onNodeWithText(it).assertExists() }
-        val spotify = ui.onNodeWithText("SPOTIFY")
-        if (BuildConfig.SPOTIFY_CLIENT_ID.isNotBlank() && BuildConfig.SPOTIFY_REDIRECT_HOST.isNotBlank()) {
-            spotify.assertExists()
-        } else spotify.assertDoesNotExist()
-        listOf("Apple Music", "MediaSession Companion", "Discord").forEach { ui.onNodeWithText(it).assertDoesNotExist() }
+        ui.waitUntil(12000) { ui.onAllNodesWithText("Max FLAC quality").fetchSemanticsNodes().isNotEmpty() }
+        listOf("YouTube Music", "Streaming · Video & Audio", "Qobuz", "Native FLAC engine", "Max FLAC quality")
+            .forEach { ui.onNodeWithText(it).assertExists() }
+        listOf("SPOTIFY", "Spotify", "Apple Music", "Unavailable in this build", "Open app")
+            .forEach { ui.onAllNodesWithText(it, substring = true).assertCountEquals(0) }
     }
 
     @Test fun localSearchExpandsAlbumsAndFindsPlaylistByName() {

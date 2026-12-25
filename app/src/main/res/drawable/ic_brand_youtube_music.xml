@@ -1,0 +1,19 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="30dp"
+    android:height="30dp"
+    android:viewportWidth="469.336"
+    android:viewportHeight="469.336">
+    <!-- YouTube Music 2024 mark from https://commons.wikimedia.org/wiki/File:YouTube_Music_icon_2024.svg -->
+    <group android:translateX="-21.332" android:translateY="-21.332">
+        <path
+            android:fillColor="#FFFF0033"
+            android:pathData="M490.668,256C490.668,126.398 385.602,21.332 256,21.332 126.398,21.332 21.332,126.398 21.332,256 21.332,385.602 126.398,490.668 256,490.668 385.602,490.668 490.668,385.602 490.668,256Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M256,133.332C323.625,133.332 378.668,188.375 378.668,256 378.668,323.625 323.625,378.668 256,378.668 188.375,378.668 133.332,323.625 133.332,256 133.332,188.375 188.375,133.332 256,133.332M256,112C176.426,112 112,176.426 112,256 112,335.574 176.426,400 256,400 335.574,400 400,335.574 400,256 400,176.426 335.574,112 256,112Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M213.332,320L320,256 213.332,192Z" />
+    </group>
+</vector>

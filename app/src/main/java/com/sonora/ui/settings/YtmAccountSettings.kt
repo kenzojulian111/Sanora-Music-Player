@@ -1,6 +1,7 @@
 package com.sonora.ui.settings
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,9 +11,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.text.style.TextOverflow
 import com.sonora.ui.ProfileAvatar
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -57,6 +60,7 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun YtmAccountSettings(
     profileName: String = "", profileAvatar: String? = null, profileHandle: String? = null, onProfile: (() -> Unit)? = null,
+    onStatusChanged: (ServiceConnectionStatus) -> Unit = {},
 ) {
     val context = LocalContext.current
     val store = remember { YtmAuthStore(context) }
@@ -72,16 +76,23 @@ internal fun YtmAccountSettings(
     var channels by remember { mutableStateOf<List<YtmChannel>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var manageAccounts by remember { mutableStateOf(false) }
 
     suspend fun refresh() {
         val loaded = withContext(Dispatchers.IO) { store.sessions() to store.activeAccountId() }
         sessions = loaded.first
         activeId = loaded.second
+        onStatusChanged(youtubeMusicConnectionStatus(loaded.second, loaded.first.map { it.accountId }))
     }
 
     LaunchedEffect(Unit) {
         runCatching { refresh() }
-            .onFailure { if (it !is CancellationException) error = "Saved accounts unavailable. Disconnect and sign in again." }
+            .onFailure {
+                if (it !is CancellationException) {
+                    error = "Saved accounts unavailable. Disconnect and sign in again."
+                    onStatusChanged(ServiceConnectionStatus.Unavailable)
+                }
+            }
     }
 
     fun loadChannels() {
@@ -101,8 +112,9 @@ internal fun YtmAccountSettings(
     val current = sessions.firstOrNull { it.accountId == activeId }
     val channel = current?.activeProfile
     val handle = channel?.handle?.takeIf { it.isNotBlank() } ?: profileHandle
-    SettingsCard("PROFILE") {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    if (current != null || profileName.isNotBlank()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ProfileAvatar(channel?.avatarUrl ?: profileAvatar, Modifier.size(48.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(channel?.name?.takeIf { it.isNotBlank() } ?: current?.name?.takeIf { it.isNotBlank() }
@@ -110,7 +122,8 @@ internal fun YtmAccountSettings(
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (!handle.isNullOrBlank()) Text(handle, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(if (current == null) "Local profile" else "YouTube Music", style = MaterialTheme.typography.labelSmall)
+                Text(if (current == null) "Local profile" else "YouTube Music account",
+                    style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = .58f))
             }
             if (current != null) {
                 TextButton({
@@ -119,22 +132,54 @@ internal fun YtmAccountSettings(
                             withContext(Dispatchers.IO) { store.removeAccount(current.accountId) }
                             YtmStreamResolver.onSessionChanged()
                             channels = emptyList()
+                            manageAccounts = false
                             refresh()
                         }.onFailure { if (it !is CancellationException) error = "Could not remove this account." }
                     }
-                }) { Text("Sign out") }
+                }) { Text("Disconnect") }
+                TextButton({ manageAccounts = !manageAccounts }) { Text(if (manageAccounts) "Done" else "Manage") }
             } else if (onProfile != null) {
                 TextButton(onProfile) { Text("Edit") }
             }
         }
     }
-    SettingsCard("YOUTUBE MUSIC", "Play, search and sync your library. Sign-ins are encrypted on this device and excluded from backups.") {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         error?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 
-        if (sessions.isNotEmpty()) Text("Listen as", style = MaterialTheme.typography.titleSmall)
-        sessions.forEach { session ->
-            val isActive = session.accountId == activeId
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (current == null) {
+            Button(
+                onClick = { pageReady = false; loginMessage = null; loginMode = YtmWebSessionMode.SIGN_IN },
+                modifier = Modifier.fillMaxWidth().height(44.dp),
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE3C57E), contentColor = Color(0xFF17130A)),
+            ) { Text(if (sessions.isEmpty()) "Sign in with Google" else "Add account") }
+        }
+
+        if (sessions.isNotEmpty() && current == null) {
+            TextButton({ manageAccounts = !manageAccounts }) { Text(if (manageAccounts) "Hide saved accounts" else "Manage saved accounts") }
+        }
+        if (manageAccounts) {
+            if (current != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { pageReady = false; loginMessage = null; loginMode = YtmWebSessionMode.SIGN_IN },
+                        modifier = Modifier.weight(1f).height(44.dp), shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE3C57E), contentColor = Color(0xFF17130A)),
+                    ) { Text("Add account", maxLines = 1) }
+                    OutlinedButton(
+                        onClick = { pageReady = false; loginMessage = null; loginMode = YtmWebSessionMode.SWITCH_CHANNEL },
+                        modifier = Modifier.weight(1f).height(44.dp), shape = CircleShape,
+                        border = BorderStroke(1.dp, Color(0xFFE3C57E).copy(alpha = .28f)),
+                    ) { Text("Switch channel", maxLines = 1) }
+                }
+                OutlinedButton(::loadChannels, Modifier.fillMaxWidth().height(42.dp), shape = CircleShape) {
+                    Text("My channels")
+                }
+            }
+            if (sessions.isNotEmpty()) Text("Listen as", style = MaterialTheme.typography.titleSmall)
+            sessions.forEach { session ->
+                val isActive = session.accountId == activeId
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             (session.activeProfile?.name ?: session.name.ifBlank { "Personal" }) +
@@ -172,34 +217,12 @@ internal fun YtmAccountSettings(
                             }
                         }
                     }
-            }
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                { pageReady = false; loginMessage = null; loginMode = YtmWebSessionMode.SIGN_IN },
-                Modifier.fillMaxWidth(),
-            ) {
-                Text(if (sessions.isEmpty()) "Sign in to YouTube Music" else "Add account")
-            }
-            if (sessions.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        {
-                            pageReady = false
-                            loginMessage = null
-                            loginMode = YtmWebSessionMode.SWITCH_CHANNEL
-                        },
-                        Modifier.weight(1f),
-                    ) { Text("Switch channel") }
-                    OutlinedButton(::loadChannels, Modifier.weight(1f)) {
-                        Text("My channels")
-                    }
                 }
             }
         }
+
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        channels.forEach { channel ->
+        if (manageAccounts) channels.forEach { channel ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(channel.name, style = MaterialTheme.typography.bodyMedium)
@@ -227,7 +250,7 @@ internal fun YtmAccountSettings(
                 }) { Text("Use") }
             }
         }
-        if (sessions.size > 1) {
+        if (manageAccounts && sessions.size > 1) {
             TextButton({
                 scope.launch {
                     withContext(Dispatchers.IO) { store.signOutAll() }
