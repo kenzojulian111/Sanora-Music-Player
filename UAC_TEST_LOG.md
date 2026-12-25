@@ -18,6 +18,11 @@ Hasil berlaku untuk worktree `feat/direct-usb-uac` di commit awal `b63cb1505eaaf
 | U3 | 2026-12-25 | Sintetis | — | Paket FS/HS dan feedback | — | — | — | PASS | `sonora_uac_tests` lulus di Windows x64 dan Android arm64-v8a pada 2312DRA50G. Tidak membuka perangkat USB. |
 | U3 | 2026-12-25 | Fixture AB13X dan simulasi | 1.0, 2.0, 3.0 | Descriptor, kontrol IN, siklus FD | — | 51 dtk | — | PASS | `./gradlew.bat testDebugUnitTest assembleDebug` lulus 365/365 tes JVM. Pembacaan kontrol dan 20 siklus pada tahap ini memakai simulasi. |
 | U3 | 2026-12-25 | — | — | — | — | 20 dtk build | — | PASS | QA terisolasi arm64-v8a berhasil dibuat dan dipasang melalui ADB nirkabel. SHA-256 terpasang cocok. Uji fisik 20 siklus belum dijalankan. |
+| U3 | 2026-12-25 | AB13X (001F:0B21) | 1.0 | FS / 48 kHz / S16LE stereo | Tanpa URB audio | 102,53 ms/siklus | — | PASS | Laporan fisik pengguna 20/20. FD USB 0 → 0 setiap siklus. FD proses 247 → 250, pantau trennya di U4. |
+| U4 | 2026-12-25 | Simulasi MSVC x64 dan Android arm64 | 1.0 | 440 Hz / 48 kHz / S16LE stereo | 8 × 8, 192 B/paket | 60 dtk simulasi | 0 pada simulasi normal | PASS | 60.000 paket, 7.500 URB, stop, kegagalan dan cabut simulasi. Tanpa I/O USB. |
+| U4 | 2026-12-25 | Fixture dan simulasi | 1.0 | Kontrol EP, FU, sesi, laporan | — | 11 dtk build | — | PASS | 385/385 tes JVM. Build debug standar dan verifikasi diff berhasil. |
+| U4 | 2026-12-25 | 2312DRA50G | — | APK QA arm64-v8a | — | 9 dtk build | — | PASS | Instalasi terisolasi dan SHA-256 terverifikasi. |
+| U4 | 2026-12-25 | AB13X (001F:0B21) | 1.0 | 440 Hz / −40 dB | 8 × 8 | — | — | — | Menunggu tes fisik 60 detik, Stop dan cabut mendadak. Lepas IEM sebelum menekan tes. |
 
 ## Keputusan U1 dan persiapan U2 · 25 Desember 2026
 
@@ -61,13 +66,44 @@ U1 disetujui dengan revisi. Gunakan `UsbDeviceConnection` sebagai pemilik tungga
 - Kompilasi awal menemukan pesan galat Kotlin nullable di pemeriksaan hasil EP. Setelah diperbaiki, build lengkap lulus 363 tes. Setelah menambahkan pengujian kegagalan GET_RES dan rate di luar descriptor, XML akhir memuat 106 tes `:core-audio` dan 259 tes `:app`, nol gagal atau terlewat. Termasuk 66 tes kelas USB (20 parser, 7 kontrol, 9 target, 15 sesi, 10 probe dan 5 laporan). `:prototype:testDebugUnitTest` berstatus NO-SOURCE. Peringatan lama tentang layout URB GNU masih muncul. `git diff --check` dan daftar file diperiksa. Tidak ada perubahan internal Oboe atau AudioTrack. Blokir raw USB FLAC dan DoP tetap aktif.
 - `./gradlew.bat :app:assembleDebug -PisolatedQa=true` menghasilkan `app/build/outputs/apk/uac-u3/SONORA-U3-test.apk`. Tanda tangan cocok dengan U2. Paket `com.sonora.streamingqa` di 2312DRA50G diperbarui tanpa mengubah lokasi paket harian `com.sonora`. SHA-256 lokal dan terpasang `C7D6031695A239EDFFA73C0B5143A05EFBB7C32EF2A50770103E7D722BD1667F`. Tidak ada klaim fisik atau playback dari tes otomatis.
 
-### Gate U3 · menunggu hasil fisik AB13X
+### Gate U3 · hasil fisik AB13X diterima, U4 disetujui
+
+Checkpoint kode U3 `bf0853d25131481172da0bc979e9f2272cde7a45`. Hasil dari laporan pengguna tanggal 25 Desember 2026 untuk AB13X `001F:0B21` UAC 1.0.
+
+- Open/Release PASS 20/20, rata-rata 102.53 ms. FD proses 247 → 250 (+3 total), FD perangkat USB 0 → 0 dan stabil pada setiap close. Periksa pertumbuhan linier antar sesi U4.
+- IF 1 dan IF 0 memakai `snd-usb-audio`, klaim dan pemulihan berhasil. IF 2 (mikrofon) dan IF 3 (HID) tidak disentuh. Tidak ada alt streaming, SET_CUR ataupun URB audio.
+- Full-Speed, GET_SPEED=2, CONNINFO_EX.speed=2, CONNECTINFO.slow=0. Dengan bInterval=1, interval ISO 1 ms. EP 0x03 GET_CUR = 48000 Hz [80 BB 00].
+- FU 2 master CN=0x00 pada IF 0. Mute GET_CUR=false [00], volume GET_CUR=0.0 dB (raw=0) [00 00], GET_MIN=−45.0 dB (raw=−11520) [00 D3], GET_MAX=0.0 dB (raw=0) [00 00], GET_RES=0.00390625 dB (raw=1) [01 00]. **Hardware berada di 0 dB. Lepas IEM sebelum tes U4.**
+
+#### Prosedur U3 tanpa suara
 
 **Jangan tekan Play. Hentikan playback, panggilan dan perekaman sebelum tes. U3 tidak mengirim URB audio, mengubah alt streaming atau menulis SET_CUR. Dilarang menguji audio AB13X sebelum gain awal −40 dB dan ramp USB 10–20 ms masuk dan terverifikasi di U4.**
 
 1. Di APK QA, buka Audio Pipeline → Raw. Sambungkan AB13X, tekan **Probe USB DAC Descriptors** dan izinkan akses. Simpan laporan bila speed belum terukur.
 2. Tekan **Test Open/Release 20x** sekali. Biarkan panel terbuka hingga selesai, lalu tekan **Copy Report** dan kirim hasilnya termasuk bila FAIL. Cek speed mentah, rate EP, mute, rentang FU 2, waktu rata-rata, jumlah FD, dan hasil pemulihan driver.
 3. Simpan laporan sebelum mencabut kabel. Uji cabut dan pasang kembali tanpa memutar audio. Pengambilalihan IF 0 sementara dapat memengaruhi rute audio Android. Bila rute tidak kembali, cabut dan pasang ulang DAC serta laporkan gejalanya. Tunggu verifikasi fisik dan persetujuan sebelum U4.
+
+## U4 · nada uji terisolasi · 25 Desember 2026
+
+**LEPAS IEM sebelum tekan tes.** Pada U3, FU 2 master terbaca 0 dB. Hentikan musik, panggilan dan perekaman. Jangan tekan Play. Akses USB, izin tersimpan dan Probe tidak memulai nada.
+
+- Di build debug, Audio Pipeline → Raw hanya mengaktifkan tombol nada untuk profil AB13X yang cocok. Periksa ulang descriptor mentah dan izin, klaim IF 1 dan IF 0, ukur ulang Full-Speed, pilih IF 1 alt=1, lalu SET_CUR EP 0x03 dengan `0x22/0x01/0x0100/0x0003` dan 3 byte `[80 BB 00]`. GET_CUR harus mengonfirmasi 48000 Hz. Baca GET_CUR mute dan volume FU 2 master saja. Kegagalan persiapan menghentikan sesi sebelum URB pertama. Hardware volume dan mute tidak ditulis.
+- PacketSizer MagosVox menghasilkan 48 frame × 2 channel × 2 byte = **192 byte setiap 1 ms**. Batas EP 384 byte. Generator 440 Hz stereo S16LE menggunakan fase kontinu, fade-in dan fade-out 20 ms (960 frame), default −40 dB (328 LSB), opsi −35 (583) dan −30 (1036). Pilihan direset saat memulai tes dan saat pasang ulang. Pembatas generator −25 dB tetap terpisah dari tiga opsi yang diizinkan di JNI. Tidak ada sumber musik, feedback atau libusb. Blokir raw FLAC dan DoP tetap aktif. Kode internal Oboe dan AudioTrack tidak berubah.
+- Satu worker khusus meminjam FD Android. Pool 8 URB × 8 paket disiapkan sebelum streaming. Loop submit/reap tanpa alokasi heap atau mutex memakai poll 5 ms dan REAPURBNDELAY. SCHED_FIFO prioritas 1 dicoba lebih dahulu, kemudian nice −19 sebagai fallback. Hasil atau errno tercantum di laporan. Monitor FD dan statistik berjalan terpisah setiap 250 ms. Probe menunggu sesi lama selesai menutup FD saat Activity dibuat ulang.
+- Stop normal membiarkan antrean yang sudah terkirim (maksimal 64 ms) dan ramp akhir 20 ms selesai. Stop saat setup mencegah streaming. Batas tanpa kemajuan 300 ms, batas Stop 350 ms, batas sesi native 62 detik. Jika worker baru memperoleh completion setelah jeda lebih panjang dari seluruh antrean saat nada belum selesai, catat XRun dan hentikan pengisian ulang. Angka XRun dan underrun hanya mencakup kegagalan atau keterlambatan yang terdeteksi transport.
+- Saat cabut atau gagal, coba DISCARDURB untuk setiap slot aktif dan batasi polling pembatalan hingga 150 ms. Panggilan kernel sinkron sendiri tidak punya jaminan waktu balik. Worker tidak menahan UI. Laporan membedakan pembatalan terkonfirmasi dari slot yang belum bisa diambil kembali saat close. Pool bertahan sampai FD ditutup. Jika masih terpasang, kembalikan IF 1 alt=0 sebelum release, restore dan close.
+
+### Validasi U4
+
+- `./gradlew.bat testDebugUnitTest assembleDebug` lulus. XML akhir berisi 126 tes core-audio dan 259 app, termasuk 86 tes USB (20 baru untuk setup, sesi dan laporan U4). Nol gagal atau terlewat. Prototype NO-SOURCE. Gradle memperingatkan kompatibilitas compileSdk dan mengemas libsonora_native.so debug tanpa stripping. SHA-256 library dalam APK cocok dengan output CMake terbaru dan simbol JNI U4 tersedia.
+- `sonora_uac_tests` lulus di Windows MSVC x64 dan pada HP Android arm64. Simulasi meliputi nilai setiap sampel stereo 60 detik, batas gain, fase, ramp, Stop saat startup dan streaming, kegagalan submit/reap, antrean macet, worker terlambat, pembatalan dan cabut. Tidak ada akses USB ke DAC dalam tes tersebut.
+- `./gradlew.bat :app:assembleDebug -PisolatedQa=true` menghasilkan `app/build/outputs/apk/uac-u4/SONORA-U4-test.apk`. Tanda tangan cocok dengan U3. Instalasi ADB nirkabel memperbarui `com.sonora.streamingqa` saja. SHA-256 lokal dan terpasang `95A0B90E45872F172A05B31097EB3E983A94D2559BB37D2B79B27ACC02382899`. Lokasi paket harian `com.sonora` tetap sama. Aplikasi dan nada tidak dijalankan saat pemasangan.
+
+### Gate U4 · menunggu pengujian fisik pengguna
+
+1. **Lepas IEM dari telinga sebelum setiap tes.** Di QA → Audio Pipeline → Raw, hubungkan AB13X, jalankan Probe dan beri izin bila diminta. Pastikan gain −40 dB. Tekan **Test 440Hz Sine (60s)** sekali. Hentikan jika ada kejanggalan.
+2. Setelah 60 detik, simpan **Copy Report**. Periksa 7.500 URB selesai, nol error, XRun, underrun dan URB tertinggal, serta FD USB kembali ke awal. Laporkan bunyi putus, click, pop atau distorsi secara terpisah. Status Transport PASS tidak memverifikasi keluaran analog.
+3. Dalam dua percobaan terpisah, tekan **Stop** di tengah nada lalu uji cabut kabel di tengah nada. Simpan masing-masing laporan sebelum memulai tes berikutnya. Periksa tidak ada hang atau crash, pemulihan setelah pasang ulang dan tren FD proses. Tunggu hasil dan persetujuan pengguna sebelum U5.
 
 ## Catatan reproduksi U1
 

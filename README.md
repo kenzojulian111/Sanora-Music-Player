@@ -207,7 +207,9 @@ This is layout and interaction inspiration, not a copy of their code. SONORA's p
 
 ## Acknowledgments & References
 
-The U3 development branch includes four C++ files for packet sizing and feedback from [MagosVox/libuac](https://github.com/MagosVox/libuac/tree/71d82fd14a1a93d28b0807c5744dfe901df9cf21) at `71d82fd14a1a93d28b0807c5744dfe901df9cf21`. Only attribution and license comments changed. The [MPL-2.0 sources and GPL-3.0 distribution notes](core-audio/third_party/MagosVox-libuac/UPSTREAM.md) include instructions for the standalone native tests. Direct USB playback stays disabled during U3. **Keep playback stopped during USB tests.**
+The Direct USB branch includes four C++ files for packet sizing and feedback from [MagosVox/libuac](https://github.com/MagosVox/libuac/tree/71d82fd14a1a93d28b0807c5744dfe901df9cf21) at `71d82fd14a1a93d28b0807c5744dfe901df9cf21`. Only attribution and license comments changed. The [MPL-2.0 sources and GPL-3.0 distribution notes](core-audio/third_party/MagosVox-libuac/UPSTREAM.md) include instructions for the standalone native tests. U4 uses the packet sizer for an explicit 440 Hz debug test on the verified AB13X profile. Feedback remains test-only. Raw music playback and DoP stay disabled.
+
+**Remove IEMs from your ears before starting the tone.** Stop music, calls and recording first. In Audio Pipeline → Raw, use only the test button at the default −40 dB. The test leaves hardware volume unchanged. See the [U4 test procedure](UAC_TEST_LOG.md) before using it.
 
 The [Direct USB study](docs/UAC_U1_AUDIT.md) consulted [ostrichbat2k/libusbdac](https://github.com/ostrichbat2k/libusbdac) for descriptors and fallback, [johnneerdael/usbdac](https://github.com/johnneerdael/usbdac) for interface ownership and volume safety, and [nExtCamera/libuac](https://github.com/nExtCamera/libuac) for Android file descriptors. These projects and [libusb](https://github.com/libusb/libusb) remain references only. SONORA uses Android `UsbDeviceConnection` with native usbfs. See [third-party notices](THIRD_PARTY_NOTICES.md#direct-usb-source-import-u3) and the [test log](UAC_TEST_LOG.md).
 

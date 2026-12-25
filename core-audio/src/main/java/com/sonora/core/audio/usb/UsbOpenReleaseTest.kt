@@ -65,7 +65,7 @@ internal class UsbProbeSession(private val port: UsbProbePort) : Closeable {
     private val claimed = mutableListOf<Int>()
     private val restore = mutableListOf<Int>()
 
-    fun query(target: UsbProbeTarget, checkAttached: () -> Unit, log: StringBuilder) {
+    fun claim(target: UsbProbeTarget, checkAttached: () -> Unit, log: StringBuilder) {
         check(state == State.OPEN)
         checkAttached()
         port.verifyDevice()
@@ -84,6 +84,10 @@ internal class UsbProbeSession(private val port: UsbProbePort) : Closeable {
         }
         state = State.QUERYING
         checkAttached()
+    }
+
+    fun query(target: UsbProbeTarget, checkAttached: () -> Unit, log: StringBuilder) {
+        claim(target, checkAttached, log)
         log.appendLine(port.speed())
         fun read(request: UsbControlRead): ByteArray {
             checkAttached()

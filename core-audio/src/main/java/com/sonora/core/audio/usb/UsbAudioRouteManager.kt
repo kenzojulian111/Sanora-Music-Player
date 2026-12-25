@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 enum class UsbSpeed(val label: String) {
@@ -106,6 +107,19 @@ class UsbAudioRouteManager(
     private val usb = context.getSystemService(UsbManager::class.java)
     private val _devices = MutableStateFlow<List<UsbAudioDeviceInfo>>(emptyList())
     val devices: StateFlow<List<UsbAudioDeviceInfo>> = _devices.asStateFlow()
+    private val toneController = UsbToneController(this.context, openReleaseLock) { info ->
+        devices.value.any { it === info }
+    }
+    val tone: StateFlow<UsbToneStatus> = toneController.status
+
+    fun canTestTone(info: UsbAudioDeviceInfo) = info.read is UsbDescriptorRead.Ready &&
+        runCatching { UsbToneSetup.validate(info) }.isSuccess
+
+    /** Only called by the explicit Raw button. Neither a probe nor a grant can start audio. */
+    fun startTone(info: UsbAudioDeviceInfo, gainDb: Int) = toneController.start(attached[info.deviceId], info, gainDb)
+    fun stopTone() = toneController.stop()
+    fun clearToneReport() = toneController.clear()
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val attached = mutableMapOf<Int, UsbDevice>()
     private val jobs = mutableMapOf<Int, Job>()
@@ -146,6 +160,7 @@ class UsbAudioRouteManager(
     }
 
     fun stop() {
+        stopTone()
         receiver?.let { runCatching { context.unregisterReceiver(it) } }
         receiver = null
         scope.coroutineContext.cancelChildren()
@@ -156,6 +171,7 @@ class UsbAudioRouteManager(
     }
 
     private fun detach(id: Int) {
+        toneController.stop(detachedId = id)
         permissionRequested.remove(id)
         jobs.remove(id)?.cancel()
         attached.remove(id)
@@ -182,6 +198,7 @@ class UsbAudioRouteManager(
             val permitted = usb.hasPermission(device)
             val old = previous[id]
             if (old != null && old.hasPermission == permitted) return@map old
+            if (!permitted && id == tone.value.deviceId) stopTone()
             jobs.remove(id)?.cancel()
             permissionRequested.remove(id)
             UsbAudioDeviceInfo(
@@ -201,6 +218,7 @@ class UsbAudioRouteManager(
 
     /** Both the existing permission button and Raw use the same, read-only request. */
     fun requestPermission(deviceId: Int): Boolean {
+        if (tone.value.active) return false
         val info = devices.value.firstOrNull { it.deviceId == deviceId } ?: return false
         val device = attached[deviceId] ?: return false
         if (info.read == UsbDescriptorRead.Reading || deviceId in permissionRequested) return info.hasPermission
@@ -242,12 +260,17 @@ class UsbAudioRouteManager(
     }
 
     private fun readDescriptors(info: UsbAudioDeviceInfo) {
+        if (tone.value.active && tone.value.deviceId == info.deviceId) return
         val device = attached[info.deviceId] ?: return
         val reading = info.copy(read = UsbDescriptorRead.Reading, descriptors = UsbAudioDescriptorSet(),
             speed = UsbSpeed.UNKNOWN, speedDiagnostic = null)
         publish(reading)
         jobs[info.deviceId] = scope.launch {
-            val result = withContext(Dispatchers.IO) { readOnce(device, reading) }
+            // An Activity recreated during fade-out must wait for the old manager to close its FD.
+            val result = openReleaseLock.withLock {
+                if (devices.value.none { it === reading }) return@launch
+                withContext(Dispatchers.IO) { readOnce(device, reading) }
+            }
             jobs.remove(info.deviceId)
             publish(result)
         }

@@ -18,7 +18,7 @@ The complete covered source is in [native/src](native/src). SONORA distributes t
 
 ## Tests
 
-The U3 Android build compiles the two implementations exclusively into the standalone `sonora_uac_tests` executable. The tests use synthetic input and perform no USB I/O. The app uses Android `UsbDeviceConnection` and native usbfs. No upstream transport, JNI, Kotlin, build scripts or libusb were imported.
+The Android build compiles both implementations into the standalone `sonora_uac_tests` executable. The tests use synthetic input and perform no USB I/O. Starting in U4, the app links `packet_sizer.cpp` into `sonora_native` for the 440 Hz test on Full-Speed USB. Feedback stays in the test executable. SONORA uses Android `UsbDeviceConnection` and native usbfs. No upstream transport, JNI, Kotlin, build scripts or libusb were imported.
 
 To run the same [tests](../../src/test/cpp/uac_math_tests.cpp) on a host with a C++17 compiler, run these commands from the repository root.
 

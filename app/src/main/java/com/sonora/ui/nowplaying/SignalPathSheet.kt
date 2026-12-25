@@ -11,11 +11,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.Player
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -25,11 +28,13 @@ import com.sonora.ui.components.liquidGlass
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import com.sonora.BuildConfig
 import com.sonora.core.audio.*
 import com.sonora.core.audio.usb.UsbAudioDeviceInfo
 import com.sonora.core.audio.usb.capabilitySummary
@@ -356,12 +361,41 @@ private fun UsbDescriptorPanel() {
     val manager = PlaybackRuntime.usbRouteManager ?: return
     val probe = remember(manager) { UsbAudioProbe(manager) }
     val devices by probe.devices.collectAsStateWithLifecycle()
+    val tone by manager.tone.collectAsStateWithLifecycle()
+    val eligible = remember(manager, devices) { devices.filter(manager::canTestTone) }
+    val session by PlaybackRuntime.session.collectAsStateWithLifecycle()
+    val player: Player? = session
+    var playing by remember(player) { mutableStateOf(player?.playWhenReady == true) }
+    LifecycleResumeEffect(manager, player) {
+        val listener = object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                playing = playWhenReady
+                if (playing) manager.stopTone()
+            }
+        }
+        player?.addListener(listener)
+        playing = player?.playWhenReady == true
+        if (playing) manager.stopTone()
+        onPauseOrDispose {
+            player?.removeListener(listener)
+            manager.stopTone()
+        }
+    }
+    if (tone.active) {
+        val view = LocalView.current
+        DisposableEffect(view) {
+            val previous = view.keepScreenOn
+            view.keepScreenOn = true
+            onDispose { view.keepScreenOn = previous }
+        }
+    }
     val scope = rememberCoroutineScope()
     var pending by remember(manager) { mutableStateOf<String?>(null) }
     var result by remember(manager) { mutableStateOf<UsbAudioProbe.Result?>(null) }
-    var copyStatus by remember(manager) { mutableStateOf<String?>(null) }
+    var copyStatus by remember(manager, tone.active) { mutableStateOf<String?>(null) }
     fun runProbe(device: UsbAudioDeviceInfo, test: Boolean) {
-        if (pending != null) return
+        if (pending != null || manager.tone.value.active) return
+        manager.clearToneReport()
         pending = when {
             !device.hasPermission -> "Waiting for USB permission…"
             test -> "Opening USB device…"
@@ -379,27 +413,75 @@ private fun UsbDescriptorPanel() {
     }
     GlassSurface {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("USB DAC · Silent tests", style = paramStrong)
-            Text("Stop playback, calls and recording. Open/Release temporarily takes over USB audio. Do not press Play.", style = captionStyle)
+            Text("USB DAC · Diagnostics", style = paramStrong)
+            Text("Stop playback, calls and recording. Probe and Open/Release are silent. Do not press Play.", style = captionStyle)
             if (devices.isEmpty()) Text("No USB audio device connected", style = paramStyle)
+            val idle = pending == null && !tone.active
             devices.forEach { device ->
                 Text(device.displayName, style = paramStyle)
-                OutlinedButton(onClick = { runProbe(device, false) }, enabled = pending == null,
+                OutlinedButton(onClick = { runProbe(device, false) }, enabled = idle,
                     modifier = Modifier.fillMaxWidth()) { Text("Probe USB DAC Descriptors") }
-                OutlinedButton(onClick = { runProbe(device, true) }, enabled = pending == null,
+                OutlinedButton(onClick = { runProbe(device, true) }, enabled = idle,
                     modifier = Modifier.fillMaxWidth()) { Text("Test Open/Release 20x") }
+                if (BuildConfig.DEBUG && device in eligible) {
+                    UsbToneControls(device.attachmentId, enabled = idle && !playing,
+                        running = tone.active && tone.deviceId == device.deviceId,
+                        stopping = tone.stopping, onStop = manager::stopTone) { gainDb ->
+                        if (pending == null && !manager.tone.value.active && PlaybackRuntime.session.value?.playWhenReady != true) {
+                            result = null
+                            copyStatus = null
+                            manager.startTone(device, gainDb)
+                        }
+                    }
+                }
             }
-            UsbProbeReport(probe, result, probe.copyText(result), pending, copyStatus) { copyStatus = it }
+            if (BuildConfig.DEBUG && eligible.isEmpty() && !tone.active) {
+                Text("For the 440 Hz test, connect AB13X, tap Probe and grant USB access.", style = captionStyle)
+            }
+            if (tone.report.isNotEmpty()) {
+                UsbCopyReport(true, copyStatus, { copyStatus = it }) { manager.tone.value.report.takeIf { it.isNotEmpty() } }
+                Text(tone.report, style = paramStyle)
+            } else {
+                UsbProbeReport(probe, result, probe.copyText(result), pending, copyStatus) { copyStatus = it }
+            }
         }
     }
 }
 
 @Composable
-private fun UsbProbeReport(probe: UsbAudioProbe, result: UsbAudioProbe.Result?, report: String?, pending: String?,
-                           copyStatus: String?, onCopy: (String) -> Unit) {
+private fun UsbToneControls(attachmentId: Long, enabled: Boolean, running: Boolean, stopping: Boolean,
+                            onStop: () -> Unit, onStart: (Int) -> Unit) {
+    var gainDb by remember(attachmentId) { mutableIntStateOf(-40) }
+    Text("440 Hz · Software gain", style = paramStrong)
+    if (running) {
+        Text("Gain locked for this run. Stop or leave Raw to end the tone.",
+            modifier = Modifier.heightIn(min = 48.dp), style = paramStyle)
+    } else {
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            listOf(-40, -35, -30).forEachIndexed { index, gain ->
+                SegmentedButton(selected = gainDb == gain, onClick = { gainDb = gain },
+                    enabled = enabled, shape = SegmentedButtonDefaults.itemShape(index, 3)) {
+                    Text("$gain dB", style = paramStyle)
+                }
+            }
+        }
+    }
+    Text("LEPAS IEM sebelum tekan tes", style = paramStrong, color = Color(0xFFFFCC80))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(onClick = {
+            onStart(gainDb)
+            gainDb = -40
+        }, enabled = enabled, modifier = Modifier.weight(1f)) { Text("Test 440Hz Sine (60s)") }
+        Button(onClick = onStop, enabled = running && !stopping) { Text(if (stopping && running) "Stopping…" else "Stop") }
+    }
+}
+
+@Composable
+private fun UsbCopyReport(enabled: Boolean, copyStatus: String?, onCopy: (String) -> Unit, content: () -> String?) {
     val context = LocalContext.current
     TextButton(onClick = {
-        val text = probe.copyText(result) ?: return@TextButton
+        val text = content() ?: return@TextButton
         onCopy(try {
             val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("USB DAC report", text))
@@ -407,8 +489,14 @@ private fun UsbProbeReport(probe: UsbAudioProbe, result: UsbAudioProbe.Result?, 
         } catch (_: RuntimeException) {
             "Could not copy the report"
         })
-    }, enabled = report != null) { Text("Copy Report") }
-    if (report != null) copyStatus?.let { Text(it, style = captionStyle) }
+    }, enabled = enabled) { Text("Copy Report") }
+    if (enabled) copyStatus?.let { Text(it, style = captionStyle) }
+}
+
+@Composable
+private fun UsbProbeReport(probe: UsbAudioProbe, result: UsbAudioProbe.Result?, report: String?, pending: String?,
+                           copyStatus: String?, onCopy: (String) -> Unit) {
+    UsbCopyReport(report != null, copyStatus, onCopy) { probe.copyText(result) }
     val message = when {
         pending != null -> pending
         result == UsbAudioProbe.Result.Detached -> "USB device detached."

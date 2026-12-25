@@ -40,6 +40,11 @@ internal object NativeEngine {
  external fun usbClaimAudio(fd: Int, number: Int, detachAudio: Boolean): Int
  external fun usbReleaseAudio(fd: Int, number: Int): Int
  external fun usbRestoreAudio(fd: Int, number: Int): Int
+ // U4 test only. Run on a dedicated worker. The caller keeps the single FD alive.
+ external fun usbToneReset()
+ external fun usbToneRun(fd: Int, gainDb: Int): Int
+ external fun usbToneStop(detach: Boolean)
+ external fun usbToneStats(): IntArray
  external fun nativePause(): Int
  external fun nativeResume(): Int
  external fun nativeSeekToFrame(targetFrame: Long): Int

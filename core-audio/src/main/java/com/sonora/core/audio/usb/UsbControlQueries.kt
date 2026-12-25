@@ -51,6 +51,12 @@ internal object UsbControlQueries {
     // Leave successfully read controls in the session report even if a subsequent control stalls.
     fun appendUac1Feature(log: StringBuilder, controlInterface: Int, unit: UsbAudioFeatureUnit,
                           read: (UsbControlRead) -> ByteArray) {
+        appendUac1Feature(log, controlInterface, unit, readRange = true, read = read)
+    }
+
+    /** Returns the signed master volume in 1/256 dB when present. */
+    fun appendUac1Feature(log: StringBuilder, controlInterface: Int, unit: UsbAudioFeatureUnit,
+                          readRange: Boolean, read: (UsbControlRead) -> ByteArray): Int? {
         val index = entityIndex(controlInterface, unit.id)
         val master = unit.controls.firstOrNull() ?: 0
         with(log) {
@@ -70,14 +76,17 @@ internal object UsbControlQueries {
                     return raw
                 }
                 val current = volume(0x81, "GET_CUR")
+                if (!readRange) return current
                 val min = volume(0x82, "GET_MIN")
                 val max = volume(0x83, "GET_MAX")
                 val res = volume(0x84, "GET_RES")
                 check(min <= max && res > 0 && (current == Short.MIN_VALUE.toInt() || current in min..max)) {
                     "Invalid FU volume values"
                 }
+                return current
             } else append("\nNo master volume control")
         }
+        return null
     }
 
     /** UAC2 encodes direction in bmRequestType. CUR and RANGE use the same wValue/wIndex. */

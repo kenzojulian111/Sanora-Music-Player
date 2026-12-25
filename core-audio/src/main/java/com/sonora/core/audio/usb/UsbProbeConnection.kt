@@ -33,7 +33,7 @@ internal data class UsbSpeedMeasurement(val speed: UsbSpeed, val diagnostic: Str
 /** Count the app's FDs and separately those pointing to this device. Other app activity can change the total. */
 internal class UsbFdMonitor(private val path: String) {
     private val directory = File("/proc/self/fd")
-    private var available = true
+    @Volatile private var available = true
 
     fun observeOpen(fd: Int) {
         // A hidden procfs must never be reported as a successful zero-leak check.
