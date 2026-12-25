@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import com.sonora.BuildConfig
 import com.sonora.core.audio.*
 import com.sonora.core.audio.usb.UsbAudioDeviceInfo
+import com.sonora.core.audio.usb.UsbRatePlan
 import com.sonora.core.audio.usb.capabilitySummary
 import com.sonora.playback.PlaybackRuntime
 import com.sonora.playback.UsbAudioProbe
@@ -424,6 +425,7 @@ private fun UsbDescriptorPanel() {
                 OutlinedButton(onClick = { runProbe(device, true) }, enabled = idle,
                     modifier = Modifier.fillMaxWidth()) { Text("Test Open/Release 20x") }
                 if (BuildConfig.DEBUG && device in eligible) {
+                    Text(UsbRatePlan.sweepMessage(device), style = captionStyle)
                     UsbToneControls(device.attachmentId, enabled = idle && !playing,
                         running = tone.active && tone.deviceId == device.deviceId,
                         stopping = tone.stopping, onStop = manager::stopTone) { gainDb ->

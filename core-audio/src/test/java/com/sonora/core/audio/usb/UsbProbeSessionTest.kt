@@ -90,6 +90,16 @@ class UsbProbeSessionTest {
         assertFalse(report.contains("Mean per cycle · n/a"))
     }
 
+    @Test fun transientAuxiliaryDescriptorsAreReportedSeparatelyFromTheUsbDevice() {
+        var snapshot = 0
+        val report = runTest(count = {
+            val n = snapshot++
+            UsbFdCount(200 + n, 0, if (n == 3) 14 else 13, if (n == 10) 1 else 0)
+        }) { FakePort() }
+        assertTrue(report.contains("eventfd 13 → 13 · timerfd 0 → 0 · changed vs baseline after 2/20 cycles"))
+        assertTrue(report.contains("USB FD count stable after every close"))
+    }
+
     @Test fun permissionAndAttachmentAreCheckedBeforeOpening() {
         val denied = runTest(info.copy(hasPermission = false)) { throw AssertionError("Opened without permission") }
         assertTrue(denied.contains("FAIL · 0/20") && denied.contains("permission denied"))

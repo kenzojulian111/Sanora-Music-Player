@@ -1,5 +1,6 @@
 #include "feedback.h"
 #include "packet_sizer.h"
+#include "../../main/cpp/usb_packet_plan.h"
 #include "../../main/cpp/usb_tone_queue.h"
 
 #include <algorithm>
@@ -23,16 +24,73 @@ void testPacketSizing() {
     check(fullSpeed.Next(false, 0) == 192, "48 kHz stereo S16LE, 1 ms");
     check(highSpeed.Next(false, 0) == 24, "48 kHz stereo S16LE, 125 us");
 
-    libuac::PacketSizer fractional{44100, 1000, 4, 384};
-    int totalBytes = 0;
-    for (int i = 0; i < 10000; ++i) {
-        const int bytes = fractional.Next(false, 0);
-        check(bytes == 176 || bytes == 180, "44.1 kHz packet size");
-        totalBytes += bytes;
-    }
-    check(totalBytes == 441000 * 4 && fractional.remainder == 0, "fractional rate total");
     libuac::PacketSizer limited{48000, 1000, 4, 191};
     check(limited.Next(false, 0) == 188 && limited.clamp_count == 1, "whole-frame clamp");
+}
+
+using sonora::uac::PacketPlan;
+using sonora::uac::PacketSpeed;
+
+void testPacketMatrix() {
+    // Synthetic descriptors only. Compute the reference from elapsed microseconds
+    // independently of PacketSizer's integer remainder and packet-rate inputs.
+    for (auto speed : {PacketSpeed::Full, PacketSpeed::High}) {
+        const bool full = speed == PacketSpeed::Full;
+        const int capacity = full ? 1023 : 1024;
+        for (int interval = 1; interval <= 16; ++interval) {
+            const auto us = (full ? 1000LL : 125LL) << (interval - 1);
+            for (int rate : {44100, 48000, 88200, 96000, 176400, 192000}) {
+                for (int subslot : {2, 3, 4}) {
+                    const int stride = 2 * subslot;
+                    const auto peak = ((us * rate + 999999) / 1000000) * stride;
+                    auto plan = PacketPlan::create(speed, interval, capacity, rate, subslot, {rate});
+                    check(plan.has_value() == (peak <= capacity), "endpoint bandwidth admission");
+                    if (!plan) continue;
+                    check(plan->peakBytes == peak && plan->capacityBytes == capacity &&
+                          plan->packetsPerSecond * us == 1000000 && plan->frameBytes == stride,
+                          "stereo cadence, stride and capacity");
+                    check(!PacketPlan::create(speed, interval, plan->peakBytes - 1, rate, subslot, {rate}),
+                          "refuse one byte short before streaming");
+                    long long frames = 0;
+                    for (int n = 1; n <= 16000; ++n) {
+                        const int bytes = plan->nextBytes();
+                        check(bytes > 0 && bytes <= peak && bytes % stride == 0, "whole PCM frames only");
+                        frames += bytes / stride;
+                        check(frames == n * us * rate / 1000000, "exact frame count after every packet");
+                    }
+                    check(frames * 1000000 == 16000 * us * rate, "zero cumulative drift after 16000 packets");
+                }
+            }
+        }
+    }
+}
+
+void testPacketGuards() {
+    constexpr auto fs = PacketSpeed::Full, hs = PacketSpeed::High;
+    auto ab13x = PacketPlan::create(fs, 1, 384, 48000, 2, {48000});
+    check(ab13x && ab13x->nextBytes() == 192 && ab13x->capacityBytes == 384, "AB13X 192-byte payload");
+    check(!PacketPlan::create(fs, 1, 384, 44100, 2, {48000}) &&
+          !PacketPlan::create(fs, 1, 384, 96000, 2, {48000}) &&
+          !PacketPlan::create(fs, 1, 384, 48000, 2, {}), "capacity alone cannot authorize a rate");
+    auto fraction = PacketPlan::create(fs, 1, 180, 44100, 2, {48000, 44100});
+    check(fraction.has_value(), "exact capacity for fractional carry");
+    for (int i = 1; i <= 10; ++i) {
+        check(fraction->nextBytes() == (i == 10 ? 180 : 176), "nine 44-frame packets then one 45-frame packet");
+    }
+    check(!PacketPlan::create(PacketSpeed::Unknown, 1, 384, 48000, 2, {48000}), "unknown speed");
+    for (int interval : {-1, 0, 17, 32})
+        check(!PacketPlan::create(hs, interval, 384, 48000, 2, {48000}), "invalid bInterval");
+    for (int slot : {-1, 0, 1, 5})
+        check(!PacketPlan::create(fs, 1, 384, 48000, slot, {48000}), "invalid subslot");
+    for (int rate : {-1, 0, 44099, 192001})
+        check(!PacketPlan::create(hs, 1, 384, rate, 2, {rate}), "invalid rate");
+    check(!PacketPlan::create(fs, 1, 1024, 48000, 2, {48000}) &&
+          !PacketPlan::create(fs, 1, 0x0c00, 48000, 2, {48000}), "FS transaction limit");
+    for (int raw : {-1, 0, 1025, 0x0a00, 0x12aa, 0x1c00, 0x2400})
+        check(!PacketPlan::create(hs, 1, raw, 48000, 2, {48000}), "invalid HS wMaxPacketSize");
+    auto multi = PacketPlan::create(hs, 1, 0x1400, 192000, 4, {192000});
+    check(multi && multi->capacityBytes == 3072 && multi->nextBytes() == 192 &&
+          !PacketPlan::create(hs, 2, 0x1400, 192000, 4, {192000}), "HS high-bandwidth transaction bits");
 }
 
 void testFeedback() {
@@ -244,6 +302,8 @@ void testToneQueue() {
 
 int main() {
     testPacketSizing();
+    testPacketMatrix();
+    testPacketGuards();
     testFeedback();
     testToneGain();
     testToneDurationAndStop();

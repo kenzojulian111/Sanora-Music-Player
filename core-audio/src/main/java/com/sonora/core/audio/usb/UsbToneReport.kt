@@ -44,6 +44,7 @@ internal class UsbToneCounters(raw: IntArray) {
         appendLine("URB submitted $submitted · completed $completed · errors $errors · cancelled $cancelled")
         appendLine("${if (finished) "Unreaped at close" else "In flight"} $pending · XRuns $xruns · underruns $underruns")
         appendLine("Process FD ${before?.total ?: "?"} → ${now?.total ?: "?"} · USB FD ${before?.device ?: "?"} → ${now?.device ?: "?"}")
+        if (before != null && now != null) appendLine(before.auxiliaryDelta(now))
         if (finished && !fdOk) appendLine(if (before == null || now == null) "FD check unavailable" else "USB FD count changed")
         if (discardError != 0) appendLine("DISCARDURB errno=${-discardError}")
         if (fifo > 0) appendLine("SCHED_FIFO priority 1")

@@ -134,7 +134,9 @@ internal class UsbProbeSession(private val port: UsbProbePort) : Closeable {
     }
 }
 
-internal data class UsbFdCount(val total: Int, val device: Int)
+internal data class UsbFdCount(val total: Int, val device: Int, val event: Int = 0, val timer: Int = 0) {
+    fun auxiliaryDelta(after: UsbFdCount) = "eventfd $event → ${after.event} · timerfd $timer → ${after.timer}"
+}
 
 internal object UsbOpenReleaseTest {
     const val CYCLES = 20
@@ -150,6 +152,7 @@ internal object UsbOpenReleaseTest {
         val before = snapshot()
         var after = before
         var completed = 0
+        var auxiliaryChanges = 0
         var elapsed = 0L
         var failure: String? = null
         val samples = linkedMapOf<String, Int>()
@@ -174,6 +177,7 @@ internal object UsbOpenReleaseTest {
                 }
                 guard()
                 check(before == null || after?.device == before.device) { "USB FD count changed or unavailable after close" }
+                if (before != null && (after?.event != before.event || after?.timer != before.timer)) auxiliaryChanges++
                 elapsed += duration
                 completed++
                 progress(completed)
@@ -194,6 +198,7 @@ internal object UsbOpenReleaseTest {
             appendLine("Mean per cycle · $mean")
             if (before != null && last != null) {
                 appendLine("FD process ${before.total} → ${last.total} · USB device ${before.device} → ${last.device}")
+                appendLine("${before.auxiliaryDelta(last)} · changed vs baseline after $auxiliaryChanges/$completed cycles")
                 appendLine(when {
                     before.device != last.device -> "USB FD mismatch · possible leak"
                     completed == CYCLES -> "USB FD count stable after every close"

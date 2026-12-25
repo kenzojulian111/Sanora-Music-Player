@@ -22,7 +22,10 @@ Hasil berlaku untuk worktree `feat/direct-usb-uac` di commit awal `b63cb1505eaaf
 | U4 | 2026-12-25 | Simulasi MSVC x64 dan Android arm64 | 1.0 | 440 Hz / 48 kHz / S16LE stereo | 8 × 8, 192 B/paket | 60 dtk simulasi | 0 pada simulasi normal | PASS | 60.000 paket, 7.500 URB, stop, kegagalan dan cabut simulasi. Tanpa I/O USB. |
 | U4 | 2026-12-25 | Fixture dan simulasi | 1.0 | Kontrol EP, FU, sesi, laporan | — | 11 dtk build | — | PASS | 385/385 tes JVM. Build debug standar dan verifikasi diff berhasil. |
 | U4 | 2026-12-25 | 2312DRA50G | — | APK QA arm64-v8a | — | 9 dtk build | — | PASS | Instalasi terisolasi dan SHA-256 terverifikasi. |
-| U4 | 2026-12-25 | AB13X (001F:0B21) | 1.0 | 440 Hz / −40 dB | 8 × 8 | — | — | — | Menunggu tes fisik 60 detik, Stop dan cabut mendadak. Lepas IEM sebelum menekan tes. |
+| U4 | 2026-12-25 | AB13X (001F:0B21) | 1.0 | 440 Hz / −40 dB | 8 × 8 | 60.000 s | 0 / 0 | PASS | 7500/7500 URB, USB FD 0 → 0. Kualitas audio dikonfirmasi pengguna. |
+| U4 | 2026-12-25 | AB13X (001F:0B21) | 1.0 | Stop manual | 8 × 8 | 25.140 s | — | PASS | 3143/3143 URB, unreaped 0, USB FD 0 → 0. |
+| U4 | 2026-12-25 | AB13X (001F:0B21) | 1.0 | Cabut saat nada | — | — | — | PASS | Konfirmasi manual pengguna, tidak ada Copy Report terpisah. |
+| U5 | 2026-12-25 | Fixture FS/HS | 1.0 | 44,1–192 kHz, 2/3/4 byte | 16.000 paket per kasus valid | Sintetis | Drift 0 | PASS unit/native | Uji fisik multi-rate menunggu DAC kedua di U14. |
 
 ## Keputusan U1 dan persiapan U2 · 25 Desember 2026
 
@@ -99,11 +102,24 @@ Checkpoint kode U3 `bf0853d25131481172da0bc979e9f2272cde7a45`. Hasil dari lapora
 - `sonora_uac_tests` lulus di Windows MSVC x64 dan pada HP Android arm64. Simulasi meliputi nilai setiap sampel stereo 60 detik, batas gain, fase, ramp, Stop saat startup dan streaming, kegagalan submit/reap, antrean macet, worker terlambat, pembatalan dan cabut. Tidak ada akses USB ke DAC dalam tes tersebut.
 - `./gradlew.bat :app:assembleDebug -PisolatedQa=true` menghasilkan `app/build/outputs/apk/uac-u4/SONORA-U4-test.apk`. Tanda tangan cocok dengan U3. Instalasi ADB nirkabel memperbarui `com.sonora.streamingqa` saja. SHA-256 lokal dan terpasang `95A0B90E45872F172A05B31097EB3E983A94D2559BB37D2B79B27ACC02382899`. Lokasi paket harian `com.sonora` tetap sama. Aplikasi dan nada tidak dijalankan saat pemasangan.
 
-### Gate U4 · menunggu pengujian fisik pengguna
+### Gate U4 · PASS fisik, ditutup pengguna
+
+- Build 73a0637, 440 Hz pada −40 dB dengan ramp 20 ms. Full-Speed (GET_SPEED=2, CONNINFO_EX.speed=2, CONNECTINFO.slow=0), 48000 Hz S16LE stereo, 192 B/paket setiap 1 ms. Elapsed 60.000 / 60 s, submitted/completed 7500/7500, errors 0, cancelled 0, unreaped 0, XRuns 0, underruns 0. SCHED_FIFO errno=1, nice −19 OK.
+- IF 1 dan IF 0 semula memakai snd-usb-audio. IF 1 alt=1, EP 0x03 SET_CUR dan GET_CUR 48000 Hz [80 BB 00] berhasil. FU 2 master CN=0x00 IF 0 mute=false [00], volume 0.0 dB (raw=0) [00 00]. IF 1 alt=0 restored, IF 0/1 dilepas dan FD ditutup. USB FD 0 → 0, FD proses 201 → 221.
+- Stop manual setelah 25.140 s, 3143/3143 URB, unreaped 0, USB FD 0 → 0, FD proses 247 → 182. Suara dan hot-unplug lulus berdasarkan konfirmasi manual pengguna. Tidak ada angka URB untuk run cabut.
+- Tiga sampel pascates dari proses QA yang sama via ADB menunjukkan 178 FD, 0 USB, 13 eventfd, 0 timerfd, 12 socket dan 2 pipe di setiap sampel. U4 memakai poll pada FD pinjaman, tanpa dup, eventfd atau timerfd milik transport. Penghitungan akhir mencakup seluruh proses sebelum worker dan monitor selesai. Dua run tidak menunjukkan kenaikan konsisten. Asal persis tambahan 20 FD tidak dapat dipastikan dari hitungan agregat. Uji berikutnya mencatat eventfd dan timerfd terpisah.
+
+#### Prosedur pengulangan U4
 
 1. **Lepas IEM dari telinga sebelum setiap tes.** Di QA → Audio Pipeline → Raw, hubungkan AB13X, jalankan Probe dan beri izin bila diminta. Pastikan gain −40 dB. Tekan **Test 440Hz Sine (60s)** sekali. Hentikan jika ada kejanggalan.
 2. Setelah 60 detik, simpan **Copy Report**. Periksa 7.500 URB selesai, nol error, XRun, underrun dan URB tertinggal, serta FD USB kembali ke awal. Laporkan bunyi putus, click, pop atau distorsi secara terpisah. Status Transport PASS tidak memverifikasi keluaran analog.
 3. Dalam dua percobaan terpisah, tekan **Stop** di tengah nada lalu uji cabut kabel di tengah nada. Simpan masing-masing laporan sebelum memulai tes berikutnya. Periksa tidak ada hang atau crash, pemulihan setelah pasang ulang dan tren FD proses. Tunggu hasil dan persetujuan pengguna sebelum U5.
+
+## U5 — Perencanaan paket dan pergantian rate
+
+Pada 576 kombinasi kecepatan, interval, rate dan ukuran subslot, 102 lolos batas kapasitas. Total 1.632.000 paket tanpa drift, termasuk pola FS 9 × 44 + 1 × 45. Pengujian mencakup penolakan rate di luar descriptor dan 30 pergantian sintetis dengan fade, drain, alt 0, SET/GET, alt aktif dan fade masuk. Urutan ini belum diuji pada perangkat multi-rate. Raw menjelaskan batas tunggal AB13X 48000 Hz.
+
+`./gradlew.bat testDebugUnitTest assembleDebug` lulus (134 core + 259 app). MSVC dan executable arm64 Android lulus tanpa mengakses DAC. Pemeriksaan diff lulus.
 
 ## Catatan reproduksi U1
 

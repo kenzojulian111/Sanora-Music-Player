@@ -44,17 +44,23 @@ internal class UsbFdMonitor(private val path: String) {
         if (!available) return null
         val names = directory.list() ?: return null
         var device = 0
+        var event = 0
+        var timer = 0
         var total = 0
         for (name in names) {
             try {
-                if (Os.readlink("/proc/self/fd/$name") == path) device++
+                when (Os.readlink("/proc/self/fd/$name")) {
+                    path -> device++
+                    "anon_inode:[eventfd]" -> event++
+                    "anon_inode:[timerfd]" -> timer++
+                }
                 total++
             } catch (e: ErrnoException) {
                 // The enumeration directory itself and unrelated transient FDs can close before readlink.
                 if (e.errno != OsConstants.ENOENT) return null
             }
         }
-        return UsbFdCount(total, device)
+        return UsbFdCount(total, device, event, timer)
     }
 }
 
