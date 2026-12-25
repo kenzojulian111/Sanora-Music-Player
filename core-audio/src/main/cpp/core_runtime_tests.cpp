@@ -28,6 +28,7 @@ static ssize_t preadForTest(int fd,void* data,size_t length,off_t offset) {
 #include "usb_iso_out.h"
 #undef FLAC__stream_decoder_init_stream
 #undef pread
+#include "../../test/cpp/usb_music_flac_tests.h"
 #include <vector>
 #include <fcntl.h>
 #include <dirent.h>
@@ -187,6 +188,7 @@ void runUsbSizerVectors() {
  require(s.measuredPerPacketQ16()==before,"zero feedback is ignored");
 }
 int main(int argc,char** argv) {
+ if(argc==2 && std::strcmp(argv[1],"--usb-music")==0) return testMusicFlac();
  require(argc==4,"three FLAC fixtures required");
  runUsbSizerVectors();
  const auto fds=fdCount(),tasks=taskCount();

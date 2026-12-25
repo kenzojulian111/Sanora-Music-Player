@@ -79,7 +79,7 @@ public:
         // be taken just because the filters are flat.
         return pending.load() || b.count || b.preamp!=1 || b.dry!=1 || gain!=1 || noise || bypass.load();
     }
-    void write(double value, uint8_t* dst, int ch) {
+    double processSample(double value, int ch) {
         value *= gain;
         if(!ch) {
             compare=std::clamp(compare+(bypass.load()?step:-step),0.,1.);
@@ -90,7 +90,10 @@ public:
         }
         const int i=active.load();
         const double a=banks[i].process(value,ch,compare);
-        value=mix>0 ? a*(1-mix)+banks[1-i].process(value,ch,compare)*mix : a;
+        return mix>0 ? a*(1-mix)+banks[1-i].process(value,ch,compare)*mix : a;
+    }
+    void write(double value, uint8_t* dst, int ch) {
+        value=processSample(value,ch);
         if (width == -4) {
             const float f = static_cast<float>(std::clamp(value, -1., 1.));
             std::memcpy(dst, &f, sizeof(f));

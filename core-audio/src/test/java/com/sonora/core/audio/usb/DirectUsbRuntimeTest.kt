@@ -1,0 +1,178 @@
+package com.sonora.core.audio.usb
+
+import com.sonora.core.audio.SourceStreamInfo
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
+import org.junit.Test
+
+class DirectUsbRuntimeTest {
+    private val raw = ab13xDescriptors()
+    private val descriptors = UsbAudioDescriptorParser.parse(raw)
+    private val dac = UsbAudioDeviceInfo(
+        7, 0x001F, 0x0B21, null, null, null, true, descriptors, UsbSpeed.FULL,
+        attachmentId = 41L, read = UsbDescriptorRead.Ready(raw),
+    )
+    private val source = SourceStreamInfo(48_000, 16, 2, mimeType = "audio/flac")
+    private val policy = UsbRoutePolicy()
+
+    @Test fun physicalDetachIsScopedToTheOwnerIncludingAnEarlyUsbfsError() {
+        assertTrue(playbackDetached(41, 41, null, false))
+        assertTrue(playbackDetached(41, null, 41, true))
+        assertFalse(playbackDetached(41, 42, 41, true))
+        assertFalse(playbackDetached(41, null, 41, false))
+        assertFalse(playbackDetached(41, null, null, true))
+    }
+
+    @Test fun defaultPolicySelectsOnlyOnePermittedPlaybackDevice() {
+        val second = dac.copy(deviceId = 8, attachmentId = 42L)
+        val mic = second.copy(descriptors = descriptors.copy(streams = descriptors.captureStreams))
+        assertNull(policy.target(emptyList()))
+        assertNull(policy.target(listOf(mic)))
+        assertSame(dac, policy.target(listOf(mic, dac)))
+        assertSame(dac, policy.target(listOf(dac, second.copy(hasPermission = false))))
+        assertNull(policy.target(listOf(dac, second)))
+        assertNull(policy.target(listOf(second, dac)))
+    }
+
+    @Test fun cachedDescriptorsCannotBypassPermissionOrAnIncompleteProbe() {
+        val pending = listOf(
+            UsbDescriptorRead.Idle, UsbDescriptorRead.WaitingForPermission, UsbDescriptorRead.Denied,
+            UsbDescriptorRead.Reading, UsbDescriptorRead.Failed, UsbDescriptorRead.Empty, UsbDescriptorRead.Ready(byteArrayOf()),
+        )
+        for (device in pending.map { dac.copy(read = it) } + dac.copy(hasPermission = false)) {
+            assertNull(policy.target(listOf(device)))
+            assertNull(policy.plan(device, source))
+        }
+    }
+
+    @Test fun aFailedAttachmentRemainsBlockedUntilReplugEvenIfTheDeviceIdIsReused() {
+        val failed = policy.copy(failed = dac.attachmentId)
+        val refreshed = dac.copy(read = UsbDescriptorRead.Ready(raw.copyOf()))
+        assertNull(failed.target(listOf(refreshed)))
+        assertNull(failed.plan(refreshed, source))
+        assertEquals(policy.routeId(listOf(dac)), failed.routeId(listOf(refreshed)))
+        assertThrows(UsbOutputBlocked::class.java) { failed.select(listOf(refreshed), source) }
+        val replugged = refreshed.copy(attachmentId = 42L)
+        assertSame(replugged, failed.target(listOf(replugged)))
+        assertEquals(48_000, failed.plan(replugged, source)?.rateHz)
+        assertNull(failed.plan(replugged.copy(hasPermission = false), source))
+    }
+
+    @Test fun killSwitchBlocksSelectionAndPlanningUntilEnabledAgain() {
+        val disabled = policy.copy(enabled = false)
+        assertNull(disabled.target(listOf(dac)))
+        assertNull(disabled.plan(dac, source))
+        val initial = DirectUsbRuntime.status.value
+        try {
+            DirectUsbRuntime.setEnabled(false)
+            assertFalse(DirectUsbRuntime.status.value.enabled)
+            assertNull(DirectUsbRuntime.plan(dac, source))
+            DirectUsbRuntime.setEnabled(true)
+            assertEquals(48_000, DirectUsbRuntime.plan(dac, source)?.rateHz)
+        } finally {
+            DirectUsbRuntime.setEnabled(initial.enabled)
+        }
+    }
+
+    @Test fun freshSessionsUseSafeGainAndStaleCallbacksCannotActivateAnIdleSink() {
+        val fresh = DirectUsbStatus()
+        assertTrue(fresh.enabled)
+        assertFalse(fresh.active)
+        assertFalse(fresh.busy)
+        assertEquals(-35, fresh.gainDb)
+        assertEquals(-35, DirectUsbStatus(sessionId = 2L, busy = true).gainDb)
+        val idle = DirectUsbRuntime.status.value
+        assertFalse(idle.busy)
+        DirectUsbRuntime.setGainDb(idle.sessionId, 0)
+        DirectUsbRuntime.setGainDb(idle.sessionId + 1, -10)
+        DirectUsbRuntime.update(idle.sessionId, "stale stream")
+        DirectUsbRuntime.finish(idle.sessionId, "stale failure", failed = true)
+        assertEquals(idle, DirectUsbRuntime.status.value)
+    }
+
+    @Test fun ab13xBlocksBothDirectionsOfRateConversionWithoutPoisoningTheNextTrack() {
+        for (hz in listOf(8000, 32_000, 44_100, 88_200, 96_000, 176_400, 192_000)) {
+            val input = source.copy(sampleRate = hz)
+            assertNull(policy.plan(dac, input))
+            val refusal = assertThrows(UsbOutputBlocked::class.java) { policy.select(listOf(dac), input) }
+            assertTrue(refusal.message!!.contains("$hz Hz"))
+            assertTrue(refusal.message!!.contains("DAC 48000 Hz"))
+        }
+        assertEquals(48_000, policy.select(listOf(dac), source)?.choice?.rateHz)
+    }
+
+    @Test fun attachedOutputReservesTheRouteBeforePermissionAndAfterErrorsButNotForMicOnly() {
+        val pending = dac.copy(hasStreamingOut = true, hasPermission = false,
+            read = UsbDescriptorRead.Idle, descriptors = UsbAudioDescriptorSet())
+        val capture = dac.copy(descriptors = descriptors.copy(streams = descriptors.captureStreams))
+        assertNull(policy.select(emptyList(), source))
+        assertNull(policy.select(listOf(capture), source))
+        assertNull(policy.copy(enabled = false).select(listOf(dac), source))
+        assertNull(policy.copy(enabled = false).routeId(listOf(dac)))
+        assertEquals(-41L, policy.routeId(listOf(pending)))
+        assertEquals(41L, policy.routeId(listOf(dac)))
+        for (device in listOf(pending, pending.copy(read = UsbDescriptorRead.Denied),
+            pending.copy(hasPermission = true, read = UsbDescriptorRead.Reading),
+            pending.copy(hasPermission = true, read = UsbDescriptorRead.Failed),
+            dac.copy(speed = UsbSpeed.UNKNOWN))) {
+            assertTrue(policy.requiresDirect(listOf(device)))
+            assertThrows(UsbOutputBlocked::class.java) { policy.select(listOf(device), source) }
+        }
+        assertThrows(UsbOutputBlocked::class.java) { policy.select(listOf(dac, dac.copy(attachmentId = 42L)), source) }
+    }
+
+    @Test fun ab13xPlansStereoS16OnlyAt48k() {
+        for (input in listOf(source, source.copy(bitsPerSample = 24), source.copy(channels = 1))) {
+            val selected = requireNotNull(policy.plan(dac, input))
+            assertEquals(48_000, selected.rateHz)
+            assertEquals(UsbPcmFormat.S16LE, UsbPcmFormat.from(selected.format))
+            assertEquals(2, selected.format.channels)
+            assertEquals(1, selected.stream.interfaceNumber)
+            assertEquals(1, selected.stream.altSetting)
+            assertEquals(0x03, selected.stream.endpointAddress)
+        }
+    }
+
+    // Keep the raw and parsed snapshots consistent. The alternate PID denotes a synthetic UAC1 DAC.
+    private fun synthetic(speed: UsbSpeed = UsbSpeed.FULL, adjust: ByteArray.() -> Unit): UsbAudioDeviceInfo {
+        val bytes = raw.copyOf().apply {
+            this[10] = 9
+            this[11] = 0
+            adjust()
+        }
+        return dac.copy(productId = 9, speed = speed, descriptors = UsbAudioDescriptorParser.parse(bytes),
+            read = UsbDescriptorRead.Ready(bytes))
+    }
+
+    @Test fun anotherDacCanSelectNativePacked24At96kButCannotInventAFallbackRate() {
+        val packed = synthetic {
+            // Type I 3-byte slot, 24 valid bits, one discrete rate 0x017700. Max packet 576 B.
+            byteArrayOf(3, 24, 1, 0, 0x77, 1).copyInto(this, 0x89)
+            byteArrayOf(0x40, 2).copyInto(this, 0x93)
+        }
+        val choice = requireNotNull(policy.plan(packed, source.copy(96_000, 24)))
+        assertEquals(96_000, choice.rateHz)
+        assertEquals(UsbPcmFormat.S24_3LE, UsbPcmFormat.from(choice.format))
+        assertNull(policy.plan(packed, source.copy(sampleRate = 44_100)))
+        assertNull(policy.plan(packed, source))
+    }
+
+    @Test fun onlySupportedHostCadencesAreEligibleForStreaming() {
+        assertNull(policy.plan(dac.copy(speed = UsbSpeed.UNKNOWN), source))
+        assertNull(policy.plan(dac.copy(speed = UsbSpeed.LOW), source))
+        assertNull(policy.target(listOf(dac.copy(speed = UsbSpeed.HIGH))))
+        assertNull(policy.plan(synthetic { this[0x95] = 2 }, source))
+        val high = synthetic(UsbSpeed.HIGH) { this[0x95] = 4 }
+        assertEquals(4, policy.plan(high, source)?.stream?.interval)
+        assertNull(policy.plan(synthetic(UsbSpeed.HIGH) { this[0x95] = 5 }, source))
+    }
+
+    @Test fun unsupportedDecoderInputsCannotOpenAUsbStream() {
+        for (rate in listOf(0, 7_999, 192_001, 384_000)) assertNull(policy.plan(dac, source.copy(sampleRate = rate)))
+        for (channels in listOf(0, 3, 6)) assertNull(policy.plan(dac, source.copy(channels = channels)))
+    }
+}

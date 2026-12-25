@@ -794,7 +794,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
       }
       Box(Modifier.weight(1f), contentAlignment=Alignment.Center) { SymbolButton(Symbol.Queue,"Up Next queue",{section=3}) }
      }
-     val outputLabel = if (signal.activeDevice() != null) signal.outputName() else "• Output unverified"
+     val outputLabel = if (signal.usbOpen || signal.activeDevice() != null) signal.outputName() else "• Output unverified"
      Text(if (videoEngine != null) "$outputLabel · Media3 (not Direct USB)" else outputLabel, Modifier.align(Alignment.CenterHorizontally).clickable { section=4 }.padding(horizontal=8.dp),
       style=MaterialTheme.typography.labelSmall, color=muted, maxLines=1, overflow=TextOverflow.Ellipsis)
     }

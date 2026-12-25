@@ -28,14 +28,14 @@ class UsbRatePlanTest {
         val port = FakePort()
         for (rate in listOf(44_100, 88_200, 96_000, 176_400, 192_000)) {
             assertFalse(UsbRatePlan.supports(device, rate))
-            assertEquals(48_000, UsbRatePlan.choose(device, rate)?.rateHz)
+            assertNull(UsbRatePlan.choose(device, rate))
             assertThrows(IllegalArgumentException::class.java) { UsbRatePlan.switch(device, 48_000, rate, port) }
         }
         assertThrows(IllegalArgumentException::class.java) { UsbRatePlan.switch(device, 48_000, 48_000, port) }
         assertTrue(port.events.isEmpty())
     }
 
-    @Test fun exactChoiceBeats48kFallbackAndRemainsBoundToItsOwnAlternateSetting() {
+    @Test fun exactChoiceRemainsBoundToItsOwnAlternateSetting() {
         val alt2 = rates(88_200, 96_000, 176_400, 192_000).copy(altSetting = 2, maxPacketSize = 768)
         val info = synthetic(rates(44_100, 48_000), alt2)
         for (rate in listOf(44_100, 48_000, 88_200, 96_000, 176_400, 192_000)) {
@@ -47,6 +47,15 @@ class UsbRatePlanTest {
         assertNull(UsbRatePlan.choose(synthetic(rates(44_100)), 96_000))
         assertNull(UsbRatePlan.choose(device, 0))
         assertFalse(UsbRatePlan.sweepMessage(info).contains("hanya"))
+    }
+
+    @Test fun precisionSelectionNeverTradesTheSourceClockForAnAlternateFormat() {
+        val packed = out.copy(altSetting = 2, formats = listOf(pcm.copy(subslotSize = 3, bitResolution = 24)))
+        val info = synthetic(out, packed)
+        assertEquals(2, UsbRatePlan.choose(info, 48_000, 24)?.stream?.altSetting)
+        assertEquals(1, UsbRatePlan.choose(info, 48_000, 16)?.stream?.altSetting)
+        assertNull(UsbRatePlan.choose(info, 44_100, 24))
+        assertNull(UsbRatePlan.choose(info, 96_000, 16))
     }
 
     @Test fun continuousRangesAreBoundedAndTheLargestPacketMustFit() {

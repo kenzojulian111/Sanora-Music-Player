@@ -15,14 +15,15 @@ internal data class UsbProbeTarget(
     val readEndpoint get() = clock == null && ((stream.classEndpoint?.attributes ?: 0) and 1) != 0
 
     companion object {
-        fun select(d: UsbAudioDescriptorSet): UsbProbeTarget {
+        fun select(d: UsbAudioDescriptorSet, selected: UsbAudioStream? = null): UsbProbeTarget {
             require(d.device?.configurationCount == 1 && d.configurations.size == 1) { "Expected one USB configuration" }
             val ac = requireNotNull(d.control) { "Missing AudioControl descriptor" }
             require(ac.interfaceNumber >= 0 && ac.bcdADC == ac.version && ac.version in listOf(0x0100, 0x0200)) {
                 "Requires an unambiguous UAC1 or UAC2 AudioControl interface"
             }
             val stream = d.playbackStreams.firstOrNull { s ->
-                s.altSetting > 0 && s.endpointAddress in 1..15 && (d.isUac2 || s.formatTag == 1) &&
+                (selected == null || s == selected) && s.altSetting > 0 &&
+                    s.endpointAddress in 1..15 && (d.isUac2 || s.formatTag == 1) &&
                     s.interfaceNumber != ac.interfaceNumber && d.interfaces.any {
                         it.number == s.interfaceNumber && it.alternateSetting == s.altSetting &&
                             it.interfaceClass == 1 && it.subclass == 2

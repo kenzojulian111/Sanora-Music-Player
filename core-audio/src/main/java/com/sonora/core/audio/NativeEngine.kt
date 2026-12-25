@@ -40,11 +40,16 @@ internal object NativeEngine {
  external fun usbClaimAudio(fd: Int, number: Int, detachAudio: Boolean): Int
  external fun usbReleaseAudio(fd: Int, number: Int): Int
  external fun usbRestoreAudio(fd: Int, number: Int): Int
- // U4 test only. Run on a dedicated worker. The caller keeps the single FD alive.
+ // U4 test and U7 music use one queue under a shared USB lease. Only usbToneRun generates the test tone.
  external fun usbToneReset()
  external fun usbToneRun(fd: Int, gainDb: Int): Int
  external fun usbToneStop(detach: Boolean)
  external fun usbToneStats(): IntArray
+ external fun usbMusicPrepare(session: Long, endpoint: Int, highSpeed: Boolean, interval: Int,
+     maxPacketSize: Int, rate: Int, subslot: Int, bits: Int, replayGain: Double): Boolean
+ external fun usbMusicRun(session: Long, fd: Int): Int
+ external fun usbMusicGain(db: Int)
+ external fun usbMusicFinish(session: Long)
  external fun nativePause(): Int
  external fun nativeResume(): Int
  external fun nativeSeekToFrame(targetFrame: Long): Int

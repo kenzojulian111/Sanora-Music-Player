@@ -3,6 +3,9 @@
 #include "usb_tone_generator.h"
 #include <atomic>
 #include <cerrno>
+#include <cstdint>
+#include <limits>
+#include <type_traits>
 
 namespace sonora::uac {
 
@@ -22,6 +25,10 @@ struct ToneStats {
 
 constexpr int kToneSlots = 8;
 constexpr int kTonePackets = 8;
+// Up to one 8 ms transfer at 8,000 packets/s. Even at 192 kHz stereo
+// with 4-byte subslots it fits in 12,288 bytes plus fractional carry.
+constexpr int kMaxPackets = 64;
+constexpr int kTransferBytes = 16 * 1024;
 struct ToneCompletion {
     int slot = -1;
     int status = 0;
@@ -31,13 +38,17 @@ struct ToneCompletion {
 
 // Transport::reap returns 1 for an owned completion, 0 for no progress or a
 // negative errno. No allocation, blocking reap, logging or JNI on this path.
-template<class Transport>
-int runToneQueue(Transport& io, ToneGenerator& tone, ToneStats& stats) {
+template<class Transport, class Generator, bool music = !std::is_same_v<Generator, ToneGenerator>>
+int runIsoQueue(Transport& io, Generator& tone, ToneStats& stats, int cadence) {
+    if (cadence < 1000 || cadence > 8000 || cadence % 1000 != 0) return -EINVAL;
+    const int batch = kTonePackets * cadence / 1000;
     int packets[kToneSlots]{};
+    uint64_t frames[kToneSlots]{};
+    uint64_t elapsedPackets = 0;
     int pending = 0;
     const auto start = io.nowMs();
     auto lastProgress = start;
-    auto deadline = start + 62000;
+    int64_t deadline = music ? std::numeric_limits<int64_t>::max() : start + 62000;
     bool stopping = false;
     auto accept = [&](const ToneCompletion& c) {
         if (c.slot < 0 || c.slot >= kToneSlots || !packets[c.slot]) {
@@ -58,7 +69,9 @@ int runToneQueue(Transport& io, ToneGenerator& tone, ToneStats& stats) {
             return c.status ? c.status : -EIO;
         }
         ++stats.completed;
-        stats.elapsedMs += count;  // Exactly one completed FS packet per millisecond.
+        elapsedPackets += count;
+        stats.elapsedMs = static_cast<int>(elapsedPackets * 1000 / cadence);
+        if constexpr (music) tone.complete(frames[c.slot]);
         return 0;
     };
     auto stream = [&]() -> int {
@@ -80,10 +93,30 @@ int runToneQueue(Transport& io, ToneGenerator& tone, ToneStats& stats) {
                 if (packets[i]) continue;
                 int count = 0;
                 uint8_t* dst = io.buffer(i);
-                while (count < kTonePackets && !tone.done()) {
-                    if (tone.renderPacket(dst) != ToneGenerator::kPacketBytes) return -EINVAL;
-                    dst += ToneGenerator::kPacketBytes;
+                int length = 0;
+                uint64_t first = 0;
+                if constexpr (music) first = tone.renderedSourceFrames();
+                while (count < batch && !tone.done()) {
+                    if constexpr (music) {
+                        if (length + tone.peakBytes() > kTransferBytes) return -EOVERFLOW;
+                    }
+                    const int bytes = tone.renderPacket(dst + length);
+                    if constexpr (music) {
+                        if (!bytes && tone.done()) break;
+                        if (bytes <= 0 || bytes > tone.peakBytes()) return -EIO;
+                        io.setLength(i, count, bytes);
+                    } else if (bytes != ToneGenerator::kPacketBytes) return -EINVAL;
+                    length += bytes;
                     ++count;
+                }
+                if (!count) break;
+                if constexpr (music) {
+                    frames[i] = tone.renderedSourceFrames() - first;
+                    const int misses = tone.underruns();
+                    if (misses > stats.underruns.load()) {
+                        stats.underruns = misses;
+                        stats.xruns = misses;
+                    }
                 }
                 const int signal = stats.stop.load();
                 if (signal == 2) return -ENODEV;
@@ -131,6 +164,11 @@ int runToneQueue(Transport& io, ToneGenerator& tone, ToneStats& stats) {
     }
     // Any unreapable slots stay allocated through UsbDeviceConnection.close().
     return result;
+}
+
+template<class Transport>
+int runToneQueue(Transport& io, ToneGenerator& tone, ToneStats& stats) {
+    return runIsoQueue(io, tone, stats, ToneGenerator::kPacketsPerSecond);
 }
 
 }  // namespace sonora::uac

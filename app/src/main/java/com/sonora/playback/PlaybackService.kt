@@ -25,6 +25,8 @@ import androidx.core.net.toUri
 import androidx.media3.session.MediaSessionService
 import androidx.media3.common.Player
 import com.sonora.MainActivity
+import com.sonora.core.audio.usb.DIRECT_USB_BACKEND
+import com.sonora.core.audio.usb.DirectUsbRuntime
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import androidx.room.withTransaction
@@ -38,6 +40,7 @@ class PlaybackService: MediaSessionService() {
  private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
  private var session: MediaSession?=null
  private lateinit var coordinator: EngineCoordinator
+ private lateinit var usbRoutes: Job
  private var facade: SonoraSessionPlayer?=null
  private lateinit var audio: AudioManager
  private val favoriteCommand=SessionCommand("com.sonora.FAVORITE",Bundle.EMPTY)
@@ -134,7 +137,12 @@ class PlaybackService: MediaSessionService() {
   }
  }
  private val noisy=object: BroadcastReceiver() {override fun onReceive(context: Context,intent: Intent) {
-  if(intent.action==AudioManager.ACTION_AUDIO_BECOMING_NOISY && PlaybackRuntime.pauseOnNoisy.value) session?.player?.pause()
+  // The USB claim can generate NOISY while the DAC remains physically attached.
+  // Physical loss is observed separately via the USB target and transport.
+  if(intent.action!=AudioManager.ACTION_AUDIO_BECOMING_NOISY || !PlaybackRuntime.pauseOnNoisy.value) return
+  if(suppressUsbCallbacks() && (DirectUsbRuntime.status.value.busy ||
+     coordinator.diagnostics.value.openBackend()==DIRECT_USB_BACKEND)) return
+  session?.player?.pause()
  }}
  // Optional lockscreen player: show it over the keyguard when the screen
  // wakes while the device is locked. Needs the "display over other apps"
@@ -158,9 +166,13 @@ class PlaybackService: MediaSessionService() {
    if (devices.any { it.isSink }) updateOutputs()
   }
  }
+ private fun suppressUsbCallbacks() = coordinator.activeEngineType.value == ActiveEngineType.NATIVE_FLAC &&
+   DirectUsbRuntime.suppressUsbRouteChanges
+
  private fun updateOutputs() {
   // A delayed removal callback may describe an endpoint that has already reconnected.
-  coordinator.outputsChanged(audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).associate { it.id to it.type })
+  coordinator.outputsChanged(audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).associate { it.id to it.type },
+   suppressUsbChanges=suppressUsbCallbacks())
  }
  override fun onCreate() {
   super.onCreate();audio=getSystemService(AudioManager::class.java)
@@ -175,6 +187,18 @@ class PlaybackService: MediaSessionService() {
   coordinator=EngineCoordinator(applicationContext,scope, backend=PlaybackRuntime.backendController,
    preferences=BackendPreferences(applicationContext))
   PlaybackRuntime.coordinator=coordinator
+  scope.launch {
+   // NOISY during driver handover is synthetic. On physical unplug honor the
+   // user's disconnect preference before the Android fallback can resume.
+   DirectUsbRuntime.physicalDetach.collect {
+    if (PlaybackRuntime.pauseOnNoisy.value && coordinator.activeEngineType.value==ActiveEngineType.NATIVE_FLAC) {
+     session?.player?.pause() ?: coordinator.pause()
+    }
+   }
+  }
+  usbRoutes=coordinator.watchDirectUsb(DirectUsbRuntime.targets(PlaybackRuntime.retainUsb(this))) {
+   DirectUsbRuntime.status.value.busy
+  }
   focus=AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
    .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
    .setWillPauseWhenDucked(true).setAcceptsDelayedFocusGain(false).setOnAudioFocusChangeListener(focusListener).build()
@@ -375,6 +399,7 @@ class PlaybackService: MediaSessionService() {
   if (session?.player?.isPlaying != true) stopSelf()
  }
  override fun onDestroy() {
+  usbRoutes.cancel()
   unregisterReceiver(noisy);unregisterReceiver(screenOn);audio.unregisterAudioDeviceCallback(routes)
   abandonFocus()
   coordinator.pause()
@@ -393,7 +418,7 @@ class PlaybackService: MediaSessionService() {
     writer?.join()
     serviceJob.cancel();serviceJob.join()
     coordinator.release()
-   } finally {cancel()}
+   } finally {PlaybackRuntime.releaseUsb();cancel()}
   }
   super.onDestroy()
  }

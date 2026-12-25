@@ -5,6 +5,10 @@ import com.sonora.audio.HardwareAudioProfiler
 import com.sonora.audio.HardwareDeviceClass
 import com.sonora.audio.HardwareProfile
 import com.sonora.audio.MixerMode
+import com.sonora.core.audio.usb.DirectUsbSink
+import com.sonora.core.audio.usb.DirectUsbRuntime
+import com.sonora.core.audio.usb.UsbOutputBlocked
+import kotlin.math.pow
 import android.media.AudioManager
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -15,8 +19,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-// U2–U6: only a successful Android plan may change the negotiated order.
-// A descriptor probe can retain permission long after the Raw panel closes.
+// Android fallback plans are cached independently of the Direct USB lease.
 internal fun platformPlaybackPlans(negotiated: List<StreamPlan>, cached: StreamPlan?): List<StreamPlan> =
     if (cached == null) negotiated else listOf(cached) + negotiated.filter { it != cached }
 
@@ -58,6 +61,7 @@ class NativeFlacPlaybackEngine(
     private var nextUri: Uri? = null
     private var nextInfo: SourceStreamInfo? = null
     private var direct: DirectPcmAudioOutput? = null
+    private var usb: DirectUsbSink? = null
     private var backend = OutputBackend.Auto
     private var plan:StreamPlan?=null
     private lateinit var settings:DeviceSettings
@@ -93,6 +97,9 @@ class NativeFlacPlaybackEngine(
         nextUri = null
         nextInfo = null
         // Join the only managed PCM consumer before the decoder or bound buffer can be reset.
+        val previousUsb = usb
+        usb = null
+        previousUsb?.close()
         direct?.stop()
         direct = null
         if (ownsNative) {
@@ -113,9 +120,13 @@ class NativeFlacPlaybackEngine(
     }
 
     private fun fail(error: Throwable) {
+        val blocked = error is UsbOutputBlocked || DirectUsbRuntime.requiresDirect
+        val message = error.message ?: "Native control failed"
         release(failed = true)
+        if (blocked && (error as? UsbOutputBlocked)?.reported != true) DirectUsbRuntime.blocked(message)
+        // Publish the refusal before the coordinator observes Error and considers a retry.
+        signal.value = signal.value.copy(detail = message, usbOutputBlocked = blocked)
         state.value = EngineState.Error
-        signal.value = signal.value.copy(detail = error.message ?: "Native control failed")
     }
 
     private suspend fun descriptor(uri: Uri) = descriptorOpener?.invoke(uri) ?: boundedProviderRead {
@@ -185,6 +196,9 @@ class NativeFlacPlaybackEngine(
                     return@runCatching requireNotNull(source)
                 }
                 check(nextUri == null)
+                // U7 drains each USB track before a fresh claim and safe gain reset.
+                // A committed next decoder would prevent seeking to the reaped head.
+                check(usb == null) { "Direct USB requires a new session at the track boundary" }
                 check(settings.locked || settings.mode==ReplayGainMode.Off) { "Reopen to update ReplayGain" }
                 val metadata = metadata(uri).source
                 check(metadata.sampleRate == source?.sampleRate && metadata.channels == source?.channels && metadata.bitsPerSample == source?.bitsPerSample) {
@@ -211,6 +225,18 @@ class NativeFlacPlaybackEngine(
 
     private fun startOutput(revision: Long) {
         val info=requireNotNull(source)
+        if (revision != transportRevision.get()) throw CancellationException("Output superseded")
+        // U7 overrides the Android selection before any platform stream is opened.
+        // startDirect remains exclusively the Direct PCM fallback, never the old USB feeder.
+        usb = DirectUsbSink.start(context, info, gain) { revision == transportRevision.get() }
+        if (usb != null) {
+            eqRevision = -1L
+            eqSlot = null
+            signal.value = signal.value.copy(negotiation = NegotiationTrace(generation, RoutePhase.ACTIVE),
+                fallbackReason = null)
+            return
+        }
+        DirectUsbRuntime.requirePlatformAllowed()
         val planKey = PlanKey(profile.deviceId, info.sampleRate, info.bitsPerSample ?: 32, info.channels,
             backend, settings.locked, settings.mixerFree, forceDirect, forceShared, android.os.Build.VERSION.SDK_INT)
         val negotiated = StreamNegotiator.plans(info,profile,backend,android.os.Build.VERSION.SDK_INT,settings.locked)
@@ -224,6 +250,7 @@ class NativeFlacPlaybackEngine(
             signal.value = signal.value.copy(negotiation = trace, fallbackReason = trace.fallbackReason)
         }, info.sampleRate) { candidate, shared, record ->
             if (revision != transportRevision.get()) throw CancellationException("Output superseded")
+            DirectUsbRuntime.requirePlatformAllowed()
             Log.i("SonoraNative", "Opening backend=" + candidate.backend + " rate=" + candidate.rate + " encoding=" + candidate.encoding + " candidateDevice=" + profile.deviceId + " shared=" + shared)
             val oboe = candidate.backend == OutputBackend.AAudio
             checkNativeOpen(NativeEngine.configureOutput(candidate.encoding, candidate.rate, oboe, shared, fast, gain, settings.dither && !settings.locked), oboe && !shared)
@@ -272,6 +299,7 @@ class NativeFlacPlaybackEngine(
         command {
             if (revision != transportRevision.get() || !opened || state.value == EngineState.Playing || state.value == EngineState.Draining) return@command
             if (plan == null) startOutput(revision) else {
+                DirectUsbRuntime.requirePlatformAllowed()
                 check(NativeEngine.nativeResume() == 0) { "Native resume failed" }
                 direct?.resumeFeeder()
             }
@@ -295,8 +323,23 @@ class NativeFlacPlaybackEngine(
 
     private fun pauseLocked() {
         if (opened && state.value in listOf(EngineState.Playing, EngineState.Draining)) {
+            val wasUsb = usb != null
+            usb?.close()
+            usb = null
             direct?.pauseFeeder()
             check(NativeEngine.nativePause() == 0) { "Native pause failed" }
+            if (wasUsb) {
+                // The fade reserve may extend past the last successfully reaped packet.
+                // Resume a seekable FLAC at that exact source frame.
+                val head = NativeEngine.nativeGetActualPlaybackFrame()
+                if (NativeEngine.nativeCanSeek() == 0 && NativeEngine.nativeGetRingSubmittedFrames() > head) {
+                    check(NativeEngine.nativeSeekToFrame(head) == 0) { "USB resume position unavailable" }
+                }
+                eqRevision = -1L
+                eqSlot = null
+                signal.value = signal.value.copy(clientStream = signal.value.clientStream.copy(streamState = "Paused"),
+                    negotiation = signal.value.negotiation?.copy(phase = RoutePhase.CLOSED))
+            }
             refresh()
         }
     }
@@ -320,18 +363,29 @@ class NativeFlacPlaybackEngine(
         check(!closed && opened) { "No open source" }
         check(NativeEngine.nativeCanSeek() == 0) { "Source cannot seek or has a committed next track" }
         val playing = state.value in listOf(EngineState.Playing, EngineState.Draining)
+        val wasUsb = usb != null
+        val revision = transportRevision.get()
+        if (playing && !wasUsb) DirectUsbRuntime.requirePlatformAllowed()
+        if (wasUsb) {
+            usb?.close()
+            usb = null
+            check(NativeEngine.nativePause() == 0)
+            eqRevision = -1L
+            eqSlot = null
+        }
         direct?.let {
             it.pauseFeeder()
             if (playing) check(NativeEngine.nativePause() == 0)
             it.flushForSeek()
         }
         check(NativeEngine.nativeSeekToFrame(frame.coerceIn(0, source!!.totalSamples)) == 0) { "Native seek failed" }
+        if (playing && wasUsb && revision == transportRevision.get()) startOutput(revision)
         if (playing && direct != null) {
             check(NativeEngine.nativeResume() == 0)
             direct?.resumeFeeder()
         }
         refresh()
-    }.onFailure { if (opened) refresh() }
+    }.onFailure { if (it is UsbOutputBlocked) fail(it) else if (opened) refresh() }
 
     override fun stop() {
         transportRevision.incrementAndGet()
@@ -360,6 +414,8 @@ class NativeFlacPlaybackEngine(
     }
 
     private fun refresh() {
+        val music = usb
+        music?.poll()
         direct?.refreshDiagnostics()
         val snapshot = NativeEngine.nativeSnapshot()
         source = snapshot.source
@@ -370,7 +426,7 @@ class NativeFlacPlaybackEngine(
             nextInfo = null
         }
         position.value = snapshot.progress
-        val client = when (plan?.backend) {
+        val client = music?.client ?: when (plan?.backend) {
             OutputBackend.AAudio -> snapshot.client
             OutputBackend.DirectPcm -> direct?.clientInfo() ?: ClientStreamInfo()
             else -> ClientStreamInfo()
@@ -393,7 +449,8 @@ class NativeFlacPlaybackEngine(
         }
         val route = route.copy(
             eqSlot=eqSlot,
-            tier=plan?.tier,bitPerfect=direct?.perfect==true, candidateName=profile.displayName,settings=settings,gain=gain,
+            tier=plan?.tier,bitPerfect=music == null && direct?.perfect==true, candidateName=profile.displayName,
+            settings=settings, gain=music?.let { gain * 10.0.pow(it.gainDb / 20.0) } ?: gain,
             profile=profile,
             reportedHardwareRate = snapshot.hardwareRate,
             reportedHardwareFormat = snapshot.hardwareFormat,
@@ -409,11 +466,15 @@ class NativeFlacPlaybackEngine(
         } == true)
         signal.value = AudioSignalPathDiagnostics(
             source, observableClient, route,
-            direct?.underruns ?: snapshot.xrunCount, snapshot.starvationCount, snapshot.decodeErrorCount,
+            music?.xruns ?: direct?.underruns ?: snapshot.xrunCount, snapshot.starvationCount, snapshot.decodeErrorCount,
             signal.value.fallbackReason,
             snapshot.detail + (direct?.let { "\n" + it.diagnosticsText } ?: ""),
             signal.value.negotiation, snapshot.progress, snapshot.pipeline, sourceScheme,
         )
+        if (snapshot.state == EngineState.Error && music != null) {
+            fail(UsbOutputBlocked(snapshot.detail.ifBlank { "Direct USB playback failed" }))
+            return
+        }
         state.value = snapshot.state
         if (state.value in listOf(EngineState.Stopped, EngineState.Error)) release(state.value == EngineState.Error)
     }

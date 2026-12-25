@@ -6,15 +6,16 @@
 #include <sys/resource.h>
 #include "usb_speed.h"
 #include "usb_tone_queue.h"
+#include "usb_music_feed.h"
 
-// U4 only. The Android connection owns the FD from open through release. No
-// transfer thread, music engine, hardware gain or libusb handle is shared.
+// U4 and U7 share a single exclusive pool. Android owns the FD through close.
 namespace {
 using namespace sonora::uac;
 struct Slot {
     alignas(usbdevfs_urb) unsigned char storage[sizeof(usbdevfs_urb) +
-        kTonePackets * sizeof(usbdevfs_iso_packet_desc)]{};
-    uint8_t samples[kTonePackets * ToneGenerator::kPacketBytes]{};
+        kMaxPackets * sizeof(usbdevfs_iso_packet_desc)]{};
+    uint8_t samples[kTransferBytes]{};
+    unsigned lengths[kMaxPackets]{};
     usbdevfs_urb* const urb = new (storage) usbdevfs_urb{};
 };
 
@@ -26,6 +27,11 @@ ToneStats stats;
 
 struct UsbfsOut {
     int fd;
+    int endpoint = 0x03;
+    bool music = false;
+    static void setLength(int i, int packet, int bytes) {
+        pool[i].lengths[packet] = static_cast<unsigned>(bytes);
+    }
     static int64_t nowMs() {
         using namespace std::chrono;
         return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
@@ -36,12 +42,15 @@ struct UsbfsOut {
         auto* urb = pool[i].urb;
         *urb = {};
         urb->type = USBDEVFS_URB_TYPE_ISO;
-        urb->endpoint = 0x03;
+        urb->endpoint = static_cast<unsigned char>(endpoint);
         urb->flags = USBDEVFS_URB_ISO_ASAP;
         urb->number_of_packets = packets;
         urb->buffer = buffer(i);
-        urb->buffer_length = packets * ToneGenerator::kPacketBytes;
-        for (int j = 0; j < packets; ++j) urb->iso_frame_desc[j] = {ToneGenerator::kPacketBytes, 0, 0};
+        for (int j = 0; j < packets; ++j) {
+            const unsigned bytes = music ? pool[i].lengths[j] : ToneGenerator::kPacketBytes;
+            urb->iso_frame_desc[j] = {bytes, 0, 0};
+            urb->buffer_length += bytes;
+        }
         return ioctl(fd, USBDEVFS_SUBMITURB, urb) == 0 ? 0 : -errno;
     }
 
@@ -58,7 +67,7 @@ struct UsbfsOut {
             return (pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) ? -ENODEV : 0;
         }
         for (int i = 0; i < kToneSlots; ++i) if (pool[i].urb == urb) result.slot = i;
-        if (result.slot < 0 || urb->number_of_packets < 1 || urb->number_of_packets > kTonePackets) return -EPROTO;
+        if (result.slot < 0 || urb->number_of_packets < 1 || urb->number_of_packets > kMaxPackets) return -EPROTO;
         result.status = urb->status;
         if (urb->status == -ENOENT || urb->status == -ECONNRESET || urb->status == -ESHUTDOWN || urb->status == -ENODEV) {
             result.cancelled = true;
@@ -88,10 +97,8 @@ extern "C" JNIEXPORT void JNICALL JNI_FN(usbToneStop)(JNIEnv*, jobject, jboolean
     }
 }
 
-extern "C" JNIEXPORT jint JNICALL JNI_FN(usbToneRun)(JNIEnv*, jobject, jint fd, jint gainDb) {
-    if (fd < 0 || (gainDb != -40 && gainDb != -35 && gainDb != -30)) return -EINVAL;
-    UsbfsOut out{fd};
-    ToneGenerator tone{gainDb};
+template<class Generator>
+static int runWorker(UsbfsOut out, Generator& generator, int cadence) {
     // Dedicated single-use worker. Android normally denies FIFO to apps.
     sched_param priority{};
     priority.sched_priority = 1;
@@ -101,12 +108,22 @@ extern "C" JNIEXPORT jint JNICALL JNI_FN(usbToneRun)(JNIEnv*, jobject, jint fd, 
         stats.fifo = -errno;
         stats.nice = setpriority(PRIO_PROCESS, 0, -19) == 0 ? 1 : -errno;
     }
-    const int rc = runToneQueue(out, tone, stats);
+    const int rc = runIsoQueue(out, generator, stats, cadence);
     if (fifo) {
         priority.sched_priority = 0;
         sched_setscheduler(0, SCHED_OTHER, &priority);
     }
     return rc;
+}
+
+extern "C" JNIEXPORT jint JNICALL JNI_FN(usbToneRun)(JNIEnv*, jobject, jint fd, jint gainDb) {
+    if (fd < 0 || (gainDb != -40 && gainDb != -35 && gainDb != -30)) return -EINVAL;
+    ToneGenerator tone{gainDb};
+    return runWorker(UsbfsOut{fd}, tone, ToneGenerator::kPacketsPerSecond);
+}
+
+int sonora::uac::runMusic(int fd, MusicFeed& feed) {
+    return runWorker(UsbfsOut{fd, feed.endpoint, true}, feed, feed.cadence);
 }
 
 // Called by the monitor only, never by the realtime loop. See UsbToneCounters.

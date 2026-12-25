@@ -13,6 +13,7 @@ import android.media.AudioManager
 import android.os.Build
 import com.sonora.core.audio.NativeEngine
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -61,6 +62,8 @@ data class UsbAudioDeviceInfo(
     val attachmentId: Long = 0,
     val read: UsbDescriptorRead = UsbDescriptorRead.Idle,
     val speedDiagnostic: String? = null,
+    /** Android exposes interface endpoints before permission to read raw descriptors. */
+    val hasStreamingOut: Boolean = false,
 ) {
     val displayName: String
         get() = listOfNotNull(
@@ -68,6 +71,7 @@ data class UsbAudioDeviceInfo(
             product?.takeIf { it.isNotBlank() },
         ).joinToString(" ").ifBlank { "USB audio device" }
     val playbackCapable: Boolean get() = descriptors.playbackStreams.isNotEmpty()
+    internal val playbackAttached: Boolean get() = hasStreamingOut || playbackCapable
     val uacLabel: String get() = when {
         descriptors.isUac3 -> "UAC3"
         descriptors.isUac2 -> "UAC2"
@@ -90,13 +94,24 @@ class UsbAudioRouteManager(
         private val requestIds = AtomicInteger()
         private const val PERMISSION_TIMEOUT_MS = 60_000L
         // Shared across Activity recreation. A canceled test retains ownership until its finally runs.
-        private val openReleaseLock = Mutex()
+        internal val openReleaseLock = Mutex()
+        private val attachments = AtomicLong()
 
         fun isAudioDevice(device: UsbDevice): Boolean =
             device.deviceClass == UsbConstants.USB_CLASS_AUDIO ||
                 (0 until device.interfaceCount).any {
                     device.getInterface(it).interfaceClass == UsbConstants.USB_CLASS_AUDIO
                 }
+
+        private fun hasStreamingOut(device: UsbDevice) = (0 until device.interfaceCount).any { index ->
+            val stream = device.getInterface(index)
+            stream.interfaceClass == UsbConstants.USB_CLASS_AUDIO && stream.interfaceSubclass == 2 &&
+                (0 until stream.endpointCount).any { endpoint ->
+                    val ep = stream.getEndpoint(endpoint)
+                    ep.type == UsbConstants.USB_ENDPOINT_XFER_ISOC && ep.direction == UsbConstants.USB_DIR_OUT &&
+                        (ep.attributes shr 4) and 3 == 0
+                }
+        }
 
         fun intentDevice(intent: Intent): UsbDevice? =
             if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
@@ -124,7 +139,6 @@ class UsbAudioRouteManager(
     private val attached = mutableMapOf<Int, UsbDevice>()
     private val jobs = mutableMapOf<Int, Job>()
     private val permissionRequested = mutableMapOf<Int, Int>() // device ID -> unique request ID
-    private var nextAttachment = 0L
     private var receiver: BroadcastReceiver? = null
 
     fun start() {
@@ -171,6 +185,7 @@ class UsbAudioRouteManager(
     }
 
     private fun detach(id: Int) {
+        devices.value.firstOrNull { it.deviceId == id }?.let { DirectUsbRuntime.detached(it.attachmentId) }
         toneController.stop(detachedId = id)
         permissionRequested.remove(id)
         jobs.remove(id)?.cancel()
@@ -210,7 +225,8 @@ class UsbAudioRouteManager(
                 serial = null,
                 hasPermission = permitted,
                 descriptors = UsbAudioDescriptorSet(),
-                attachmentId = old?.attachmentId ?: ++nextAttachment,
+                attachmentId = old?.attachmentId ?: attachments.incrementAndGet(),
+                hasStreamingOut = hasStreamingOut(device),
             )
         }
         devices.value.filter { it.hasPermission && it.read == UsbDescriptorRead.Idle }.forEach(::readDescriptors)
@@ -218,7 +234,7 @@ class UsbAudioRouteManager(
 
     /** Both the existing permission button and Raw use the same, read-only request. */
     fun requestPermission(deviceId: Int): Boolean {
-        if (tone.value.active) return false
+        if (tone.value.active || DirectUsbRuntime.status.value.busy) return false
         val info = devices.value.firstOrNull { it.deviceId == deviceId } ?: return false
         val device = attached[deviceId] ?: return false
         if (info.read == UsbDescriptorRead.Reading || deviceId in permissionRequested) return info.hasPermission

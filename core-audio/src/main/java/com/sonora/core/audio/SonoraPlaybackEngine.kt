@@ -93,6 +93,8 @@ data class AudioSignalPathDiagnostics(
     val progress: PlaybackProgress? = null,
     val pipeline: NativePipeline? = null,
     val sourceScheme: String? = null,
+    /** A Direct USB refusal must never trigger a retry through an Android renderer. */
+    val usbOutputBlocked: Boolean = false,
 )
 
 data class TrackTransitionEvent(val uri: Uri, val seamless: Boolean, val generation: Long)

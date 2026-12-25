@@ -1,5 +1,6 @@
 #include "feedback.h"
 #include "packet_sizer.h"
+#include "../../main/cpp/usb_music_renderer.h"
 #include "../../main/cpp/usb_packet_plan.h"
 #include "../../main/cpp/usb_pcm_format.h"
 #include "../../main/cpp/usb_tone_queue.h"
@@ -10,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <memory>
 
 namespace {
 
@@ -193,6 +195,127 @@ void testPcmSweep() {
             check(frame == rate && peak <= gain + halfLsb && peak >= gain * 0.999, "one-second -35 dB sweep");
         }
     }
+}
+
+struct MusicSource {
+    int rate, channels, hz;
+    uint32_t length, read = 0;
+    bool eof = true, error = false;
+    uint32_t availableFrames() const { return length - read; }
+    bool ended() const { return eof; }
+    bool failed() const { return error; }
+    uint32_t readRingPcm(int32_t* dst, uint32_t frames) {
+        check(frames <= availableFrames(), "bounded ring read");
+        for (uint32_t i = 0; i < frames; ++i, ++read) {
+            const double x = hz ? std::sin(2 * std::acos(-1.0) * hz * read / rate) : 1.0;
+            const auto value = static_cast<int32_t>(std::round(x * 0x1p30));
+            *dst++ = value;
+            if (channels == 2) *dst++ = -value;
+        }
+        return frames;
+    }
+};
+
+using Music = sonora::uac::MusicRenderer<MusicSource>;
+
+void checkMusicRate(int rate, int hz, int channels) {
+    const auto pcm = PcmFormat::create(4, 32);
+    const auto plan = PacketPlan::create(PacketSpeed::High, 1, 1024, rate, 4, {rate});
+    check(pcm && plan, "music format");
+    MusicSource src{rate, channels, hz, static_cast<uint32_t>(rate / 4 + 1)};
+    Dsp64 dsp;
+    dsp.configure(32, 4, 1, false, 1, rate);
+    std::atomic<int> gain{0};
+    auto music = std::make_unique<Music>(src, dsp, *plan, *pcm, rate, rate, channels, gain);
+    uint8_t buffer[1024];
+    uint64_t frame = 0;
+    const uint64_t total = src.length;
+    while (!music->done()) {
+        const int bytes = music->renderPacket(buffer);
+        check(frame < total && bytes > 0 && bytes <= plan->peakBytes, "music packet and finite duration");
+        for (int i = 0; i < bytes; i += 8, ++frame) {
+            const double left = pcm->unpackI32(buffer + i) * 0x1p-31;
+            const double right = pcm->unpackI32(buffer + i + 4) * 0x1p-31;
+            check(right == (channels == 1 ? left : -left), "mono duplication and stereo polarity");
+            if (frame == 0 || frame + 1 >= total) check(left == 0, "silent attack, EOF and packet padding");
+            if (frame > total / 5 && frame < total * 4 / 5) {
+                const double expected = 0.5 * std::sin(2 * std::acos(-1.0) * hz * frame / rate);
+                check(std::abs(left - expected) < 0x1p-31, "source-rate PCM sample identity");
+            }
+        }
+        check(music->renderedSourceFrames() == std::min<uint64_t>(src.length, frame),
+              "source clock excludes lookahead and final pad");
+    }
+    check(!src.availableFrames() && !music->underruns() && music->renderPacket(buffer) == 0 &&
+          music->renderedSourceFrames() == src.length, "exact EOF with ring data after producer EOF");
+}
+
+void testMusicRenderer() {
+    for (int rate : {44100, 48000, 88200, 96000, 176400, 192000}) {
+        checkMusicRate(rate, 1000, 1);
+        checkMusicRate(rate, 1000, 2);
+    }
+
+    const auto plan = PacketPlan::create(PacketSpeed::Full, 1, 384, 48000, 2, {48000});
+    const auto pcm = PcmFormat::create(2, 16);
+    MusicSource src{48000, 2, 0, 0};
+    Dsp64 dsp;
+    std::atomic<int> db{-35};
+    const auto create = [&]() {
+        return std::make_unique<Music>(src, dsp, *plan, *pcm, src.rate, 48000, src.channels, db);
+    };
+    uint8_t buffer[192]{};
+    for (int rate : {8000, 12347, 32000, 44100, 88200, 96000, 176400, 192000}) {
+        src = MusicSource{rate, 2, 1000, static_cast<uint32_t>(rate)};
+        auto rejected = create();
+        std::fill_n(buffer, sizeof(buffer), uint8_t{0xA5});
+        check(rejected->renderPacket(buffer) == -EINVAL && !src.read && !rejected->renderedSourceFrames() &&
+              std::all_of(buffer, buffer + sizeof(buffer), [](uint8_t b) { return b == 0xA5; }),
+              "rate mismatch rejected before ring consumption or USB output");
+    }
+    src = MusicSource{48000, 2, 0, 0};
+    auto music = create();
+    check(music->renderPacket(buffer) == 0 && music->done(), "empty EOF");
+    src.eof = false;
+    music = create();
+    check(music->renderPacket(buffer) == 192 && music->underruns() == 1 && !music->renderedSourceFrames(),
+          "starvation silence does not advance source clock");
+    src.length = 48000;
+    auto ramp = [&](double first, double last) {
+        for (int n = 0; n < 20; ++n) {
+            check(music->renderPacket(buffer) == 192, "music ramp packet");
+            for (int i = 0; i < 48; ++i) {
+                const double expected = first + (last - first) * ((n * 48 + i) / 959.0);
+                const double actual = pcm->unpackI32(buffer + 4 * i) * 0x1p-31;
+                check(std::abs(actual - expected) <= 0x1p-16, "continuous 20 ms USB ramp");
+            }
+        }
+    };
+    const double initial = 0.5 * std::pow(10.0, -35.0 / 20);
+    ramp(0, initial);
+    check(src.read > music->renderedSourceFrames(), "lookahead excluded");
+    db = 0;
+    ramp(initial + (0.5 - initial) / 960, 0.5);
+    db = -80;
+    ramp(0.5 + (0.0005 - 0.5) / 960, 0.0005);
+    db = -35;
+    ramp(0.0005 + (initial - 0.0005) / 960, initial);
+    music->requestStop();
+    music->requestStop();
+    ramp(initial, 0);
+    check(music->done() && music->renderedSourceFrames() == 4800, "stop drains exactly 20 ms");
+
+    dsp.configure(32, 2, 4, false, 1, 48000);
+    music = create();
+    ramp(0, 2 * initial);  // ReplayGain boosts above 1, then clamp before software volume.
+    src.error = true;
+    check(music->renderPacket(buffer) == -EIO, "source errors are fatal");
+    src.error = false;
+    music = create();
+    music->requestStop();
+    check(music->done() && !music->renderPacket(buffer), "stop before first music packet");
+    src.channels = 3;
+    check(create()->renderPacket(buffer) == -EINVAL, "reject invalid channel count");
 }
 
 void testFeedback() {
@@ -400,6 +523,134 @@ void testToneQueue() {
           race.stats.elapsedMs == 16 && !race.stats.discardError && !race.stats.pending, "completion beats discard");
 }
 
+// Match MusicFeed's completion contract without linking a decoder or JNI.
+struct MusicClock {
+    Music& renderer;
+    int peak;
+    uint64_t head = 0;
+    void complete(uint64_t delta) { head += delta; }
+    int peakBytes() const { return peak; }
+    int renderPacket(uint8_t* dst) { return renderer.renderPacket(dst); }
+    bool done() const { return renderer.done(); }
+    void requestStop() { renderer.requestStop(); }
+    uint64_t renderedSourceFrames() const { return renderer.renderedSourceFrames(); }
+    int underruns() const { return renderer.underruns(); }
+};
+
+struct MusicBus {
+    struct Slot {
+        uint8_t data[sonora::uac::kTransferBytes + 1];
+        int end = 0, size = 0, count = 0;
+        bool cancelled = false;
+    };
+    std::unique_ptr<Slot[]> slots = std::make_unique<Slot[]>(8);
+    MusicClock& feed;
+    int rate, cadence, stride, signal;
+    uint64_t sourceLength;
+    sonora::uac::ToneStats stats{};
+    int queued = 0, clock = 0, lastCount = 0;
+    uint64_t expectedHead = 0;
+    bool mixed = false;
+
+    MusicBus(MusicClock& music, const MusicSource& src, const PacketPlan& plan, int event)
+        : feed(music), rate(src.rate), cadence(plan.packetsPerSecond),
+          stride(plan.frameBytes), signal(event), sourceLength(src.length) {}
+
+    int nowMs() const { return clock * 1000 / cadence; }
+    uint64_t outputFrames(int packets) const { return uint64_t(packets) * rate / cadence; }
+    uint8_t* buffer(int i) {
+        check(i >= 0 && i < 8 && !slots[i].end && feed.head == expectedHead, "reuse only reaped music slots");
+        auto& s = slots[i];
+        s.size = s.count = 0;
+        std::fill_n(s.data, sizeof(s.data), uint8_t{0xA5});
+        return s.data;
+    }
+    void setLength(int i, int packet, int bytes) {
+        auto& s = slots[i];
+        const int k = queued + packet;
+        const auto frames = outputFrames(k + 1) - outputFrames(k);
+        check(packet == s.count++ && uint64_t(bytes) == frames * stride, "individual ISO packet lengths");
+        if (bytes != feed.peakBytes()) mixed = true;
+        s.size += bytes;
+    }
+    int submit(int i, int count) {
+        auto& s = slots[i];
+        check(s.count == count && count > 0 && count <= 8 * cadence / 1000 &&
+              s.size <= sonora::uac::kTransferBytes && s.data[s.size] == 0xA5, "music URB payload bounds");
+        if (feed.done()) {
+            const auto valid = signal ? outputFrames(queued + count) : sourceLength;
+            const auto local = valid - outputFrames(queued);
+            check(local > 0 && local * stride <= uint64_t(s.size), "final music transfer contains source");
+            for (int offset = static_cast<int>((local - 1) * stride); offset < s.size; ++offset)
+                check(s.data[offset] == 0, "final frame and trailing packet padding are silent");
+        }
+        lastCount = count;
+        s.end = queued += count;
+        return 0;
+    }
+    int discard(int i) {
+        check(slots[i].end && !slots[i].cancelled, "music cancellation owns slot");
+        slots[i].cancelled = true;
+        return 0;
+    }
+    int reap(sonora::uac::ToneCompletion& completion, int timeout) {
+        check(feed.head == expectedHead && nowMs() < 65000, "head advances only on successful completions");
+        int first = -1;
+        for (int i = 0; i < 8; ++i)
+            if (slots[i].end && (first < 0 || slots[i].end < slots[first].end)) first = i;
+        check(first >= 0, "music reap owns slot");
+        auto& s = slots[first];
+        if (!s.cancelled) {
+            clock = std::min(clock + timeout * cadence / 1000, s.end);
+            if (clock < s.end) return 0;
+            expectedHead = std::min(sourceLength, outputFrames(clock));
+            if (!stats.completed) stats.stop = signal;
+        }
+        s.end = 0;
+        completion = {first, 0, s.cancelled, false};
+        return 1;
+    }
+};
+
+void checkMusicQueue(int rate, PacketSpeed speed, int subslot, uint32_t length, int signal) {
+    const auto plan = PacketPlan::create(speed, 1, 384, rate, subslot, {rate});
+    const auto pcm = PcmFormat::create(subslot, subslot * 8);
+    check(plan && pcm, "music queue descriptor");
+    MusicSource src{rate, 2, 0, length};
+    Dsp64 dsp;
+    dsp.configure(32, subslot, 1, false, 1, rate);
+    std::atomic<int> gain{-35};
+    auto renderer = std::make_unique<Music>(src, dsp, *plan, *pcm, rate, rate, 2, gain);
+    MusicClock feed{*renderer, plan->peakBytes};
+    MusicBus io(feed, src, *plan, signal);
+    const auto& stats = io.stats;
+    const int result = sonora::uac::runIsoQueue(io, feed, io.stats, io.cadence);
+    check(feed.head == io.expectedHead && !stats.errors && !stats.xruns && !stats.pending,
+          "music reaped clock and queue accounting");
+    check(io.mixed == (rate % io.cadence != 0), "fractional wire lengths");
+    if (signal == 2) {
+        check(result == -ENODEV && stats.completed == 1 && stats.cancelled == 7 && stats.elapsedMs == 8 &&
+              feed.head < feed.renderedSourceFrames(), "unplug excludes all cancelled frames");
+    } else if (signal == 1) {
+        check(result == 0 && stats.completed == 11 && !stats.cancelled && stats.elapsedMs == 84 &&
+              feed.head == uint64_t(rate) * 84 / 1000, "pause drains 64 ms plus 20 ms at source clock");
+    } else {
+        check(result == 0 && !stats.cancelled && stats.completed == stats.submitted && feed.head == length &&
+              stats.elapsedMs == io.nowMs() && io.lastCount < 8 * io.cadence / 1000,
+              "natural EOF drains partial final URB without tone timeout");
+    }
+}
+
+void testMusicQueue() {
+    checkMusicQueue(48000, PacketSpeed::Full, 2, 63 * 48000 + 7, 0);
+    checkMusicQueue(44100, PacketSpeed::Full, 2, 4411, 0);
+    checkMusicQueue(44100, PacketSpeed::High, 3, 4411, 0);
+    checkMusicQueue(96000, PacketSpeed::Full, 2, 9601, 0);
+    checkMusicQueue(44100, PacketSpeed::Full, 2, 44100, 1);
+    checkMusicQueue(44100, PacketSpeed::High, 4, 44100, 1);
+    checkMusicQueue(192000, PacketSpeed::High, 4, 192000, 2);
+}
+
 }  // namespace
 
 int main() {
@@ -408,9 +659,11 @@ int main() {
     testPacketGuards();
     testPcmBytes();
     testPcmSweep();
+    testMusicRenderer();
     testFeedback();
     testToneGain();
     testToneDurationAndStop();
     testToneQueue();
-    std::puts("PASS: packet matrix, PCM bytes/sweeps, feedback, 440 Hz tone and fake URB queue (no USB I/O)");
+    testMusicQueue();
+    std::puts("PASS: packet matrix, PCM, music renderer, feedback, tone and fake URB queue (no USB I/O)");
 }

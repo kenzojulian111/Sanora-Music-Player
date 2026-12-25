@@ -35,18 +35,18 @@ internal fun AudioSignalPathDiagnostics.report(bitrate:Long?, time:Instant = Ins
     val r = platformRoute
     val p = pipeline
     val media = c.backend.contains("Media3")
-    val open = c.actualRate != null && c.streamState != "Closed"
-    val mixer = negotiation?.attempts?.lastOrNull()?.mixer
+    val open = if (directUsb) usbOpen else c.actualRate != null && c.streamState != "Closed"
+    val mixer = if (directUsb) null else negotiation?.attempts?.lastOrNull()?.mixer
     val codec = s?.mimeType?.substringAfter('/')?.takeIf { it in setOf("flac","x-flac","mpeg","aac","mp4a-latm","ogg","opus","vorbis","wav","raw","alac") }?.uppercase() ?: "Codec unavailable"
     val origin = when (sourceScheme) { "file" -> "Local file"; "content" -> "Content provider"; else -> "Source unavailable" }
     val bits = s?.bitsPerSample
     val payload = if (s != null && bits != null && s.channels>0 && s.sampleRate>0) s.sampleRate.toLong()*bits*s.channels/1000.0 else null
-    val sharing = c.sharingMode?.takeIf { it in listOf("Exclusive","Shared") }
+    val sharing = c.sharingMode?.takeIf { !directUsb && it in listOf("Exclusive","Shared") }
     val active = buildList {
         if (p != null && open) {
             if (p.filters>0) add("EQ")
             if (p.preamp!=1.0) add("Preamp")
-            if (r.gain!=1.0) add("ReplayGain")
+            if (r.gain!=1.0) add(if (directUsb) "Software gain" else "ReplayGain")
             if (p.dither) add("TPDF")
         }
     }
@@ -70,21 +70,39 @@ internal fun AudioSignalPathDiagnostics.report(bitrate:Long?, time:Instant = Ins
             progress?.let { append(if (media) "Estimated frame " else "Frame "); append(it.actualPlaybackFrame); append(" / "); append(it.totalFrames.takeIf { n -> n>0 } ?: "unknown") }
             if (p!=null) {
                 append("\nSigned I32 · left aligned · ring "+p.bufferedSamples+" / "+p.capacitySamples+" samples")
-                append("\nPlatform underruns / XRuns · "+(xrunCount ?: "unknown"))
+                append(if (directUsb) "\nUSB XRuns · " else "\nPlatform underruns / XRuns · ")
+                append(xrunCount ?: "unknown")
                 append("\nShort reads before EOF · $starvationCount · Decode errors · $decodeErrorCount")
             } else append("\nPCM and counters unavailable")
         }),
-        Stage("DSP", when { !open || p==null -> "Unavailable"; active.isEmpty() -> "Bypassed"; else -> active.joinToString(" · ") }, buildString {
+        Stage("DSP", when { !open || p==null -> "Unavailable"; active.isNotEmpty() -> active.joinToString(" · "); directUsb -> "USB gain stage"; else -> "Bypassed" }, buildString {
             if (p!=null && open) {
                 append((r.eqSlot?.let { "EQ profile $it" } ?: "EQ off")+" · "+p.filters+" filters · Preamp ×"+p.preamp)
-                append("\nReplayGain · "+(if (r.settings?.locked==true) "Locked" else r.settings?.mode ?: "unknown")+" · App gain ×"+r.gain)
-                append("\nLimiter off · Dither "+if(p.dither) "TPDF" else "off")
-                append("\nSample rate · source rate only (no conversion)")
+                if (directUsb) {
+                    append("\nCombined software gain ×" + r.gain)
+                    append("\nDither " + if (p.dither) "TPDF" else "off")
+                } else {
+                    append("\nReplayGain · "+(if (r.settings?.locked==true) "Locked" else r.settings?.mode ?: "unknown")+" · App gain ×"+r.gain)
+                    append("\nLimiter off · Dither "+if(p.dither) "TPDF" else "off")
+                    append("\nSample rate · source rate only (no conversion)")
+                }
             }
         }),
-        Stage("Output / Transport", engineName()+if (c.streamState=="Closed") " · Closed" else "", buildString {
+        Stage("Output / Transport", engineName()+if (c.streamState=="Closed" || directUsb && !open) " · Closed" else "", buildString {
+            if (usbOutputBlocked) {
+                append("Direct USB blocked · Android fallback disabled\n$detail")
+                return@buildString
+            }
             append("Requested · "+format(c.requestedRate,c.requestedEncoding,c.requestedChannels))
             append("\nOpened · "+format(c.actualRate,c.actualEncoding,c.actualChannels))
+            if (directUsb) {
+                if (open) append("\nMixer · Bypassed (user-space USB)\n" + rateExplanation())
+                if (open && width != null && bits != null && width < bits) {
+                    append("\nPrecision reduced · $bits → $width bits")
+                }
+                append("\nBit-exact · $reason\nDAC UNVERIFIED · no independent measurement")
+                return@buildString
+            }
             if (open && c.wiredDirectProfile) append("\nWired · Direct PCM profile matches · Mixer bypass unverified")
             append("\nSharing · "+(sharing ?: "unknown"))
             append("\nPerformance · "+(c.requestedPerformanceMode ?: "unknown")+" requested / "+(c.actualPerformanceMode ?: "unknown")+" opened")
@@ -104,7 +122,7 @@ internal fun AudioSignalPathDiagnostics.report(bitrate:Long?, time:Instant = Ins
         if (sharing!=null) record(if(sharing=="Exclusive") PathStatus.EXCLUSIVE_STREAM_OPENED else PathStatus.SHARED_STREAM_OPENED, sharing,"requested "+(c.requestedSharingMode ?: "unknown"),"Stream API")
         if (mixer?.accepted==true) record(PathStatus.BIT_PERFECT_MIXER_REQUEST_ACCEPTED,"Mixer request accepted","readback "+(mixer.readBackMatches ?: "unknown"),"AudioManager")
         if(active.isNotEmpty()) record(PathStatus.PROCESSING_ACTIVE,active.joinToString(),"bypass","Native renderer")
-        if(r.reportedHardwareRate!=null && r.reportedHardwareRate!=c.actualRate) record(PathStatus.PLATFORM_CONVERSION_SUSPECTED,"Reported "+r.reportedHardwareRate.hz(),"client "+c.actualRate.hz(),"Platform report",false,"Conversion stage unknown")
+        if(!directUsb && r.reportedHardwareRate!=null && r.reportedHardwareRate!=c.actualRate) record(PathStatus.PLATFORM_CONVERSION_SUSPECTED,"Reported "+r.reportedHardwareRate.hz(),"client "+c.actualRate.hz(),"Platform report",false,"Conversion stage unknown")
     }
     record(PathStatus.UNVERIFIED_OUTPUT,"DAC unverified","independent digital capture","No physical measurement",false)
     return PipelineReport(stages,findings)

@@ -19,27 +19,23 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import android.database.ContentObserver
 import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
 import com.sonora.player.PlayerViewModel
+import com.sonora.playback.PlaybackRuntime
 import com.sonora.ui.SonoraAppScaffold
 import com.sonora.ui.theme.SonoraAppMotion
 import com.sonora.ui.theme.SonoraTheme
 import com.sonora.ui.theme.SonoraRenderQualityMonitor
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     companion object { const val ACTION_OPEN_NOW_PLAYING = "com.sonora.action.OPEN_NOW_PLAYING" }
     private var openNowPlayingRequest by mutableIntStateOf(0)
     private var systemScaleObserver: ContentObserver? = null
-    private lateinit var usbAudio: com.sonora.core.audio.usb.UsbAudioRouteManager
-    private var usbJob: Job? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (intent?.action == ACTION_OPEN_NOW_PLAYING) openNowPlayingRequest++
@@ -58,15 +54,7 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = false
         }
         volumeControlStream=android.media.AudioManager.STREAM_MUSIC
-        // USB DAC discovery lives with the visible UI (permission dialogs need
-        // a foreground activity); the service path keeps using Android's USB
-        // audio routing until the native USB output phases land.
-        usbAudio = com.sonora.core.audio.usb.UsbAudioRouteManager(this).also { it.start() }
-        com.sonora.playback.PlaybackRuntime.usbRouteManager = usbAudio
-        com.sonora.core.audio.usb.UsbAudioRuntime.manager = usbAudio
-        usbJob = lifecycleScope.launch {
-            usbAudio.devices.collect { com.sonora.playback.PlaybackRuntime.usbAudio.value = it }
-        }
+        PlaybackRuntime.retainUsb(this)
         if (savedInstanceState == null) diagnosticIntent(intent)
         // The listener's animation-speed choice (and the system animator
         // scale) reach every Compose animation via the window recomposer.
@@ -150,12 +138,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onDestroy() {
         SonoraRenderQualityMonitor.detach(window)
-        usbJob?.cancel(); usbJob = null
-        if (::usbAudio.isInitialized) {
-            if (com.sonora.playback.PlaybackRuntime.usbRouteManager === usbAudio) com.sonora.playback.PlaybackRuntime.usbRouteManager = null
-            if (com.sonora.core.audio.usb.UsbAudioRuntime.manager === usbAudio) com.sonora.core.audio.usb.UsbAudioRuntime.manager = null
-            usbAudio.stop()
-        }
+        PlaybackRuntime.releaseUsb()
         systemScaleObserver?.let { contentResolver.unregisterContentObserver(it) }
         systemScaleObserver = null
         super.onDestroy()

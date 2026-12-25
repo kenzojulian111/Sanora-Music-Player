@@ -1,10 +1,15 @@
 package com.sonora.playback
 
 import android.content.Context
+import android.media.AudioDeviceInfo
 import android.provider.OpenableColumns
 import android.net.Uri
 import android.util.Log
 import com.sonora.core.audio.*
+import com.sonora.core.audio.usb.DIRECT_USB_BACKEND
+import com.sonora.core.audio.usb.DirectUsbRuntime
+import com.sonora.core.audio.usb.UsbAudioRouteManager
+import com.sonora.core.audio.usb.UsbAudioRuntime
 import com.sonora.data.openQobuzDescriptor
 import com.sonora.ytm.YtmStreamResolver
 import com.sonora.addon.AddonStreamResolver
@@ -29,9 +34,23 @@ object PlaybackRuntime {
     val gaplessPreopen = MutableStateFlow(true)
     val pauseOnNoisy = MutableStateFlow(true)
     val offlineShuffleMode = MutableStateFlow(com.sonora.player.OfflineShuffleMode.RANDOM)
-    /** Attached USB audio-class devices with parsed UAC descriptors (permission-dependent). */
-    val usbAudio = MutableStateFlow<List<com.sonora.core.audio.usb.UsbAudioDeviceInfo>>(emptyList())
-    var usbRouteManager: com.sonora.core.audio.usb.UsbAudioRouteManager? = null
+    // Main looper only. The service keeps the receiver alive through Activity recreation
+    // and a retiring service keeps its lease until its last native FD has closed.
+    private var usbOwners = 0
+    val usbRouteManager get() = UsbAudioRuntime.manager
+    internal fun retainUsb(context: Context): UsbAudioRouteManager {
+        val manager = usbRouteManager ?: UsbAudioRouteManager(context.applicationContext).also {
+            it.start()
+            UsbAudioRuntime.manager = it
+        }
+        usbOwners++
+        return manager
+    }
+    internal fun releaseUsb() {
+        if (--usbOwners != 0) return
+        usbRouteManager?.stop()
+        UsbAudioRuntime.manager = null
+    }
     internal val musicVideo = MutableStateFlow<YtmVideoEngine?>(null)
     private var serviceEngine=java.lang.ref.WeakReference<EngineCoordinator>(null)
     var coordinator:EngineCoordinator?
@@ -66,6 +85,8 @@ class EngineCoordinator internal constructor(
     private val createBridgeEngine: () -> SonoraPlaybackEngine = { MediaCodecPcmEngine(context) },
     private val backend: OutputBackendController = OutputBackendController(),
     private val preferences: BackendStore? = null,
+    private val requiresDirect: () -> Boolean = { DirectUsbRuntime.requiresDirect },
+    private val rejectAndroidOutput: () -> String = { DirectUsbRuntime.rejectAndroidOutput() },
 ) {
     private val mutex = Mutex()
     private var engine: SonoraPlaybackEngine? = null
@@ -140,6 +161,27 @@ class EngineCoordinator internal constructor(
             if (ownership.holdsLock(this@EngineCoordinator)) ownership.unlock(this@EngineCoordinator)
         }
         Log.i("SonoraCoordinator", "previous engine fully closed")
+    }
+
+    // Re-check the live policy after suspension. A failed USB attempt must also
+    // stay failed if the DAC disappears just before the error collector runs.
+    private fun canRetryViaAndroid(selected: SonoraPlaybackEngine) =
+        !requiresDirect() && !selected.diagnostics.value.usbOutputBlocked
+
+    private fun requireCompatibleOutput(native: Boolean) {
+        check(native || !requiresDirect()) { rejectAndroidOutput() }
+    }
+
+    /** A prepared bridge, Media3 or video engine cannot be resumed over usbfs. */
+    private suspend fun closeAndroidForUsbLocked(): Boolean {
+        if (engine == null || engineType.value == ActiveEngineType.NATIVE_FLAC || !requiresDirect()) return false
+        playbackRequested.value = false
+        checkpoint = null
+        pendingNext = null
+        disposeLocked()
+        mutableError.value = rejectAndroidOutput()
+        mutableState.value = EngineState.Error
+        return true
     }
 
     private suspend fun isFlac(uri: Uri, trackMime: String? = null): Boolean {
@@ -274,6 +316,7 @@ class EngineCoordinator internal constructor(
             val isYtm = uri.scheme == "ytm"
             val isAddon = uri.scheme == "addon"
             val isDrive = uri.scheme == "drive"
+            if (isYtm || isAddon || isDrive) requireCompatibleOutput(native = false)
             if (isYtm) {
                 val videoId = uri.pathSegments.singleOrNull()?.takeIf { it.isNotBlank() }
                     ?: throw IOException("Invalid YouTube Music track")
@@ -312,7 +355,9 @@ class EngineCoordinator internal constructor(
                 playbackUri = Uri.parse(DriveStream.resolve(id))
             }
             mark("extract")
-            val native = !isYtm && !isAddon && !isDrive && (uri.scheme == "qobuz" || (!forceMedia3 && (flacProbe?.invoke(uri) ?: isFlac(uri, trackMime))))
+            val native = !isYtm && !isAddon && !isDrive && (uri.scheme == "qobuz" ||
+                ((!forceMedia3 || requiresDirect()) && (flacProbe?.invoke(uri) ?: isFlac(uri, trackMime))))
+            requireCompatibleOutput(native)
             // Non-FLAC addons decode through MediaCodec into the native output
             // engine, so they are governed by the same source-rate-only
             // StreamNegotiator as local FLAC instead of bypassing it through
@@ -343,6 +388,7 @@ class EngineCoordinator internal constructor(
             // Construction is synchronous on the service looper; ownership is recorded before open suspends.
             PlaybackRuntime.outputOwner.lock(this)
             PlaybackRuntime.diagnostics.value = AudioSignalPathDiagnostics()
+            requireCompatibleOutput(native)
             var selected: SonoraPlaybackEngine = when {
                 videoAudio != null -> YtmVideoEngine(context, videoAudio)
                 useBridge -> createBridgeEngine()
@@ -370,10 +416,11 @@ class EngineCoordinator internal constructor(
             }
             // Auto retains the bridge's shared Oboe policy. Explicit PCM uses its AudioTrack path.
             val openBackend = if (useBridge && backend.selected == OutputBackend.Auto) OutputBackend.AAudio else backend.selected
+            requireCompatibleOutput(native)
             var result = selected.open(playbackUri, openBackend)
             currentCoroutineContext().ensureActive()
             mark("engine-open")
-            if (result.isFailure && useBridge && !testingOutput) {
+            if (result.isFailure && useBridge && !testingOutput && canRetryViaAndroid(selected)) {
                 // The bridge consumed/extractor-failed on a minted URL that
                 // may now be spent: reopening through prepareLocked with
                 // forceMedia3 re-mints a fresh stream instead of replaying
@@ -383,11 +430,12 @@ class EngineCoordinator internal constructor(
                 forgetYtmStream(uri)
                 return openLocked(uri, forceMedia3 = true, trackMime = trackMime, restore = restore)
             }
-            if (result.isFailure && selected is NativeFlacPlaybackEngine && !testingOutput) {
+            if (result.isFailure && selected is NativeFlacPlaybackEngine && !testingOutput && canRetryViaAndroid(selected)) {
                 // Native FLAC ingress cannot open this source; fall back to
                 // the proven Media3 path for the same (persistent) URI.
                 Log.i("SonoraCoordinator", "selected engine open failed (${result.exceptionOrNull()?.message}); falling back to Media3")
                 disposeLocked()
+                requireCompatibleOutput(native = false)
                 val fallbackEngine = createEngine(false)
                 if (fallbackEngine is Media3FallbackEngine) {
                     fallbackEngine.setStreamHeaders(streamHeaders)
@@ -411,6 +459,7 @@ class EngineCoordinator internal constructor(
                 disposeLocked()
                 return result
             }
+            requireCompatibleOutput(engineType.value == ActiveEngineType.NATIVE_FLAC)
             publish(selected)
             if (result.isFailure) {
                 forgetYtmStream(uri)
@@ -434,6 +483,10 @@ class EngineCoordinator internal constructor(
                         current?.let(::forgetYtmStream)
                         mutableError.value = selected.diagnostics.value.detail.ifBlank { "Playback failed" }
                         Log.i("SonoraCoordinator", "engine error: ${mutableError.value}")
+                        if (!canRetryViaAndroid(selected)) {
+                            mutableState.value = EngineState.Error
+                            return@collect
+                        }
                         // Native output negotiation can fail at play time on
                         // devices/formats it cannot serve (no AAudio, no
                         // float/24-bit path, multichannel...). Retry this
@@ -444,7 +497,7 @@ class EngineCoordinator internal constructor(
                             if (retryUri != null) {
                                 launchGuarded {
                                     mutex.withLock {
-                                        if (engine === selected && current == retryUri) {
+                                        if (engine === selected && current == retryUri && canRetryViaAndroid(selected)) {
                                             playbackRequested.value = wantedPlayback
                                             mutableError.value = null
                                             Log.i("SonoraCoordinator", "native playback failed; retrying through Media3")
@@ -463,7 +516,7 @@ class EngineCoordinator internal constructor(
                             if (retryUri != null) {
                                 launchGuarded {
                                     mutex.withLock {
-                                        if (engine === selected && current == retryUri) {
+                                        if (engine === selected && current == retryUri && canRetryViaAndroid(selected)) {
                                             playbackRequested.value = wantedPlayback
                                             mutableError.value = null
                                             Log.i("SonoraCoordinator", "PCM bridge playback failed; retrying through Media3 with a fresh stream")
@@ -481,7 +534,7 @@ class EngineCoordinator internal constructor(
                             if (retryUri != null) {
                                 launchGuarded {
                                     mutex.withLock {
-                                        if (engine === selected && current == retryUri) {
+                                        if (engine === selected && current == retryUri && canRetryViaAndroid(selected)) {
                                             playbackRequested.value = wantedPlayback
                                             mutableError.value = null
                                             Log.i("SonoraCoordinator", "Media3 playback failed; retrying track once")
@@ -546,7 +599,7 @@ class EngineCoordinator internal constructor(
         // A different engine always requires a full sequential handoff through openLocked.
         if (uri != null) {
             val native = try {
-                uri.scheme == "qobuz" || (!forceFallback && (flacProbe?.invoke(uri) ?: isFlac(uri, trackMime)))
+                uri.scheme == "qobuz" || ((!forceFallback || requiresDirect()) && (flacProbe?.invoke(uri) ?: isFlac(uri, trackMime)))
             } catch (e: java.io.IOException) {
                 return@withLock Result.failure(e)
             }
@@ -574,7 +627,7 @@ class EngineCoordinator internal constructor(
                 if (!restart) return@withLock
                 current?.let { openLocked(it, forceFallback) }
             }
-            if (version != generation || !canPlay) return@withLock
+            if (version != generation || !canPlay || closeAndroidForUsbLocked()) return@withLock
             val prepared = unverifiedOutput
             if (prepared != null && backend.resumeVerification(prepared.request)) {
                 // Playback may have been paused for a long time, or the user may have sought.
@@ -649,7 +702,9 @@ class EngineCoordinator internal constructor(
                 if (result.isFailure) return@withLock Result.failure(result.exceptionOrNull()!!)
             }
             val selected = engine ?: return@withLock Result.failure(IllegalStateException("No open track"))
+            if (closeAndroidForUsbLocked()) return@withLock Result.failure(IllegalStateException(error.value))
             val result = move(selected)
+            if (closeAndroidForUsbLocked()) return@withLock Result.failure(IllegalStateException(error.value))
             if (result.isSuccess && version == generation && canPlay && selected.playbackState.value == EngineState.Prepared) selected.play()
             publish(selected)
             if (result.isFailure) {
@@ -685,10 +740,42 @@ class EngineCoordinator internal constructor(
     internal fun cancelPendingOpen() {
         preparing?.cancel()
     }
-    internal fun outputsChanged(connected: Map<Int, Int>) {
+    /** Only eligibility transitions should reopen the FLAC stream, never meter or gain updates. */
+    internal fun watchDirectUsb(targets: Flow<Long?>, busy: () -> Boolean) = scope.launch {
+        var first = true
+        targets.distinctUntilChanged().collect { target ->
+            val strict = target != null && requiresDirect()
+            val initial = first
+            first = false
+            if (initial && (!strict || engine == null || busy())) return@collect
+            if (strict) {
+                // Stop Android as soon as the DAC appears, even during the permission prompt.
+                // Interrupt pending backend verification before waiting for its mutex.
+                invalidateRoute()
+                mutex.withLock {
+                    if (!requiresDirect() || closeAndroidForUsbLocked()) return@collect
+                    if (!busy() && engine?.diagnostics?.value?.openBackend() != DIRECT_USB_BACKEND) engine?.pause()
+                }
+            }
+            if (engineType.value != ActiveEngineType.NATIVE_FLAC && checkpoint == null) return@collect
+            // Changing a preference when Android is already active needs no reopen.
+            val liveAndroid = engine?.diagnostics?.value?.openBackend().nativeBackend() != null
+            if (target == null && liveAndroid && !busy() && checkpoint == null) return@collect
+            routeChanged()
+        }
+    }
+
+    internal fun outputsChanged(connected: Map<Int, Int>, suppressUsbChanges: Boolean = false) {
         val previous = outputs
         outputs = connected
         if (previous == connected || current == null) return
+        // Claiming snd-usb-audio removes Android's USB endpoint. Restoring it adds a
+        // new endpoint ID. Keep the latest map but let the USB receiver own detach.
+        if (suppressUsbChanges) {
+            fun isUsb(type: Int) = type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                type == AudioDeviceInfo.TYPE_USB_HEADSET || type == AudioDeviceInfo.TYPE_USB_ACCESSORY
+            if (previous.filterValues { !isUsb(it) } == connected.filterValues { !isUsb(it) }) return
+        }
         val signal = diagnostics.value
         val active = signal.clientStream.routedDeviceId ?: signal.platformRoute.profile?.deviceId
         val added = connected.any { (id, type) -> previous[id] != type }
@@ -725,7 +812,10 @@ class EngineCoordinator internal constructor(
             try {
                 mutex.withLock {
                     val route = preferences?.save(value, engine?.diagnostics?.value?.platformRoute?.settings?.key)
-                    if (engineType.value == ActiveEngineType.NATIVE_FLAC || engineType.value == ActiveEngineType.PCM_BRIDGE) {
+                    if (requiresDirect() || engine?.diagnostics?.value?.openBackend() == DIRECT_USB_BACKEND) {
+                        // The Android backend preference applies when USB relinquishes this route.
+                        backend.finish(request)
+                    } else if (engineType.value == ActiveEngineType.NATIVE_FLAC || engineType.value == ActiveEngineType.PCM_BRIDGE) {
                         switchOutputLocked(request, route)
                     } else backend.finish(request) // No native stream to reopen (e.g. Media3 video).
                 }
@@ -780,6 +870,7 @@ class EngineCoordinator internal constructor(
     private suspend fun confirmOutput(target: OutputBackend, version: Long): Boolean {
         val candidate = engine ?: return false
         if (version != generation || !canPlay) return true
+        if (closeAndroidForUsbLocked()) return false
         candidate.play()
         val result = withTimeoutOrNull(5_000) {
             combine(candidate.playbackState, candidate.diagnostics, playbackRequested, transientLoss, routeGeneration) { state, signal, requested, suppressed, currentVersion ->
@@ -788,7 +879,7 @@ class EngineCoordinator internal constructor(
                     version != currentVersion || !requested || suppressed -> true
                     state == EngineState.Error || state == EngineState.Stopped || signal.negotiation?.phase == RoutePhase.FAILED -> false
                     actual == null || (state != EngineState.Playing && state != EngineState.Draining) -> null
-                    else -> target == OutputBackend.Auto || actual.nativeBackend() == target
+                    else -> actual == DIRECT_USB_BACKEND || target == OutputBackend.Auto || actual.nativeBackend() == target
                 }
             }.filterNotNull().first()
         }
@@ -813,7 +904,7 @@ class EngineCoordinator internal constructor(
      */
     private suspend fun retryOpenLocked(retryUri: Uri) {
         val reopened = openLocked(retryUri, forceMedia3 = true, trackMime = currentMime, resetRetryFlags = false)
-        if (reopened.isSuccess && playbackRequested.value) engine?.play()
+        if (reopened.isSuccess && playbackRequested.value && !closeAndroidForUsbLocked()) engine?.play()
     }
 
     private suspend fun captureCheckpointLocked() {
@@ -850,7 +941,7 @@ class EngineCoordinator internal constructor(
         val restore = requireNotNull(checkpoint)
         val result = openLocked(restore.uri, forceFallback, restore = restore, resetRetryFlags = false)
         checkpoint = null
-        if (result.isSuccess && generation == version && canPlay &&
+        if (result.isSuccess && generation == version && canPlay && !closeAndroidForUsbLocked() &&
             state.value != EngineState.Error && state.value != EngineState.Stopped) engine?.play()
     }
     suspend fun release() {

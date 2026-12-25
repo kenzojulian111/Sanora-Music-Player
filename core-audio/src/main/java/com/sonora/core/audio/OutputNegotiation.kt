@@ -1,6 +1,7 @@
 package com.sonora.core.audio
 
 import kotlinx.coroutines.CancellationException
+import com.sonora.core.audio.usb.UsbOutputBlocked
 
 enum class RoutePhase { ROUTE_DETECTED, CAPABILITIES_READ, CONFIG_REQUESTED, STREAM_OPENING, STREAM_VERIFIED, ACTIVE, FAILED, CLOSED }
 enum class OpenFailure {
@@ -87,6 +88,10 @@ internal fun negotiateOutput(
                 emit(RoutePhase.STREAM_VERIFIED)
                 return plan
             } catch (e: CancellationException) {
+                throw e
+            } catch (e: UsbOutputBlocked) {
+                // A DAC attached during negotiation. Do not retry a shared or cached plan.
+                emit(RoutePhase.FAILED)
                 throw e
             } catch (e: Exception) {
                 val failure = when (e) {

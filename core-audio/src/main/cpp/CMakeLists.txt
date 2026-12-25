@@ -24,8 +24,10 @@ add_executable(sonora_native_tests native_tests.cpp)
 add_executable(sonora_core_tests core_runtime_tests.cpp)
 target_link_libraries(sonora_core_tests PRIVATE FLAC)
 
-# U4 uses only packet sizing in the isolated tone path. Feedback remains test-only.
+# U4 tone and U7 music share packet sizing. Feedback remains test-only.
 set(UAC_MATH_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/MagosVox-libuac/native/src")
+target_sources(sonora_core_tests PRIVATE "${UAC_MATH_DIR}/packet_sizer.cpp")
+target_include_directories(sonora_core_tests PRIVATE "${UAC_MATH_DIR}")
 target_sources(sonora_native PRIVATE usb_tone.cpp "${UAC_MATH_DIR}/packet_sizer.cpp")
 target_include_directories(sonora_native PRIVATE "${UAC_MATH_DIR}")
 add_executable(sonora_uac_tests

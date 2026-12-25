@@ -4,11 +4,17 @@ import com.sonora.core.audio.AudioSignalPathDiagnostics
 import com.sonora.core.audio.RouteDevice
 import com.sonora.core.audio.OutputAttempt
 import com.sonora.core.audio.OutputBackend
+import com.sonora.core.audio.usb.DIRECT_USB_BACKEND
+import com.sonora.playback.openBackend
+
+internal val AudioSignalPathDiagnostics.directUsb get() = clientStream.backend == DIRECT_USB_BACKEND
+internal val AudioSignalPathDiagnostics.usbOpen get() = openBackend() == DIRECT_USB_BACKEND
 
 enum class BitPerfectEvidence { SOFTWARE_VERIFIED, SYSTEM_REPORTED, UNVERIFIED }
 
 /** Evidence is limited to what SONORA and Android can observe; no DAC capture is implied. */
 fun AudioSignalPathDiagnostics.bitPerfectEvidence(): BitPerfectEvidence {
+    if (directUsb) return BitPerfectEvidence.UNVERIFIED
     val sourceRate = source?.sampleRate?.takeIf { it > 0 } ?: return BitPerfectEvidence.UNVERIFIED
     val client = clientStream
     if (client.streamState == "Closed" || client.actualRate != sourceRate) return BitPerfectEvidence.UNVERIFIED
@@ -42,9 +48,11 @@ internal fun OutputAttempt.description() = buildString {
 
 /** Available devices and the primary-rate hint do not establish the active hardware path. */
 fun AudioSignalPathDiagnostics.activeDevice(): RouteDevice? =
-    platformRoute.devices.find { it.id == clientStream.routedDeviceId }
+    if (directUsb) null else platformRoute.devices.find { it.id == clientStream.routedDeviceId }
 
 fun AudioSignalPathDiagnostics.outputName(): String {
+    if (usbOutputBlocked) return "Direct USB blocked"
+    if (directUsb) return if (usbOpen) DIRECT_USB_BACKEND else "USB stream closed"
     return activeDevice()?.let(com.sonora.audio.HardwareAudioProfiler::name)
         ?: platformRoute.candidateName?.let {"$it (candidate)"} ?: "Output not reported"
 }
@@ -52,10 +60,10 @@ fun AudioSignalPathDiagnostics.outputName(): String {
 internal fun AudioSignalPathDiagnostics.conversion(): String? {
     val input = source?.sampleRate?.takeIf { it > 0 }
     val stream = clientStream.actualRate?.takeIf { it > 0 } ?: return null
-    val output = platformRoute.reportedHardwareRate?.takeIf { it > 0 }
+    val output = platformRoute.reportedHardwareRate?.takeIf { it > 0 && !directUsb }
     return buildList {
         if (input != null && input != stream) {
-            add("Source → client · $input → $stream Hz")
+            add((if (directUsb) "Source → USB" else "Source → client") + " · $input → $stream Hz")
         }
         if (output != null && output != stream) add("Client → reported hardware · $stream → $output Hz\nConversion stage unknown")
     }.joinToString("\n").ifBlank { null }
@@ -77,8 +85,13 @@ internal fun AudioSignalPathDiagnostics.fidelityScore(): FidelityEstimate {
     val c = clientStream
     val r = platformRoute
     val p = pipeline
-    val open = c.actualRate != null && c.streamState != "Closed"
+    val open = if (directUsb) usbOpen else c.actualRate != null && c.streamState != "Closed"
     if (!open) return FidelityEstimate(null, "No active stream", "Unverified", emptyList())
+    if (directUsb) {
+        val conversion = conversion()
+        return FidelityEstimate(null, conversion ?: "USB output unverified",
+            if (conversion != null) "Rate mismatch" else "Unverified", emptyList())
+    }
     val deductions = mutableListOf<Pair<String, Int>>()
     fun deduct(reason: String, cost: Int) { deductions += reason to cost }
     val srcRate = s?.sampleRate?.takeIf { it > 0 }
@@ -136,8 +149,9 @@ internal fun AudioSignalPathDiagnostics.fidelityScore(): FidelityEstimate {
 }
 
 fun AudioSignalPathDiagnostics.fidelityLabel() = when {
-    clientStream.streamState == "Closed" -> "Stream closed"
+    clientStream.streamState == "Closed" || directUsb && !usbOpen -> "Stream closed"
     clientStream.actualRate == null -> if (clientStream.backend.contains("Media3", true)) "Media3" else "Stream not reported"
+    directUsb -> if (conversion() != null) "USB rate mismatch" else DIRECT_USB_BACKEND
     conversion() != null -> "Rate mismatch"
     platformRoute.bitPerfect && platformRoute.gain == 1.0 -> "Bit-perfect preference confirmed"
     clientStream.actualRate == source?.sampleRate -> "Source-rate stream"
@@ -145,6 +159,7 @@ fun AudioSignalPathDiagnostics.fidelityLabel() = when {
 }
 
 fun AudioSignalPathDiagnostics.engineName(): String = when {
+    directUsb -> "Native FLAC · $DIRECT_USB_BACKEND"
     clientStream.backend.contains("Media3", true) -> "Media3"
     clientStream.backend == "AudioTrack" -> "Native FLAC (Direct PCM)"
     clientStream.backend == "AAudio" -> "Native FLAC (AAudio / Oboe)"
@@ -152,6 +167,7 @@ fun AudioSignalPathDiagnostics.engineName(): String = when {
 }
 
 fun AudioSignalPathDiagnostics.statusLabel(): String {
+    if (directUsb || usbOutputBlocked) return outputName()
     val sourceRate = source?.sampleRate?.takeIf { it > 0 } ?: return "Signal Path"
     val hardware = platformRoute.reportedHardwareRate?.takeIf { it > 0 }
     return when {
@@ -165,6 +181,12 @@ fun AudioSignalPathDiagnostics.statusLabel(): String {
 fun AudioSignalPathDiagnostics.rateExplanation(): String {
     val sourceRate = source?.sampleRate?.takeIf { it > 0 }
     val client = clientStream.actualRate?.takeIf { it > 0 }
+    if (directUsb) return when {
+        client == null || !usbOpen -> "No active USB stream reported."
+        sourceRate == null -> "USB stream $client Hz. Source rate unavailable."
+        sourceRate != client -> "Unexpected USB rate mismatch · source $sourceRate Hz · stream $client Hz"
+        else -> "USB and source rates match at $client Hz. SRC OFF. DAC output unverified."
+    }
     val hardware = platformRoute.reportedHardwareRate?.takeIf { it > 0 }
     return when {
         hardware != null && client != null && hardware != client ->

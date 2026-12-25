@@ -1,6 +1,7 @@
 package com.sonora.core.audio
 
 import kotlinx.coroutines.CancellationException
+import com.sonora.core.audio.usb.UsbOutputBlocked
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -8,6 +9,19 @@ class OutputNegotiationTest {
     private val native = StreamPlan(2, OutputBackend.AAudio, 96000, 21)
     private val mixer = StreamPlan(1, OutputBackend.DirectPcm, 96000, 21, true)
     private val traces = mutableListOf<NegotiationTrace>()
+
+    @Test fun usbClaimDuringNegotiationAbortsBeforeSharedRetryOrCachedFallback() {
+        var calls = 0
+        assertThrows(UsbOutputBlocked::class.java) {
+            negotiateOutput(listOf(native, mixer), 7, false, false, traces::add) { _, shared, _ ->
+                calls++
+                assertFalse(shared)
+                throw UsbOutputBlocked("Direct USB required")
+            }
+        }
+        assertEquals(1, calls)
+        assertEquals(RoutePhase.FAILED, traces.last().phase)
+    }
 
     @Test fun exclusiveFailureRetriesSharedWithoutChangingFormatOrRate() {
         val chosen = negotiateOutput(listOf(native, mixer), 7, false, false, traces::add) { candidate, shared, _ ->

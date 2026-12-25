@@ -21,15 +21,10 @@ object UsbRatePlan {
         }
     }
 
-    internal fun supports(info: UsbAudioDeviceInfo, rateHz: Int): Boolean = exact(info, rateHz) != null
+    internal fun supports(info: UsbAudioDeviceInfo, rateHz: Int): Boolean = choose(info, rateHz) != null
 
-    /** A playback caller may convert to 48 kHz only when the selected alt actually advertises it. */
-    internal fun choose(info: UsbAudioDeviceInfo, sourceRate: Int): UsbRateChoice? {
-        if (sourceRate <= 0) return null
-        return exact(info, sourceRate) ?: if (sourceRate != 48_000) exact(info, 48_000) else null
-    }
-
-    private fun exact(info: UsbAudioDeviceInfo, rateHz: Int): UsbRateChoice? {
+    /** A different advertised rate is never a substitute for the source clock. */
+    internal fun choose(info: UsbAudioDeviceInfo, rateHz: Int, preferredBits: Int? = null): UsbRateChoice? {
         val d = info.descriptors
         val device = d.device ?: return null
         val ac = d.control ?: return null
@@ -37,6 +32,7 @@ object UsbRatePlan {
             ac.bcdADC != 0x0100 || ac.protocol != 0 || ac.interfaceNumber < 0 ||
             device.configurationCount != 1 || d.configurations.size != 1 ||
             device.vendorId != info.vendorId || device.productId != info.productId) return null
+        var alternative: UsbRateChoice? = null
         for (stream in d.playbackStreams) {
             if (stream.altSetting <= 0 || stream.interfaceNumber == ac.interfaceNumber ||
                 stream.endpointAddress !in 1..15 || stream.protocol != 0 || stream.formatTag != 1 ||
@@ -51,10 +47,13 @@ object UsbRatePlan {
             for (format in stream.formats) {
                 if (format.formatType != 1 || format.channels != 2 || !format.accepts(rateHz)) continue
                 if (UsbPcmFormat.from(format) == null) continue
-                if (fits(info.speed, stream, format, rateHz)) return UsbRateChoice(stream, format, rateHz)
+                if (!fits(info.speed, stream, format, rateHz)) continue
+                val choice = UsbRateChoice(stream, format, rateHz)
+                if (preferredBits == null || format.bitResolution == preferredBits) return choice
+                if (format.bitResolution > (alternative?.format?.bitResolution ?: 0)) alternative = choice
             }
         }
-        return null
+        return alternative
     }
 
     // Mirror PacketPlan's peak packet guard before selecting an alt, including the fractional carry frame.
@@ -78,8 +77,8 @@ object UsbRatePlan {
     /** Keep ownership of the claimed interface. No conversion fallback is allowed in a sweep. */
     internal fun switch(info: UsbAudioDeviceInfo, fromHz: Int, toHz: Int, port: UsbRateSwitchPort) {
         require(fromHz != toHz) { "Sweep requires two distinct rates" }
-        val old = requireNotNull(exact(info, fromHz)) { "Unsupported current rate $fromHz Hz" }
-        val next = requireNotNull(exact(info, toHz)) { "Unsupported target rate $toHz Hz" }
+        val old = requireNotNull(choose(info, fromHz)) { "Unsupported current rate $fromHz Hz" }
+        val next = requireNotNull(choose(info, toHz)) { "Unsupported target rate $toHz Hz" }
         require(old.stream.interfaceNumber == next.stream.interfaceNumber) { "Cannot switch to an unclaimed interface" }
         val endpoint = next.stream.endpointAddress
         val rate = byteArrayOf(toHz.toByte(), (toHz ushr 8).toByte(), (toHz ushr 16).toByte())

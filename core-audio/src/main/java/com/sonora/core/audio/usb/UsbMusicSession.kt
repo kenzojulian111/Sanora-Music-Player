@@ -1,0 +1,158 @@
+package com.sonora.core.audio.usb
+
+import android.content.Context
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbDeviceConnection
+import android.hardware.usb.UsbManager
+import java.io.Closeable
+
+/** The only outbound class control is UAC1 sampling frequency on the selected OUT endpoint. */
+internal class UsbMusicRateSet(choice: UsbRateChoice) {
+    val type = 0x22
+    val request = 0x01
+    val value = 0x0100
+    val index = choice.stream.endpointAddress
+    val payload = ByteArray(3) { (choice.rateHz ushr (8 * it)).toByte() }
+}
+
+internal interface UsbMusicPort : UsbProbePort {
+    val fd: Int
+    fun measure(): UsbSpeedMeasurement
+    fun selectAlt(number: Int, alt: Int)
+    fun writeRate(rate: UsbMusicRateSet): Int
+}
+
+private class UsbMusicConnection(
+    private val connection: UsbDeviceConnection,
+    private val device: UsbDevice,
+    expected: ByteArray,
+    monitor: UsbFdMonitor,
+) : UsbMusicPort, UsbProbePort by UsbProbeConnection(connection, expected, monitor) {
+    override val fd get() = connection.fileDescriptor
+    override fun measure() = UsbSpeedMeasurement.read(connection)
+
+    override fun selectAlt(number: Int, alt: Int) {
+        val setting = (0 until device.interfaceCount).map(device::getInterface).singleOrNull {
+            it.id == number && it.alternateSetting == alt && it.interfaceClass == 1 &&
+                it.interfaceSubclass == 2 && it.interfaceProtocol == 0
+        } ?: error("Missing UAC1 AS IF $number alt=$alt")
+        check(connection.setInterface(setting)) { "SET_INTERFACE IF $number alt=$alt failed" }
+    }
+
+    override fun writeRate(rate: UsbMusicRateSet): Int = with(rate) {
+        connection.controlTransfer(type, request, value, index, payload, payload.size, 500)
+    }
+}
+
+/** One worker owns the connection. Native playback borrows [fd] only until it has drained its URBs. */
+internal class UsbMusicSession private constructor(
+    private val port: UsbMusicPort,
+    private val log: StringBuilder,
+    private val detached: () -> Boolean,
+) : Closeable {
+    private val probe = UsbProbeSession(port)
+    private var releaseSummary = ""
+    private var selectedInterface: Int? = null
+    private var closed = false
+    val fd: Int get() {
+        check(!closed) { "USB session is closed" }
+        return port.fd
+    }
+
+    companion object {
+        fun open(
+            context: Context, info: UsbAudioDeviceInfo, choice: UsbRateChoice, monitor: UsbFdMonitor,
+            log: StringBuilder, checkAttached: () -> Unit, detached: () -> Boolean,
+        ): UsbMusicSession = open(info, choice, log, checkAttached, detached) {
+            val raw = (info.read as? UsbDescriptorRead.Ready)?.bytes?.copyOf() ?: error("Probe USB descriptors first")
+            check(UsbAudioDescriptorParser.parse(raw) == info.descriptors) { "USB descriptor snapshot changed" }
+            val usb = checkNotNull(context.getSystemService(UsbManager::class.java)) { "USB host unavailable" }
+            val device = usb.deviceList.values.singleOrNull { it.deviceId == info.deviceId }
+                ?: error("USB device detached")
+            check(device.vendorId == info.vendorId && device.productId == info.productId) { "USB identity changed" }
+            check(usb.hasPermission(device)) { "USB permission lost" }
+            checkAttached()
+            val connection = usb.openDevice(device) ?: error("USB open failed")
+            UsbMusicConnection(connection, device, raw, monitor)
+        }
+
+        /** Keep descriptor policy and cleanup identical for Android and injected transports. */
+        internal fun open(
+            info: UsbAudioDeviceInfo, choice: UsbRateChoice, log: StringBuilder,
+            checkAttached: () -> Unit, detached: () -> Boolean, openPort: () -> UsbMusicPort,
+        ): UsbMusicSession {
+            fun guard() {
+                checkAttached()
+                check(!detached()) { "USB device detached" }
+            }
+            guard()
+            require(UsbRatePlan.choose(info, choice.rateHz, choice.format.bitResolution) == choice) { "Unsupported USB rate or format" }
+            val target = if (info.vendorId == 0x001F && info.productId == 0x0B21) {
+                UsbToneSetup.validate(info)
+            } else UsbProbeTarget.select(info.descriptors, choice.stream)
+            require(target.stream == choice.stream && target.readEndpoint) { "Expected UAC1 playback rate control" }
+            val session = UsbMusicSession(openPort(), log, detached)
+            try {
+                session.prepare(info.speed, target, choice, ::guard)
+                return session
+            } catch (failure: Throwable) {
+                try { session.close() } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
+                throw failure
+            }
+        }
+    }
+
+    private fun prepare(speed: UsbSpeed, target: UsbProbeTarget, choice: UsbRateChoice, guard: () -> Unit) {
+        probe.claim(target, guard, log)
+        val stream = target.stream
+        val numbers = if (target.needsControl) "${target.control}/${stream.interfaceNumber}" else stream.interfaceNumber.toString()
+        releaseSummary = "Released IF $numbers · "
+        val measured = port.measure()
+        log.appendLine("USB speed ${measured.speed.label} · ${measured.diagnostic}")
+        check(measured.speed == speed) { "USB speed changed since probe" }
+        guard()
+        // A failed SET_INTERFACE can still have changed the alt. Arm cleanup before issuing it.
+        selectedInterface = stream.interfaceNumber
+        port.selectAlt(stream.interfaceNumber, stream.altSetting)
+        log.appendLine("IF ${stream.interfaceNumber} alt=${stream.altSetting}")
+        guard()
+        val rate = UsbMusicRateSet(choice)
+        val written = port.writeRate(rate)
+        val label = "EP 0x${rate.index.toString(16).padStart(2, '0')} SET_CUR ${choice.rateHz} Hz"
+        check(written == 3) { "$label returned $written/3 bytes" }
+        log.appendLine("$label · OK")
+        fun read(request: UsbControlRead): ByteArray {
+            guard()
+            return port.read(request)
+        }
+        val confirmed = read(UsbControlQueries.uac1Current(rate.index))
+        log.appendLine(UsbControlQueries.uac1Rate(rate.index) { confirmed })
+        check(confirmed.contentEquals(rate.payload)) { "GET_CUR did not confirm ${choice.rateHz} Hz" }
+        target.feature?.let { unit ->
+            val current = UsbControlQueries.appendUac1Feature(log, target.control, unit, readRange = false, read = ::read)
+            log.appendLine()
+            check(current == null || current <= 0) { "Hardware gain exceeds 0 dB" }
+        }
+        guard()
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        try {
+            probe.use {
+                selectedInterface?.let { number ->
+                    if (detached()) log.appendLine("Detached · IF $number alt=0 unavailable")
+                    else {
+                        port.selectAlt(number, 0)
+                        log.appendLine("IF $number alt=0 restored")
+                    }
+                }
+            }
+            log.appendLine("${releaseSummary}USB cleanup complete · FD closed")
+        } catch (e: Exception) {
+            log.appendLine("USB cleanup failed · ${e.message}")
+            throw e
+        }
+    }
+}

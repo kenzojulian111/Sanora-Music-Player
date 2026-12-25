@@ -2,6 +2,7 @@
 #include "dsp_engine_64.h"
 #include "decoder_core.h"
 #include "usb_iso_out.h"
+#include "usb_music_feed.h"
 #include <oboe/Oboe.h>
 #include <mutex>
 #include <chrono>
@@ -28,6 +29,8 @@ public:
  std::string lastError="none";
  std::unique_ptr<UsbIsoSink> usb;
  uint64_t usbBase=0;
+ std::shared_ptr<sonora::uac::MusicFeed> music;
+ std::atomic<int> usbGainDb{-35};
  void waitStable() {
   if(!stream) return;
   for(int i=0;i<100;i++) {
@@ -37,6 +40,7 @@ public:
   }
  }
  void close() {
+  if(music) {music->retired=true;music.reset();}
   core.gate();
   stopUsb();
   if(stream) {stream->requestStop();stream->close();stream.reset();}
@@ -45,8 +49,7 @@ public:
  void fail(const std::string& reason) {lastError=reason;close();core.state=DecoderCore::Error;}
  double gain=1;
  Dsp64 dsp;
- // No sample-rate conversion exists in this engine: frames always leave at
- // the decoded source rate, then pass through DSP (or not) and are packed.
+ // Platform outputs retain their original source-rate-only render path.
  int render(uint8_t* dst,int frames) {
   const auto n=core.readRingPcm(directScratch.data(),frames);
   dsp.writeBlock(directScratch.data(),n*core.channels,core.channels,dst);
@@ -160,6 +163,7 @@ public:
   return oboe::DataCallbackResult::Continue; // Control poll performs EOF stop after hardware drain.
  }
  void position() {
+  if(music) { core.updatePosition(music->head.load(std::memory_order_relaxed)); return; }
   if(stream) {
    const auto outputFrames=static_cast<uint64_t>(std::max<int64_t>(0,stream->getFramesRead()-hardwareBase));
    core.updatePosition((outputFrames*core.rate+outputRate-1)/outputRate);
@@ -223,7 +227,9 @@ public:
   if(requestedEncoding) s<<" TPDF="<<dsp.dithering()<<" gain="<<gain;
   s<<" ringSamples="<<core.ring.available()<<"/"<<core.ring.capacitySamples();
   if(!direct) s<<"\nAAudio callbacks="<<callbacks.load()<<" peakUs="<<longestUs.load()<<" overBudget="<<overBudget.load();
-  if(direct) s<<"\nOUTPUT: Direct PCM; Oboe unopened";
+  if(music) s<<"\nOUTPUT: Direct USB (UAC) "<<outputRate<<" Hz · SW "<<usbGainDb.load()<<" dB";
+  else if(!requestedEncoding) s<<"\nOUTPUT: No open stream";
+  else if(direct) s<<"\nOUTPUT: Direct PCM; Oboe unopened";
   else s<<"\nREQUEST: AAudio "<<(shared?"Shared":"Exclusive")<<" rate="<<outputRate<<" width="<<width<<" "<<(lowLatency?"LowLatency":"None");
   xruns=-1;
   if(stream) {auto count=stream->getXRunCount();if(count) xruns=count.value();}
@@ -241,6 +247,48 @@ public:
 static Engine engine;
 static std::mutex control;
 #define JNI_FN(name) Java_com_sonora_core_audio_NativeEngine_##name
+// The caller holds the shared USB lease and has already verified the active
+// alt and GET_CUR. Reject any rate mismatch before touching the decoder or DSP.
+extern "C" JNIEXPORT jboolean JNICALL JNI_FN(usbMusicPrepare)(JNIEnv*, jobject, jlong id, jint endpoint,
+    jboolean high, jint interval, jint capacity, jint rate, jint bytes, jint bits, jdouble gain) {
+ using namespace sonora::uac;
+ std::lock_guard<std::mutex> l(control);
+ auto& c=engine.core;
+ if (engine.music || engine.usb || engine.stream || !c.gated.load() || c.pcmMode ||
+     (c.state!=DecoderCore::Prepared && c.state!=DecoderCore::Paused) ||
+     c.rate<44100 || c.rate>192000 || c.channels<1 || c.channels>2 ||
+     rate!=static_cast<int>(c.rate) || !std::isfinite(gain) || gain<0 ||
+     endpoint<1 || endpoint>15 || id<=0) return false;
+ auto format=PcmFormat::create(bytes,bits);
+ auto plan=PacketPlan::create(high?PacketSpeed::High:PacketSpeed::Full,interval,capacity,rate,bytes,{rate});
+ if (!format || !plan || plan->packetsPerSecond<1000) return false;
+ engine.usbGainDb=-35;
+ engine.gain=gain;
+ engine.dsp.configure(c.bits,bytes,gain,false,1,rate);
+ engine.music=std::make_shared<MusicFeed>(c,engine.dsp,*plan,*format,rate,endpoint,id,engine.usbGainDb);
+ engine.outputRate=rate;
+ engine.requestedEncoding=bytes==2?2:bytes==3?21:22;
+ return true;
+}
+extern "C" JNIEXPORT jint JNICALL JNI_FN(usbMusicRun)(JNIEnv*, jobject, jlong id, jint fd) {
+ std::shared_ptr<sonora::uac::MusicFeed> feed;
+ {std::lock_guard<std::mutex> l(control);feed=engine.music;}
+ if (fd<0 || !feed || feed->id!=id) return -EINVAL;
+ return sonora::uac::runMusic(fd,*feed);
+}
+extern "C" JNIEXPORT void JNICALL JNI_FN(usbMusicGain)(JNIEnv*, jobject, jint db) {
+ engine.usbGainDb.store(db>=-60 && db<=0?db:-35,std::memory_order_relaxed);
+}
+extern "C" JNIEXPORT void JNICALL JNI_FN(usbMusicFinish)(JNIEnv*, jobject, jlong id) {
+ std::lock_guard<std::mutex> l(control);
+ if (engine.music && engine.music->id==id) {
+  engine.music->retired=true;
+  engine.position();
+  engine.music.reset();
+  engine.requestedEncoding=0;
+  engine.outputRate=engine.core.rate;
+ }
+}
 extern "C" JNIEXPORT jboolean JNICALL JNI_FN(setEq)(JNIEnv* env,jobject,jint rate,jdoubleArray packet) {
  std::lock_guard<std::mutex> l(control);
  if(!packet || rate<=0 || static_cast<unsigned>(rate)!=engine.outputRate) return false;

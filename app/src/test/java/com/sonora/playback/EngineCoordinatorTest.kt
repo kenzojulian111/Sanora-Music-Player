@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import com.sonora.core.audio.*
+import com.sonora.core.audio.usb.DIRECT_USB_BACKEND
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.test.*
 import org.junit.Assert.*
 import org.junit.Test
+import org.mockito.AdditionalAnswers.delegatesTo
 import org.mockito.Mockito.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -156,6 +158,199 @@ class EngineCoordinatorTest {
             coordinator.outputsChanged(mapOf(1 to 2))
             advanceTimeBy(300)
             assertEquals(0, second.closes)
+        }
+    }
+
+    @Test fun directUsbEligibilityChangesResumeOnceAndIgnoreClaimAndRestoreCallbacks() {
+        val usb = FrameEngine()
+        val restored = FrameEngine()
+        handoffTest(FrameEngine(), usb, restored) { coordinator ->
+            val targets = MutableSharedFlow<Long?>(replay = 1)
+            targets.emit(null)
+            val watcher = coordinator.watchDirectUsb(targets) { false }
+            runCurrent()
+            val androidUsb = mapOf(1 to 2, 7 to 22)
+            coordinator.outputsChanged(androidUsb)
+            targets.emit(5L)
+            advanceTimeBy(151)
+            assertEquals(listOf(96_017L), usb.frameSeeks)
+            assertEquals(1, usb.plays)
+            usb.reportOutput(DIRECT_USB_BACKEND)
+            usb.playbackState.value = EngineState.Playing
+            // Kernel driver removal, repeated target snapshot and restore under a new HAL ID.
+            coordinator.outputsChanged(mapOf(1 to 2), suppressUsbChanges = true)
+            targets.emit(5L)
+            advanceTimeBy(200)
+            assertEquals(0, usb.closes)
+            targets.emit(null)
+            advanceTimeBy(151)
+            assertEquals(1, usb.closes)
+            assertEquals(listOf(96_017L), restored.frameSeeks)
+            assertEquals(1, restored.plays)
+            val rebound = mapOf(1 to 2, 8 to 11)
+            coordinator.outputsChanged(rebound, suppressUsbChanges = true)
+            coordinator.outputsChanged(rebound)
+            targets.emit(null)
+            advanceTimeBy(300)
+            assertEquals(0, restored.closes)
+            watcher.cancel()
+        }
+    }
+
+    @Test fun directUsbOverridesForcedMedia3AndRefusesAndroidOnlySourcesBeforeConstruction() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        mockStatic(Log::class.java).use {
+            val created = mutableListOf<Boolean>()
+            var flac = false
+            val coordinator = EngineCoordinator(mock(Context::class.java), backgroundScope,
+                createEngine = { native -> created += native; FakeEngine({}) }, flacProbe = { flac },
+                createBridgeEngine = { error("USB must not create the PCM bridge") },
+                requiresDirect = { true }, rejectAndroidOutput = { "USB only" })
+            try {
+                val uri = mock(Uri::class.java)
+                `when`(uri.lastPathSegment).thenReturn("track.mp3")
+                for (scheme in listOf("content", "ytm", "addon", "drive")) {
+                    `when`(uri.scheme).thenReturn(scheme)
+                    val result = coordinator.openTrack(uri, forceMedia3 = false, isMusicVideo = scheme == "ytm")
+                    assertEquals("USB only", result.exceptionOrNull()?.message)
+                    assertEquals(EngineState.Error, coordinator.state.value)
+                }
+                assertTrue(created.isEmpty())
+                flac = true
+                `when`(uri.scheme).thenReturn("content")
+                coordinator.openTrack(uri, forceMedia3 = true).getOrThrow()
+                assertEquals(listOf(true), created)
+                assertEquals(ActiveEngineType.NATIVE_FLAC, coordinator.activeEngineType.value)
+            } finally { coordinator.release(); Dispatchers.resetMain() }
+        }
+    }
+
+    @Test fun usbAttachClosesMedia3ImmediatelyAndBlocksCachedBridgeResumeBeforeRouteNotification() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        mockStatic(Log::class.java).use {
+            val targets = MutableStateFlow<Long?>(null)
+            var strict = false
+            val media = FakeEngine({})
+            val bridge = FakeEngine({})
+            val coordinator = EngineCoordinator(mock(Context::class.java), backgroundScope,
+                createEngine = { media }, flacProbe = { false }, createBridgeEngine = { bridge },
+                requiresDirect = { strict }, rejectAndroidOutput = { "USB only" })
+            val watch = coordinator.watchDirectUsb(targets) { false }
+            try {
+                val uri = mock(Uri::class.java)
+                `when`(uri.lastPathSegment).thenReturn("track.mp3")
+                coordinator.openTrack(uri, forceMedia3 = true).getOrThrow()
+                coordinator.play()
+                runCurrent()
+                assertEquals(1, media.plays)
+                strict = true
+                targets.value = -7L // USB permission still pending
+                runCurrent()
+                assertEquals(1, media.closes)
+                assertEquals("USB only", coordinator.error.value)
+                assertNull(coordinator.activeEngineType.value)
+                strict = false
+                targets.value = null
+                runCurrent()
+                coordinator.openTrack(uri, forceMedia3 = false).getOrThrow()
+                assertEquals(ActiveEngineType.PCM_BRIDGE, coordinator.activeEngineType.value)
+                strict = true
+                coordinator.resume()
+                runCurrent()
+                assertEquals(0, bridge.plays)
+                assertEquals(1, bridge.closes)
+                assertEquals(EngineState.Error, coordinator.state.value)
+            } finally { watch.cancel(); coordinator.release(); Dispatchers.resetMain() }
+        }
+    }
+
+    @Test fun strictAttachPausesLiveAndroidFlacBeforeTheRouteDebounce() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        mockStatic(Log::class.java).use {
+            val targets = MutableStateFlow<Long?>(null)
+            val engines = mutableListOf<FrameEngine>()
+            val coordinator = EngineCoordinator(mock(Context::class.java), backgroundScope,
+                createEngine = { FrameEngine().also(engines::add) }, flacProbe = { true },
+                requiresDirect = { targets.value != null })
+            val watch = coordinator.watchDirectUsb(targets) { false }
+            try {
+                coordinator.openTrack(mock(Uri::class.java)).getOrThrow()
+                coordinator.play()
+                runCurrent()
+                val android = engines.single()
+                android.reportOutput("AAudio")
+                android.playbackState.value = EngineState.Playing
+                runCurrent()
+                targets.value = -7L
+                runCurrent()
+                assertEquals(EngineState.Paused, android.playbackState.value)
+                assertEquals(1, engines.size)
+                targets.value = 7L
+                advanceTimeBy(151)
+                assertEquals(1, android.closes)
+                assertEquals(2, engines.size)
+                assertEquals(1, engines.last().plays)
+                assertEquals(listOf(96_017L), engines.last().frameSeeks)
+            } finally { watch.cancel(); coordinator.release(); Dispatchers.resetMain() }
+        }
+    }
+
+    @Test fun usbRefusalNeverRetriesNativeOpenOrPlayViaMedia3EvenAfterDetach() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        mockStatic(Log::class.java).use {
+            try {
+                for (openFailure in listOf(true, false)) {
+                    val fake = FakeEngine({}, fail = openFailure)
+                    val native = mock(NativeFlacPlaybackEngine::class.java, delegatesTo<NativeFlacPlaybackEngine>(fake))
+                    var attached = true
+                    val attempts = mutableListOf<Boolean>()
+                    val coordinator = EngineCoordinator(mock(Context::class.java), backgroundScope,
+                        createEngine = { isNative ->
+                            attempts += isNative
+                            if (isNative) native else FakeEngine({})
+                        }, flacProbe = { true }, requiresDirect = { attached })
+                    try {
+                        val result = coordinator.openTrack(mock(Uri::class.java))
+                        assertEquals(openFailure, result.isFailure)
+                        if (!openFailure) {
+                            coordinator.play()
+                            runCurrent()
+                            assertEquals(1, fake.plays)
+                            fake.diagnostics.value = AudioSignalPathDiagnostics(detail = "USB refused", usbOutputBlocked = true)
+                            fake.playbackState.value = EngineState.Error
+                            attached = false
+                            runCurrent()
+                            assertEquals("USB refused", coordinator.error.value)
+                        }
+                        assertEquals(EngineState.Error, coordinator.state.value)
+                        assertEquals(listOf(true), attempts)
+                    } finally { coordinator.release() }
+                }
+            } finally { Dispatchers.resetMain() }
+        }
+    }
+
+    @Test fun removingUsbReservationDoesNotReopenAnAlreadyRunningAndroidSession() {
+        val fallback = FrameEngine()
+        handoffTest(fallback) { coordinator ->
+            val targets = MutableStateFlow<Long?>(17L)
+            val watcher = coordinator.watchDirectUsb(targets) { false }
+            fallback.reportOutput("AAudio")
+            fallback.playbackState.value = EngineState.Playing
+            runCurrent()
+            targets.value = null
+            advanceTimeBy(300)
+            assertEquals(0, fallback.closes)
+            watcher.cancel()
+        }
+    }
+
+    @Test fun suppressionDoesNotSwallowBluetoothChanges() {
+        val next = FrameEngine()
+        handoffTest(FrameEngine(), next) { coordinator ->
+            coordinator.outputsChanged(mapOf(1 to 2, 9 to 8), suppressUsbChanges = true)
+            advanceTimeBy(151)
+            assertEquals(1, next.plays)
         }
     }
 
@@ -661,6 +856,26 @@ class EngineCoordinatorTest {
             pcm.playbackState.value = EngineState.Playing
             runCurrent()
             assertEquals(OutputBackendUiState(OutputBackend.DirectPcm, activeBackend = "AudioTrack"), state.value)
+        }
+    }
+
+    @Test fun directUsbOverridesPendingAndroidBackendAndKeepsFutureFallbackSelection() {
+        val usb = FrameEngine()
+        val store = FakeBackendStore()
+        handoffTest(FrameEngine(), usb, preferences = store) { coordinator ->
+            coordinator.switchBackend(OutputBackend.DirectPcm)
+            runCurrent()
+            usb.reportOutput(DIRECT_USB_BACKEND)
+            usb.playbackState.value = EngineState.Playing
+            runCurrent()
+            assertEquals(OutputBackendUiState(OutputBackend.DirectPcm, activeBackend = DIRECT_USB_BACKEND),
+                coordinator.outputBackend.value)
+            coordinator.switchBackend(OutputBackend.AAudio)
+            runCurrent()
+            assertEquals(OutputBackendUiState(OutputBackend.AAudio, activeBackend = DIRECT_USB_BACKEND),
+                coordinator.outputBackend.value)
+            assertEquals(OutputBackend.AAudio, store.read())
+            assertEquals(0, usb.closes)
         }
     }
 

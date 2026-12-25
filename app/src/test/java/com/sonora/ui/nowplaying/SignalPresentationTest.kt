@@ -2,6 +2,7 @@
 
 import com.sonora.core.audio.AudioSignalPathDiagnostics
 import com.sonora.core.audio.ClientStreamInfo
+import com.sonora.core.audio.DeviceSettings
 import com.sonora.core.audio.PlatformRouteInfo
 import com.sonora.core.audio.NativePipeline
 import com.sonora.core.audio.RouteDevice
@@ -11,6 +12,46 @@ import org.junit.Test
 import com.sonora.ui.isHiResFlac
 
 class SignalPresentationTest {
+    @Test fun directUsbUsesItsOwnRateAndNeverInheritsAndroidBitPerfectOrMixerEvidence() {
+        val signal = AudioSignalPathDiagnostics(
+            source = SourceStreamInfo(96000, 24, 2, mimeType = "audio/flac"),
+            clientStream = ClientStreamInfo("Direct USB (UAC)", actualRate = 48000, actualEncoding = "I16",
+                sharingMode = "Exclusive", channels = 2, streamState = "Playing"),
+            platformRoute = PlatformRouteInfo(candidateName = "Speaker", reportedHardwareRate = 44100,
+                settings = DeviceSettings("usb", locked = true), bitPerfect = true),
+            pipeline = NativePipeline(0, 0, 0, 0, false, 0, 1.0, 8.6, 93),
+        )
+        assertEquals("Direct USB (UAC)", signal.outputName())
+        assertEquals("Native FLAC · Direct USB (UAC)", signal.engineName())
+        assertEquals("Source → USB · 96000 → 48000 Hz", signal.conversion())
+        assertEquals("USB rate mismatch", signal.fidelityLabel())
+        val report = signal.report(null)
+        val text = report.exportText("QA")
+        assertEquals(true, text.contains("Unexpected USB rate mismatch"))
+        assertEquals(false, text.contains("USB resampling"))
+        assertEquals(true, text.contains("Bypassed (user-space USB)"))
+        assertEquals(true, text.contains("Precision reduced · 24 → 16 bits"))
+        assertEquals(false, text.contains("no conversion"))
+        assertEquals(false, text.contains("44100 Hz"))
+        assertEquals(false, report.findings.any { it.id == PathStatus.PLATFORM_CONVERSION_SUSPECTED })
+        val matching = signal.copy(source = SourceStreamInfo(48000, 16, 2, mimeType = "audio/flac"),
+            platformRoute = signal.platformRoute.copy(reportedHardwareRate = 48000))
+        assertEquals(BitPerfectEvidence.UNVERIFIED, matching.bitPerfectEvidence())
+        assertEquals(null, matching.fidelityScore().score)
+        assertEquals("Direct USB (UAC)", matching.fidelityLabel())
+        assertEquals(false, matching.rateExplanation().contains("AudioFlinger"))
+        assertEquals(true, matching.rateExplanation().contains("SRC OFF"))
+        val blocked = AudioSignalPathDiagnostics(usbOutputBlocked = true, detail = "No Direct USB format for 44100 Hz")
+        assertEquals("Direct USB blocked", blocked.outputName())
+        val refusal = blocked.report(null).exportText("QA")
+        assertEquals(true, refusal.contains("No Direct USB format for 44100 Hz"))
+        assertEquals(false, refusal.contains("Bypassed (user-space USB)"))
+        val disconnected = matching.copy(clientStream = matching.clientStream.copy(streamState = "Disconnected"))
+        assertEquals("USB stream closed", disconnected.outputName())
+        assertEquals(false, disconnected.usbOpen)
+        assertEquals(false, disconnected.report(null).exportText("QA").contains("Bypassed (user-space USB)"))
+    }
+
     @Test fun closedStreamKeepsHistoricalRateWithoutAnActiveFidelityBadge() {
         val signal = AudioSignalPathDiagnostics(source = SourceStreamInfo(96000, 24),
             clientStream = ClientStreamInfo("AudioTrack", actualRate = 96000, streamState = "Closed"))

@@ -27,6 +27,9 @@ Hasil berlaku untuk worktree `feat/direct-usb-uac` di commit awal `b63cb1505eaaf
 | U4 | 2026-12-25 | AB13X (001F:0B21) | 1.0 | Cabut saat nada | — | — | — | PASS | Konfirmasi manual pengguna, tidak ada Copy Report terpisah. |
 | U5 | 2026-12-25 | Fixture FS/HS | 1.0 | 44,1–192 kHz, 2/3/4 byte | 16.000 paket per kasus valid | Sintetis | Drift 0 | PASS unit/native | Uji fisik multi-rate menunggu DAC kedua di U14. |
 | U6 | 2026-12-25 | Fixture PCM | 1.0 | S16LE, S24_3LE, 24-in-32, S32LE | 24 sweep native | 1 s per sweep | — | PASS unit/native | Verifikasi fisik 24/32 bit menunggu DAC kedua di U14. |
+| U7 | 2026-12-25 | Fixture AB13X dan DAC sintetis | 1.0 | Rate asli 44,1/16, 48/16, 96/24 | 8 URB × 8 ms | Hingga 63 dtk simulasi | — | PASS unit/native | Tanpa I/O USB. AB13X menolak 44,1 dan 96 kHz. Tes playback kedua rate tersebut menggunakan endpoint simulasi yang mendukungnya. |
+| U7 | 2026-12-25 | 2312DRA50G | — | APK QA arm64-v8a | — | 20 dtk build, 12 dtk QA | — | PASS | 428/428 tes JVM, instalasi dan SHA-256 terverifikasi. Belum menjalankan audio. |
+| U7 | 2026-12-25 | AB13X (001F:0B21) | 1.0 | 48 kHz S16LE stereo | Target 192 B/ms | — | — | MENUNGGU | Uji fisik musik, bypass mixer, pause, seek, next dan cabut kabel menunggu pengguna. |
 
 ## Keputusan U1 dan persiapan U2 · 25 Desember 2026
 
@@ -125,6 +128,27 @@ Pada 576 kombinasi kecepatan, interval, rate dan ukuran subslot, 102 lolos batas
 ## U6 — Format PCM
 
 Tes byte-exact mencakup batas negatif dan positif, nol, endian, saturasi, nilai non-finite, serta sweep sintetis −35 dB dengan ramp 20 ms. Pada UAC 24-in-32, 24 bit valid rata kiri dengan byte rendah nol (`00 LL MM HH`). Sebutan ALSA S24_LE untuk data rata kanan perlu dibedakan dari susunan di kabel. Pemetaan descriptor diuji pada 204 kombinasi. Keempat format lulus MSVC dan executable arm64 Android. Build debug dan 397 tes JVM lulus (138 core + 259 app), diff bersih. Tidak ada suara dikirim.
+
+## U7 — Direct USB pada sample rate asli
+
+**LEPAS IEM sebelum play pertama — FU 2 masih 0.0 dB pada pembacaan U3.** Periksa kembali nilai aktual di Raw. Tiap sesi musik baru dimulai pada −35 dB, dengan ramp 20 ms. Volume Android tidak mengatur gain USB. Kecilkan volume sistem sebelum mencabut DAC atau mematikan Direct USB.
+
+Keputusan terbaru pengguna menggantikan rencana konversi ke 48 kHz dan fallback otomatis saat DAC terpasang. Selama Direct USB ON dan antarmuka playback USB terdeteksi, jalur musik hanya memakai libFLAC → ring I32 → DSP64 → gain dan packing → usbfs. Izin diperlukan. Ketidakcocokan rate menghentikan playback sebelum klaim interface, SET_CUR atau URB. Tidak ada upsampling, downsampling, percobaan Shared, AudioTrack atau Media3 untuk memulihkan playback yang ditolak. Sumber yang memerlukan PCM bridge atau Media3 juga diblokir. Android tersedia lagi saat OFF atau DAC dilepas, mengikuti preferensi jeda ketika kabel dicabut.
+
+Kecocokan rate diverifikasi dari descriptor, GET_CUR dan rate decoder. U7 mendukung endpoint PCM stereo UAC1 Adaptive/Synchronous yang lolos pemeriksaan kecepatan, interval dan kapasitas. AB13X hanya menerima 48000 Hz / S16LE. Untuk 48000 Hz / 24-bit, rate tetap dan presisi turun ke 16 bit. Pengurangan presisi tampil di laporan. Gain, ramp dan DSP dapat mengubah sampel. Tidak ada klaim bit-perfect. FU hanya dibaca. DoP dan sink USB lama tetap terkunci.
+
+### Hasil sebelum uji fisik
+
+- MSVC x64 dan `sonora_uac_tests` Android arm64 lulus untuk antrean simulasi, penolakan perbedaan rate tanpa konsumsi PCM, paket pecahan, format, gain, ramp, drain dan pembatalan. Tidak ada audio dikirim ke perangkat.
+- `sonora_core_tests --usb-music` lulus di Android arm64 dengan libFLAC asli, input dan output 44100/16, 48000/16 dan 96000/24 pada rate yang sama. Pause, resume, seek, EOF dan hitungan FD stabil. Penyelesaian paket USB disimulasikan.
+- Setelah koreksi parameter tipe Mockito di tes koordinator, `./gradlew.bat testDebugUnitTest assembleDebug` lulus. Hasil XML 160 core-audio dan 268 app, nol gagal dan nol terlewat. Termasuk kasus izin, cache, penolakan Shared dan Media3, serta DAC terpasang ketika sesi Android sudah berjalan.
+- `./gradlew.bat :app:assembleDebug -PisolatedQa=true` menghasilkan `app/build/outputs/apk/uac-u7/SONORA-U7-test.apk` untuk `com.sonora.streamingqa` arm64-v8a. Tanda tangan sesuai QA sebelumnya dan library native cocok dengan CMake. Instalasi ADB nirkabel berhasil. SHA-256 lokal dan terpasang `910B724492667139C0817369109ED8300E5D35105D4A593603E2B9DB7A2C8855`. Lokasi instalasi harian `com.sonora` tetap. Tidak membuka aplikasi atau menekan Play.
+
+### Gate U7 — menunggu laporan pengguna
+
+1. Lepas IEM. Beri izin AB13X di Audio Pipeline → Raw dan pastikan Direct USB ON. Putar FLAC 48000/16. Simpan Copy Report saat streaming dan setelah pause. Periksa SRC OFF, 192 B/paket, GET_CUR 48000, gain −35 dB dan FU 2 read-only. Periksa URB, XRuns, underrun, FD USB, eventfd dan timerfd serta pemulihan alt 0 dan pelepasan IF 0/1.
+2. Periksa `adb shell dumpsys media.audio_flinger` selama lagu 48 kHz. Cocokkan UID/PID aplikasi QA dengan track mixer aktif. Keberadaan nama DAC saja tidak membuktikan ada stream SONORA di mixer. Output analog belum diukur.
+3. Coba FLAC 44100/16 dan 96000/24. Harus ditolak dengan rate sumber dan batas DAC, tanpa suara dan tanpa sesi mixer baru. Putar kembali 48000/16. Uji resume, seek, next, stop, lepas dan pasang ulang. Simpan laporan terakhir tiap kasus sebelum memulai sesi berikutnya. Alt 0 hanya bisa dipulihkan saat perangkat masih terhubung.
 
 ## Catatan reproduksi U1
 
