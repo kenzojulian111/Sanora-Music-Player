@@ -34,6 +34,7 @@ class UsbAudioProbeTest {
     private lateinit var manager: UsbAudioRouteManager
     private lateinit var probe: UsbAudioProbe
     private lateinit var receiver: BroadcastReceiver
+    private lateinit var permissionIntent: Intent
     private val info get() = manager.devices.value.single()
 
     private fun session(permitted: Boolean, block: suspend TestScope.() -> Unit) = runTest {
@@ -49,7 +50,11 @@ class UsbAudioProbeTest {
         `when`(usb.hasPermission(device)).thenAnswer { granted }
         `when`(usb.openDevice(device)).thenReturn(connection)
         `when`(connection.rawDescriptors).thenReturn(raw)
-        manager = UsbAudioRouteManager(context) { UsbSpeed.UNKNOWN }
+        manager = UsbAudioRouteManager(context, { UsbSpeed.UNKNOWN }) { action ->
+            mock(Intent::class.java, withSettings().defaultAnswer(RETURNS_SELF)).also {
+                permissionIntent = it
+            }
+        }
         probe = UsbAudioProbe(manager)
         try {
             mockConstruction(IntentFilter::class.java).use {
@@ -74,16 +79,13 @@ class UsbAudioProbeTest {
 
     /** Mock the platform's permission dialog. Capture the request token from the outgoing intent. */
     private fun ask(): Int {
-        mockConstruction(Intent::class.java, withSettings().defaultAnswer(RETURNS_SELF)).use { intents ->
-            mockStatic(PendingIntent::class.java).use {
-                manager.requestPermission(device.deviceId)
-                val intent = intents.constructed().single()
-                verify(intent).setPackage("com.sonora")
-                val token = ArgumentCaptor.forClass(Int::class.java)
-                verify(intent).putExtra(eq("com.sonora.core.audio.usb.REQUEST"), token.capture())
-                assertEquals(UsbDescriptorRead.WaitingForPermission, info.read)
-                return token.value
-            }
+        mockStatic(PendingIntent::class.java).use {
+            manager.requestPermission(device.deviceId)
+            verify(permissionIntent).setPackage("com.sonora")
+            val token = ArgumentCaptor.forClass(Int::class.java)
+            verify(permissionIntent).putExtra(eq("com.sonora.core.audio.usb.REQUEST"), token.capture())
+            assertEquals(UsbDescriptorRead.WaitingForPermission, info.read)
+            return token.value
         }
     }
 
@@ -125,6 +127,21 @@ class UsbAudioProbeTest {
         assertTrue(probe.probe(info) is UsbAudioProbe.Result.Report)
         verify(usb).openDevice(device)
         verify(connection).close()
+    }
+
+    @Test fun foregroundRefreshAndProbeCannotStartADialogAfterDenialOrReplug() = session(false) {
+        permission(ask())
+        repeat(3) { manager.refresh() }
+        assertEquals(UsbDescriptorRead.Denied, info.read)
+        assertEquals(UsbAudioProbe.Result.Denied, probe.probe(info))
+        val attachment = info.attachmentId
+        detach()
+        manager.refresh()
+        assertNotEquals(attachment, info.attachmentId)
+        assertFalse(info.hasPermission)
+        assertEquals(UsbAudioProbe.Result.Denied, probe.probe(info))
+        verify(usb, times(1)).requestPermission(eq(device), any())
+        verify(usb, never()).openDevice(device)
     }
 
     @Test fun positiveExtraAloneCannotOpenWithoutPermission() = session(false) {

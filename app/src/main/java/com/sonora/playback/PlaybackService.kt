@@ -14,7 +14,6 @@ import androidx.core.content.ContextCompat
 import androidx.media3.session.*
 import android.os.Bundle
 import android.os.PowerManager
-import android.view.KeyEvent
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.sonora.data.LibraryDatabase
@@ -71,6 +70,12 @@ class PlaybackService: MediaSessionService() {
   session?.let { val actions=buttons(it.player);it.setCustomLayout(actions);it.setMediaButtonPreferences(actions) }
  }
  private val commands=object:MediaSession.Callback {
+  override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo,
+                                  intent: Intent): Boolean {
+   val event = intent.mediaKey() ?: return false
+   if (isVolumeKey(event.keyCode) && !controllerInfo.isTrusted && controllerInfo.packageName != packageName) return false
+   return facade?.buttons?.handle(event) == true
+  }
   override fun onConnect(session:MediaSession,controller:MediaSession.ControllerInfo):MediaSession.ConnectionResult {
    // Vendor DAP controllers may not be marked trusted by Android.
    // Permit transport controls; custom library commands remain trusted-only.
@@ -191,6 +196,7 @@ class PlaybackService: MediaSessionService() {
    // NOISY during driver handover is synthetic. On physical unplug honor the
    // user's disconnect preference before the Android fallback can resume.
    DirectUsbRuntime.physicalDetach.collect {
+    facade?.buttons?.reset()
     if (PlaybackRuntime.pauseOnNoisy.value && coordinator.activeEngineType.value==ActiveEngineType.NATIVE_FLAC) {
      session?.player?.pause() ?: coordinator.pause()
     }
@@ -331,16 +337,9 @@ class PlaybackService: MediaSessionService() {
    val result=super.onStartCommand(intent,flags,startId)
    intent?.let {
     if(it.action==MediaButtonReceiver.ACTION_MEDIA_BUTTON) {
-     session?.player?.let { p ->
-      when(it.getIntExtra(MediaButtonReceiver.EXTRA_KEY_CODE,0)) {
-       KeyEvent.KEYCODE_MEDIA_PLAY -> p.play()
-       KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> if(p.playWhenReady) p.pause() else p.play()
-       KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> p.pause()
-       KeyEvent.KEYCODE_MEDIA_NEXT -> p.seekToNextMediaItem()
-       KeyEvent.KEYCODE_MEDIA_PREVIOUS -> p.seekToPreviousMediaItem()
-       KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> if(p.currentPosition>0) p.seekTo(p.currentPosition+10_000L)
-       KeyEvent.KEYCODE_MEDIA_REWIND -> if(p.currentPosition>0) p.seekTo((p.currentPosition-10_000L).coerceAtLeast(0L))
-      }
+     // The exported cold-start receiver can only forward media transport keys.
+     it.mediaKey()?.takeUnless { event -> isVolumeKey(event.keyCode) }?.let { event ->
+      facade?.buttons?.handle(event)
      }
     }
     if(com.sonora.BuildConfig.DEBUG && it.action=="SONORA_LAB") {
@@ -399,6 +398,7 @@ class PlaybackService: MediaSessionService() {
   if (session?.player?.isPlaying != true) stopSelf()
  }
  override fun onDestroy() {
+  facade?.buttons?.reset()
   usbRoutes.cancel()
   unregisterReceiver(noisy);unregisterReceiver(screenOn);audio.unregisterAudioDeviceCallback(routes)
   abandonFocus()

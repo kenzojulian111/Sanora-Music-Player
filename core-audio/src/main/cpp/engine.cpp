@@ -227,7 +227,11 @@ public:
   if(requestedEncoding) s<<" TPDF="<<dsp.dithering()<<" gain="<<gain;
   s<<" ringSamples="<<core.ring.available()<<"/"<<core.ring.capacitySamples();
   if(!direct) s<<"\nAAudio callbacks="<<callbacks.load()<<" peakUs="<<longestUs.load()<<" overBudget="<<overBudget.load();
-  if(music) s<<"\nOUTPUT: Direct USB (UAC) "<<outputRate<<" Hz · SW "<<usbGainDb.load()<<" dB";
+  if(music) {
+   const int trim=usbGainDb.load();
+   s<<"\nOUTPUT: Direct USB (UAC) "<<outputRate<<" Hz · SW ";
+   if(trim==sonora::uac::kUsbMute) s<<"mute"; else s<<trim<<" dB";
+  }
   else if(!requestedEncoding) s<<"\nOUTPUT: No open stream";
   else if(direct) s<<"\nOUTPUT: Direct PCM; Oboe unopened";
   else s<<"\nREQUEST: AAudio "<<(shared?"Shared":"Exclusive")<<" rate="<<outputRate<<" width="<<width<<" "<<(lowLatency?"LowLatency":"None");
@@ -250,7 +254,7 @@ static std::mutex control;
 // The caller holds the shared USB lease and has already verified the active
 // alt and GET_CUR. Reject any rate mismatch before touching the decoder or DSP.
 extern "C" JNIEXPORT jboolean JNICALL JNI_FN(usbMusicPrepare)(JNIEnv*, jobject, jlong id, jint endpoint,
-    jboolean high, jint interval, jint capacity, jint rate, jint bytes, jint bits, jdouble gain) {
+    jboolean high, jint interval, jint capacity, jint rate, jint bytes, jint bits, jdouble gain, jint trimDb) {
  using namespace sonora::uac;
  std::lock_guard<std::mutex> l(control);
  auto& c=engine.core;
@@ -262,7 +266,7 @@ extern "C" JNIEXPORT jboolean JNICALL JNI_FN(usbMusicPrepare)(JNIEnv*, jobject, 
  auto format=PcmFormat::create(bytes,bits);
  auto plan=PacketPlan::create(high?PacketSpeed::High:PacketSpeed::Full,interval,capacity,rate,bytes,{rate});
  if (!format || !plan || plan->packetsPerSecond<1000) return false;
- engine.usbGainDb=-35;
+ engine.usbGainDb=safeUsbTrim(trimDb);
  engine.gain=gain;
  engine.dsp.configure(c.bits,bytes,gain,false,1,rate);
  engine.music=std::make_shared<MusicFeed>(c,engine.dsp,*plan,*format,rate,endpoint,id,engine.usbGainDb);
@@ -277,7 +281,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_FN(usbMusicRun)(JNIEnv*, jobject, jlong id
  return sonora::uac::runMusic(fd,*feed);
 }
 extern "C" JNIEXPORT void JNICALL JNI_FN(usbMusicGain)(JNIEnv*, jobject, jint db) {
- engine.usbGainDb.store(db>=-60 && db<=0?db:-35,std::memory_order_relaxed);
+ engine.usbGainDb.store(sonora::uac::safeUsbTrim(db),std::memory_order_relaxed);
 }
 extern "C" JNIEXPORT void JNICALL JNI_FN(usbMusicFinish)(JNIEnv*, jobject, jlong id) {
  std::lock_guard<std::mutex> l(control);

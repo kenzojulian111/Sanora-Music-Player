@@ -1,7 +1,10 @@
 package com.sonora.playback
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
 import android.provider.OpenableColumns
 import android.net.Uri
 import android.util.Log
@@ -18,6 +21,10 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+internal fun usbMediaRouteConfirmed(attachment: Long?, playbackDevices: List<Long>,
+    usbOutputs: List<Int>, mediaOutput: Int?): Boolean = attachment != null &&
+    playbackDevices.singleOrNull() == attachment && mediaOutput != null && usbOutputs.singleOrNull() == mediaOutput
 
 enum class ActiveEngineType { NATIVE_FLAC, MEDIA3_FALLBACK, PCM_BRIDGE }
 
@@ -42,12 +49,14 @@ object PlaybackRuntime {
         val manager = usbRouteManager ?: UsbAudioRouteManager(context.applicationContext).also {
             it.start()
             UsbAudioRuntime.manager = it
+            DirectUsbRuntime.bind(context, it)
         }
         usbOwners++
         return manager
     }
     internal fun releaseUsb() {
         if (--usbOwners != 0) return
+        DirectUsbRuntime.unbind()
         usbRouteManager?.stop()
         UsbAudioRuntime.manager = null
     }
@@ -172,12 +181,12 @@ class EngineCoordinator internal constructor(
         !requiresDirect() && !selected.diagnostics.value.usbOutputBlocked
 
     private fun requireCompatibleOutput(native: Boolean) {
-        check(native || !requiresDirect()) { rejectAndroidOutput() }
+        check(native || musicVideo || !requiresDirect()) { rejectAndroidOutput() }
     }
 
-    /** A prepared bridge, Media3 or video engine cannot be resumed over usbfs. */
+    /** Keep YTM music video on Media3. Audio-only sources still obey the USB reservation. */
     private suspend fun closeAndroidForUsbLocked(): Boolean {
-        if (engine == null || engineType.value == ActiveEngineType.NATIVE_FLAC || !requiresDirect()) return false
+        if (musicVideo || engine == null || engineType.value == ActiveEngineType.NATIVE_FLAC || !requiresDirect()) return false
         playbackRequested.value = false
         checkpoint = null
         pendingNext = null
@@ -623,6 +632,8 @@ class EngineCoordinator internal constructor(
     }
 
     private fun startRequestedPlayback(restart: Boolean) {
+        // The handover restores the requested playback intent at the captured frame.
+        if (DirectUsbRuntime.status.value.switching && !musicVideo) return
         val version = if (restart && hasUsbFailure) invalidateRoute() else generation
         launchGuarded { mutex.withLock {
             if (version != generation || !canPlay || routeChange?.isActive == true && engineType.value == ActiveEngineType.NATIVE_FLAC) return@withLock
@@ -700,6 +711,9 @@ class EngineCoordinator internal constructor(
         }
     }
     private suspend fun seek(move: suspend (SonoraPlaybackEngine) -> Result<Unit>): Result<Unit> {
+        if (DirectUsbRuntime.status.value.switching && !musicVideo) {
+            return Result.failure(IllegalStateException("USB handover in progress · retry seek"))
+        }
         val reroute = routeChange?.isActive == true
         val version = invalidateRoute()
         return mutex.withLock {
@@ -753,26 +767,84 @@ class EngineCoordinator internal constructor(
     internal fun watchDirectUsb(targets: Flow<Long?>, busy: () -> Boolean) = scope.launch {
         var first = true
         targets.distinctUntilChanged().collect { target ->
+            val switching = DirectUsbRuntime.status.value.switching
             val strict = target != null && requiresDirect()
             val initial = first
             first = false
-            if (initial && (!strict || engine == null || busy())) return@collect
-            if (strict) {
-                // Stop Android as soon as the DAC appears, even during the permission prompt.
-                // Interrupt pending backend verification before waiting for its mutex.
-                invalidateRoute()
+            try {
+                if (musicVideo || initial && !switching && (!strict || engine == null || busy())) return@collect
+                val version = invalidateRoute()
                 mutex.withLock {
-                    if (!requiresDirect() || hasUsbFailure || closeAndroidForUsbLocked()) return@collect
-                    if (!busy() && engine?.diagnostics?.value?.openBackend() != DIRECT_USB_BACKEND) engine?.pause()
+                    if (version != generation || current == null || musicVideo) return@withLock
+                    if (strict) {
+                        if (!requiresDirect() || hasUsbFailure) return@withLock
+                        if (engineType.value != ActiveEngineType.NATIVE_FLAC && engine != null) {
+                            // Pause before a provider read. A local FLAC may have been playing
+                            // through a forced Media3 route when the user enabled Direct USB.
+                            captureCheckpointLocked()
+                            val uri = current ?: return@withLock
+                            val eligible = engineType.value == ActiveEngineType.MEDIA3_FALLBACK &&
+                                uri.scheme !in setOf("ytm", "addon", "drive") &&
+                                (uri.scheme == "qobuz" || (flacProbe?.invoke(uri) ?: isFlac(uri, currentMime)))
+                            if (version != generation || !requiresDirect()) return@withLock
+                            if (!eligible && closeAndroidForUsbLocked()) return@withLock
+                        }
+                        if (target < 0) {
+                            // Keep the paused head until a grant or an explicit switch back.
+                            captureCheckpointLocked()
+                            return@withLock
+                        }
+                    }
+                    if (engineType.value != ActiveEngineType.NATIVE_FLAC && checkpoint == null) return@withLock
+                    val liveAndroid = engine?.diagnostics?.value?.openBackend().nativeBackend() != null
+                    if (!switching && target == null && liveAndroid && !busy() && checkpoint == null) return@withLock
+                    captureCheckpointLocked()
+                    if (version != generation || checkpoint == null) return@withLock
+                    if (switching && target == null && !DirectUsbRuntime.status.value.enabled && playbackRequested.value) {
+                        // A USB endpoint being present does not guarantee Android selected it.
+                        val restored = !busy() && !DirectUsbRuntime.status.value.releaseFailed && awaitUsbMediaRoute()
+                        if (!restored) {
+                            playbackRequested.value = false
+                            PlaybackRuntime.session.value?.pause()
+                            DirectUsbRuntime.handoverPaused()
+                        }
+                    }
+                    if (version == generation) reopenLocked(version)
                 }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                Log.e("SonoraCoordinator", "USB handover failed", e)
+                mutableError.value = e.message ?: "USB handover failed"
+            } finally {
+                if (switching) DirectUsbRuntime.switchComplete()
             }
-            if (engineType.value != ActiveEngineType.NATIVE_FLAC && checkpoint == null) return@collect
-            // Changing a preference when Android is already active needs no reopen.
-            val liveAndroid = engine?.diagnostics?.value?.openBackend().nativeBackend() != null
-            if (target == null && liveAndroid && !busy() && checkpoint == null) return@collect
-            routeChanged()
         }
     }
+
+    private suspend fun awaitUsbMediaRoute(): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return false
+        val audio = context.getSystemService(AudioManager::class.java) ?: return false
+        val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
+        val attachment = DirectUsbRuntime.status.value.attachmentId
+        return withTimeoutOrNull(1200) {
+            while (playbackRequested.value) {
+                val media = withContext(Dispatchers.IO) {
+                    runCatching { audio.getAudioDevicesForAttributes(attrs).singleOrNull()?.id }.getOrNull()
+                }
+                val devices = PlaybackRuntime.usbRouteManager?.devices?.value.orEmpty()
+                    .filter { it.hasStreamingOut || it.playbackCapable }.map { it.attachmentId }
+                if (usbMediaRouteConfirmed(attachment, devices, outputs.filterValues(::isUsbOutput).keys.toList(), media)) {
+                    return@withTimeoutOrNull true
+                }
+                delay(60)
+            }
+            false
+        } == true
+    }
+
+    private fun isUsbOutput(type: Int) = type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+        type == AudioDeviceInfo.TYPE_USB_HEADSET || type == AudioDeviceInfo.TYPE_USB_ACCESSORY
 
     internal fun outputsChanged(connected: Map<Int, Int>, suppressUsbChanges: Boolean = false) {
         val previous = outputs
@@ -785,9 +857,7 @@ class EngineCoordinator internal constructor(
         // Claiming snd-usb-audio removes Android's USB endpoint. Restoring it adds a
         // new endpoint ID. Keep the latest map but let the USB receiver own detach.
         if (suppressUsbChanges) {
-            fun isUsb(type: Int) = type == AudioDeviceInfo.TYPE_USB_DEVICE ||
-                type == AudioDeviceInfo.TYPE_USB_HEADSET || type == AudioDeviceInfo.TYPE_USB_ACCESSORY
-            if (previous.filterValues { !isUsb(it) } == connected.filterValues { !isUsb(it) }) return
+            if (previous.filterValues { !isUsbOutput(it) } == connected.filterValues { !isUsbOutput(it) }) return
         }
         val signal = diagnostics.value
         val active = signal.clientStream.routedDeviceId ?: signal.platformRoute.profile?.deviceId

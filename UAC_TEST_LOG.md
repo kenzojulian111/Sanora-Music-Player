@@ -31,6 +31,10 @@ Hasil berlaku untuk worktree `feat/direct-usb-uac` di commit awal `b63cb1505eaaf
 | U7 | 2026-12-25 | 2312DRA50G | — | APK QA arm64-v8a | — | 20 dtk build, 12 dtk QA | — | PASS | 428/428 tes JVM, instalasi dan SHA-256 terverifikasi. Belum menjalankan audio. |
 | U7 | 2026-12-25 | AB13X (001F:0B21) | 1.0 | 48 kHz S16LE stereo hening | 16 × 8 ms | 2 × 40 s | Tidak dinilai secara analog | PASS transport | Dua EOF bersih dan empat snapshot AudioFlinger saat berpindah aplikasi. |
 | U7 | 2026-12-25 | AB13X (001F:0B21) | 1.0 | 48/24 → 48/S16LE | 16 × 8 ms | 35,496 s selesai saat snapshot | 0 XRun, 0 underrun | Sampel aktif | Konfirmasi musik saat beban berat dan recovery timeout fisik masih terbuka. |
+| U8 | 2026-12-25 | Fixture AB13X, mocks | 1.0 | Kontrol FU, rute, tombol | 16 × 8 ms simulasi | — | — | PASS unit | 486/486 JVM. Izin, toggle, volume, mute, tombol, penanganan gagal dan pemisahan sesi. |
+| U8 | 2026-12-25 | Windows x64 dan Android arm64 | — | PCM, FLAC referensi, URB simulasi | Tanpa I/O USB | — | — | PASS native | MSVC termasuk ASan UAC dan 3 executable arm64, 2.990.262 assertion runtime pada build terisolasi. |
+| U8 | 2026-12-25 | 2312DRA50G tanpa DAC | — | APK QA arm64-v8a | — | 254 dtk debug, 14 dtk QA | — | PASS build dan instalasi | Snapshot kode dari index, SHA-256 lokal dan terpasang identik. |
+| U8 | 2026-12-25 | AB13X (001F:0B21) | 1.0 | 48000 / S16LE | — | — | Belum diukur | MENUNGGU | Belum ada tes fisik dengan DAC pada U8. LEPAS IEM sebelum tes pertama. |
 
 ## Keputusan U1 dan persiapan U2 · 25 Desember 2026
 
@@ -177,6 +181,124 @@ APK SONORA-U7-test.apk, com.sonora.streamingqa arm64-v8a, dipasang melalui ADB. 
 1. Lepas IEM. Beri izin AB13X di Audio Pipeline → Raw dan pastikan Direct USB ON. Putar FLAC 48000/16. Simpan Copy Report saat streaming dan setelah pause. Periksa SRC OFF, 192 B/paket, GET_CUR 48000, gain −35 dB dan FU 2 read-only. Periksa URB, XRuns, underrun, FD USB, eventfd dan timerfd serta pemulihan alt 0 dan pelepasan IF 0/1.
 2. Periksa `adb shell dumpsys media.audio_flinger` selama lagu 48 kHz. Cocokkan UID/PID aplikasi QA dengan track mixer aktif. Keberadaan nama DAC saja tidak membuktikan ada stream SONORA di mixer. Output analog belum diukur.
 3. Coba FLAC 44100/16 dan 96000/24. Harus ditolak dengan rate sumber dan batas DAC, tanpa suara dan tanpa sesi mixer baru. Putar kembali 48000/16. Uji resume, seek, next, stop, lepas dan pasang ulang. Simpan laporan terakhir tiap kasus sebelum memulai sesi berikutnya. Alt 0 hanya bisa dipulihkan saat perangkat masih terhubung.
+
+## U8 · Kontrol Direct USB dan pengujian tanpa DAC · 25 Desember 2026
+
+**LEPAS IEM sebelum tes pertama.** Kecilkan juga volume media Android sebelum beralih ke OFF. Nilai dalam dB mengatur atenuasi digital. Tingkat suara di telinga bergantung pada DAC, amplifier dan IEM.
+
+Checkpoint stabilitas U7 `cf3b032415573cda7912ffcd0706d6e88ea5224a` sudah bersih dan tersedia di origin sebelum pengerjaan U8. [Lampiran engineering A–H](docs/UAC_ENGINEERING_REVIEW.md) berlaku bersama master prompt. [Audit U1](docs/UAC_U1_AUDIT.md) memisahkan bukti dari kode, prototipe, perangkat fisik dan hal yang belum terukur. U8 tidak mengubah vendor, dependency, internal Oboe/AAudio atau AudioTrack. DoP lama tetap diblokir. Jalur aktual memakai usbfs. Dukungan libusb pada perangkat ini tidak diuji.
+
+### Kebijakan izin dan transisi
+
+| Peristiwa | Tindakan dan bukti yang dibutuhkan |
+|---|---|
+| Tanpa DAC atau OFF | Preferensi backend Android tetap berlaku. Toggle Direct USB tersimpan dan default ON. Izin dan persetujuan penulisan hardware tidak disimpan sebagai preferensi. |
+| DAC terpasang atau ON saat FLAC berjalan | Jeda dan simpan posisi sebelum menentukan rute. Termasuk FLAC yang tadinya dipaksa lewat Media3. Periksa izin saat refresh, resume, hasil dialog dan sebelum open. Hanya tombol Grant USB Access meminta izin. Saat ditolak, tawarkan tombol lagi tanpa retry otomatis. |
+| Izin hilang, belum diberikan atau baru diterima | Hentikan lease yang kehilangan izin. Selama ON dan ada DAC, musik menunggu izin atau tindakan pengguna. Gunakan posisi tersimpan setelah akses serta descriptor siap. Setiap pemasangan mendapat identitas sesi baru. Membuka Raw atau kembali ke foreground tidak menutup koneksi layanan. |
+| Claim, alt, clock, format atau inisialisasi gagal | Catat tahap dan hasil, lepas sumber daya melalui pemilik sesi. Kebijakan Direct USB ON menolak fallback musik lewat mixer. AB13X menolak 44.100 dan 96.000 Hz. Sumber 48/24 turun presisi ke S16LE tanpa SRC. Video YTM memakai Media3 Android. |
+| Streaming | Status Active menunggu submit dan completion ISO sukses. Laporan memisahkan REPORTED, VERIFIED, ESTIMATED dan UNAVAILABLE. Descriptor, versi perangkat, sidik descriptor, IF/alt/EP, sumber, format, kontrol, waktu submit/completion terakhir sejak awal antrean, FD, prioritas dan kesalahan tersedia lewat Copy Report. Tidak menyimpan serial. AudioFlinger dan keluaran listrik tidak diukur aplikasi. |
+| OFF saat musik berjalan | Fade 20 ms, drain terbatas, alt 0 bila terpasang, release IF 0/1, periksa GETDRIVER. Coba USBDEVFS_CONNECT hanya jika antarmuka tidak terikat, lalu periksa lagi. Pemilik UsbDeviceConnection menutup FD sesudah worker kontrol berhenti. Lanjut di posisi tersimpan hanya bila pelepasan sukses dan Android API 33+ dalam 1,2 detik melaporkan satu keluaran USB media yang sesuai. Jika ragu, jeda dan periksa rute sebelum Play. Seek yang beririsan dengan OFF tidak boleh memulai Android sendiri. |
+| Cabut fisik | Hentikan pengiriman, batalkan URB, pertahankan lease sampai cleanup selesai. Ikuti preferensi pause saat disconnect. Hapus HW opt-in, abaikan callback lama dan kembalikan volume ke sistem. Timeout drain Stop tetap terpisah dari unplug. |
+
+### Volume, tombol dan batas keselamatan
+
+- Mulai tiap sesi dengan target −35 dB dan ramp 20 ms. Default SW, FU hanya dibaca. Sesudah Grant dan saat Standby, pengguna dapat memilih **Hardware Volume (Feature Unit)** di Raw untuk pemasangan ini. Tidak ada restore otomatis ke maksimum. U8 memproses DSP dan tidak mengklaim bit-perfect, termasuk selama ramp. Pengujian bit-exact menyeluruh tetap di U12.
+- Gunakan entitas playback dari descriptor, AB13X IF 0 FU 2 master CN=0. Baca mute, CUR, MIN, MAX dan RES. Sebelum pengiriman PCM, mute bila didukung, tulis level aman, cocokkan tiap SET_CUR dengan GET_CUR dan verifikasi ulang sesudah rate disetel. Tolak rentang terbalik, RES nol atau di atas 2 dB. Mode HW terverifikasi memakai SW unity dalam jangkauan. Di bawah MIN, hardware tetap di MIN dan SW mengisi sisanya. Jika kontrol gagal, pilih SW konservatif atau tahan mute. Jika DAC masih meredam, atenuasi fisik tambahan dapat tetap ada. Jangan menulis 0 dB pada release.
+- Step 0 mute, 1 = −60 dB, 2 = −59 dB, 14 = −35 dB, 31 = −1 dB, 32 = 0 dB. Perubahan 1–2 dB per langkah. Pada perubahan HW, ramp ke senyap dan tunggu 21 completion untuk menutup antrean 16 × 8 ms, satu slot render dan fade. Batas tunggu 450 ms. Ini menambah latensi nominal sekitar 168 ms sebelum SET dan bisa terdengar sebagai jeda. Periksa secara fisik. Antrean perintah menampung dua aksi tertunda dan memprioritaskan mute. Pembacaan ulang saat resume, membuka Raw atau Refresh HW dilakukan di luar thread URB. Perubahan mandiri DAC tidak dapat dicegah sebelum terdeteksi.
+- Media3 mengiklankan kendali relatif ketika Direct USB aktif. Tombol foreground dikonsumsi sekali. Tombol lain lewat MediaSession, termasuk stop, next/previous sesuai shuffle, seek ±10 detik dan headset 1/2/3 klik dalam 380 ms. Repeat diabaikan. OS dapat mengambil long-press atau tombol layar mati. Kembali ke kontrol lokal saat USB berhenti. Tidak ada klaim IF 2 atau IF 3 dan tidak ada pembaca HID kustom.
+
+### Hasil dan reproduksi
+
+1. **Unit JVM** — `./gradlew.bat testDebugUnitTest assembleDebug` lulus. XML mencatat 283 app dan 203 core, 0 gagal, 0 error, 0 skip. Prototype NO-SOURCE. Termasuk EngineCoordinatorTest, StreamNegotiatorTest, OutputNegotiationTest, tes izin/reattach, anti double-step, multi-klik, volume SW/HW, penolakan profil dan status Opening. Pemeriksaan backend Android menggunakan tes dan mock yang tersedia.
+2. **Native dan integrasi tanpa DAC** — MSVC x64 dan arm64 lulus. UAC menguji antrean simulasi, timestamp, ramp, mute dan gain invalid. Tes primitif juga memeriksa ring, DSP dan packing. Android menjalankan tiga fixture FLAC pada rate masing-masing, pause/resume, seek, EOF, stabilitas FD/thread, kesalahan input dan 12 siklus lifecycle. Hasil akhir 2.990.262 assertion runtime. Tidak ada I/O audio USB.
+3. **Build dan pemeriksaan statis** — Build debug terisolasi menjalankan 128 tugas, seluruhnya lulus. QA terpisah lulus. Peringatan mencakup ekstensi GNU pada layout URB di header lama dan simbol native yang tidak di-strip. `git diff --check` dan `git diff --cached --check` diperiksa. Proses paralel mengubah header lama usb_iso_out.h dan working copy UsbAudioProbeTest.kt. Build final menggunakan snapshot index U8 dari `git checkout-index --all` di luar checkout, dengan header persis dari U7 dan hanya perubahan tes U8 yang ditinjau. Cache .gradle-user/ tidak ikut. APK QA awal digantikan build terisolasi.
+4. **Perangkat fisik tanpa DAC** — ADB nirkabel pada 2312DRA50G menjalankan tes offline dan memasang `app/build/outputs/apk/uac-u8/SONORA-U8-test.apk`, paket `com.sonora.streamingqa`, arm64-v8a. Tanda tangan debug valid. SHA-256 lokal dan base.apk di HP sama, `BBE07D59524446237E66A57FF972070084CED093BE999EE47C384492C644F5EB`. Path aplikasi harian com.sonora tetap sama. Aplikasi tidak diminta memutar musik.
+5. **Belum diuji** — Tidak ada tes DAC pada revisi ini. Pemulihan snd-usb-audio, jumlah FD setelah OFF, perubahan FU, perilaku tombol layar mati, hot-unplug, audio analog, speaker, Bluetooth dan headset kabel masih perlu uji fisik. U7 masih menunggu recovery timeout dan musik saat pindah aplikasi berat. Hasil simulasi tidak membuktikan pemulihan rute Android atau volume di IEM.
+
+Perintah utama dari root snapshot, host memakai Developer Command Prompt x64. Untuk arm64, salin executable dari output CMake dan fixture ke direktori sementara HP, lalu jalankan di sana dengan TMPDIR menunjuk ke direktori tersebut. Bersihkan hanya berkas tes setelah selesai.
+
+~~~text
+./gradlew.bat testDebugUnitTest assembleDebug --console=plain --max-workers=4
+cl /nologo /utf-8 /std:c++17 /EHsc /O2 /fsanitize=address /Zi /Icore-audio/third_party/MagosVox-libuac/native/src core-audio/src/test/cpp/uac_math_tests.cpp core-audio/third_party/MagosVox-libuac/native/src/packet_sizer.cpp core-audio/third_party/MagosVox-libuac/native/src/feedback.cpp /Fe:sonora_u8_uac.exe /link /STACK:8388608
+sonora_u8_uac.exe
+cl /nologo /utf-8 /std:c++17 /EHsc /O2 core-audio/src/main/cpp/native_tests.cpp /Fe:sonora_u8_native.exe /link /STACK:8388608
+sonora_u8_native.exe
+./sonora_uac_tests
+./sonora_native_tests
+./sonora_core_tests --usb-music
+./sonora_core_tests test-16-44100.flac test-24-48000.flac test-24-96000.flac
+./gradlew.bat :app:assembleDebug -PisolatedQa=true --console=plain --max-workers=4
+aapt dump badging SONORA-U8-test.apk
+apksigner verify --print-certs SONORA-U8-test.apk
+adb install -r SONORA-U8-test.apk
+adb shell pm path com.sonora.streamingqa
+adb shell sha256sum <path-base.apk>
+git diff --check
+git diff --cached --check
+~~~
+
+### Gate U8 · menunggu tes fisik dan persetujuan
+
+Informasi sebelum pembatasan tes tanpa DAC berasal dari enumerasi Android terdahulu. Sistem melaporkan Generic AB13X USB Audio, versi input 0x0201, IF 3 terikat usbhid, Generic.kl, kapabilitas scan 114/115/163/164/165 untuk volume turun/naik, next, play/pause dan previous. **Belum ada keyCode aktual dari penekanan tombol.** Pemetaan PLAY_PAUSE ke jendela klik kabel hanya berlaku jika profil descriptor U2 cocok dan dapat dibaca. Tanpa kecocokan, PLAY_PAUSE tetap langsung. HEADSETHOOK tetap memakai jendela multi-klik.
+
+- [ ] **LEPAS IEM**, kecilkan volume media sistem. Pasang AB13X, periksa Grant USB Access, Deny, Grant lagi, Granted · Standby. Uji SW dahulu, lalu saat Standby pilih Hardware Volume bila ingin menguji FU.
+- [ ] Putar FLAC 48 kHz. Periksa Active, target awal −35 dB, GET_CUR, HW dan SW terpisah, mute, ramp, perubahan volume pelan, reset saat replug. Hentikan jika pembacaan berbeda dari harapan.
+- [ ] Uji Vol+/Vol−/Mute HP atau DAP di foreground, aplikasi lain dan layar mati. Uji kabel IEM/DAC, klik 1/2/3 dan volume saat ON dan OFF. Catat keyCode aktual dari `adb logcat -s SonoraUSBKey:D` beserta aksi dan repeat. Pastikan satu aksi per tekanan.
+- [ ] Saat OFF, periksa alt 0, release, CONNECT/GETDRIVER, USB FD kembali 0, jeda aman atau lanjut sesuai rute, dan suara aplikasi lain lewat AB13X tanpa replug. Periksa tidak ada dua output bersamaan.
+- [ ] Saat ON kembali, cocokkan sesi, descriptor, GET_CUR, URB sukses dan `adb shell dumpsys media.audio_flinger` berdasarkan UID QA. Simpan Copy Report saat aktif dan sesudah OFF. Jangan simpulkan kualitas keluaran listrik dari snapshot mixer.
+
+**STOP U8.** Tunggu persetujuan eksplisit sebelum U9.
+
+### Daftar perubahan U8
+
+Hasil `git diff --name-only cf3b032415573cda7912ffcd0706d6e88ea5224a HEAD` pada checkpoint U8, termasuk log ini.
+
+~~~text
+UAC_TEST_LOG.md
+app/src/main/java/com/sonora/MainActivity.kt
+app/src/main/java/com/sonora/playback/EngineCoordinator.kt
+app/src/main/java/com/sonora/playback/MediaButtonReceiver.kt
+app/src/main/java/com/sonora/playback/OutputBackendController.kt
+app/src/main/java/com/sonora/playback/PhysicalMediaButtons.kt
+app/src/main/java/com/sonora/playback/PlaybackService.kt
+app/src/main/java/com/sonora/playback/SonoraSessionPlayer.kt
+app/src/main/java/com/sonora/playback/UsbAudioProbe.kt
+app/src/main/java/com/sonora/ui/lockscreen/LockscreenActivity.kt
+app/src/main/java/com/sonora/ui/nowplaying/DirectUsbControls.kt
+app/src/main/java/com/sonora/ui/nowplaying/PipelineReport.kt
+app/src/main/java/com/sonora/ui/nowplaying/PlayerSliders.kt
+app/src/main/java/com/sonora/ui/nowplaying/SignalPathSheet.kt
+app/src/main/java/com/sonora/ui/nowplaying/SignalPresentation.kt
+app/src/main/java/com/sonora/ui/settings/SettingsScreen.kt
+app/src/test/java/com/sonora/playback/EngineCoordinatorTest.kt
+app/src/test/java/com/sonora/playback/PhysicalMediaButtonsTest.kt
+app/src/test/java/com/sonora/playback/UsbAudioProbeTest.kt
+app/src/test/java/com/sonora/ui/nowplaying/SignalPresentationTest.kt
+core-audio/src/main/cpp/engine.cpp
+core-audio/src/main/cpp/usb_music_renderer.h
+core-audio/src/main/cpp/usb_probe.cpp
+core-audio/src/main/cpp/usb_tone.cpp
+core-audio/src/main/cpp/usb_tone_queue.h
+core-audio/src/main/java/com/sonora/core/audio/NativeEngine.kt
+core-audio/src/main/java/com/sonora/core/audio/NativeFlacPlaybackEngine.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/DirectUsbRuntime.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/DirectUsbSink.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/UsbAccessState.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/UsbAudioRouteManager.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/UsbMusicSession.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/UsbOpenReleaseTest.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/UsbProbeConnection.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/UsbVolumeController.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/UsbVolumeState.kt
+core-audio/src/main/java/com/sonora/core/audio/usb/UsbVolumeWorker.kt
+core-audio/src/test/cpp/uac_math_tests.cpp
+core-audio/src/test/java/com/sonora/core/audio/usb/DirectUsbRuntimeTest.kt
+core-audio/src/test/java/com/sonora/core/audio/usb/UsbAccessStateTest.kt
+core-audio/src/test/java/com/sonora/core/audio/usb/UsbMusicSessionTest.kt
+core-audio/src/test/java/com/sonora/core/audio/usb/UsbVolumeTest.kt
+docs/UAC_ENGINEERING_REVIEW.md
+docs/UAC_U1_AUDIT.md
+~~~
 
 ## Catatan reproduksi U1
 

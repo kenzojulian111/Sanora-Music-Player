@@ -27,10 +27,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import com.sonora.core.audio.usb.DIRECT_USB_BACKEND
-import com.sonora.playback.PlaybackRuntime
 import com.sonora.ui.Glyph
 import com.sonora.ui.Symbol
 import com.sonora.ui.time
@@ -113,9 +110,12 @@ internal fun PlayerProgress(
 
 @Composable
 internal fun HardwareVolume(compact: Boolean = false) {
-    val backend by PlaybackRuntime.outputBackend.collectAsStateWithLifecycle()
-    if (backend.activeBackend == DIRECT_USB_BACKEND) {
-        Text("USB gain · Audio Pipeline → Raw", style = MaterialTheme.typography.labelSmall)
+    val direct by directUsbControlStatus()
+    if (direct.enabled && direct.busy) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("USB", style = MaterialTheme.typography.labelSmall)
+            DirectUsbVolumeSlider(direct, Modifier.weight(1f).then(if (compact) Modifier.height(32.dp) else Modifier))
+        }
         return
     }
     val manager = checkNotNull(LocalContext.current.getSystemService(AudioManager::class.java))

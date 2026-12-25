@@ -7,7 +7,9 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import com.sonora.playback.dispatchUsbVolumeKey
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -61,6 +63,9 @@ class LockscreenActivity : ComponentActivity() {
             if (intent?.action == android.content.Intent.ACTION_USER_PRESENT) finish()
         }
     }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        dispatchUsbVolumeKey(event) || super.dispatchKeyEvent(event)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

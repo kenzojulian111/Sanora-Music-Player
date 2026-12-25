@@ -70,8 +70,9 @@ internal fun AudioSignalPathDiagnostics.report(bitrate:Long?, time:Instant = Ins
             progress?.let { append(if (media) "Estimated frame " else "Frame "); append(it.actualPlaybackFrame); append(" / "); append(it.totalFrames.takeIf { n -> n>0 } ?: "unknown") }
             if (p!=null) {
                 append("\nSigned I32 · left aligned · ring "+p.bufferedSamples+" / "+p.capacitySamples+" samples")
-                append(if (directUsb) "\nUSB XRuns · " else "\nPlatform underruns / XRuns · ")
-                append(xrunCount ?: "unknown")
+                if (directUsb) {
+                    append(if (open && xrunCount != null) "\nVERIFIED · USB XRuns · $xrunCount" else "\nUNAVAILABLE · USB XRuns")
+                } else append("\nPlatform underruns / XRuns · " + (xrunCount ?: "unknown"))
                 append("\nShort reads before EOF · $starvationCount · Decode errors · $decodeErrorCount")
             } else append("\nPCM and counters unavailable")
         }),
@@ -79,7 +80,7 @@ internal fun AudioSignalPathDiagnostics.report(bitrate:Long?, time:Instant = Ins
             if (p!=null && open) {
                 append((r.eqSlot?.let { "EQ profile $it" } ?: "EQ off")+" · "+p.filters+" filters · Preamp ×"+p.preamp)
                 if (directUsb) {
-                    append("\nCombined software gain ×" + r.gain)
+                    append("\nREPORTED · Combined software gain ×" + r.gain)
                     append("\nDither " + if (p.dither) "TPDF" else "off")
                 } else {
                     append("\nReplayGain · "+(if (r.settings?.locked==true) "Locked" else r.settings?.mode ?: "unknown")+" · App gain ×"+r.gain)
@@ -88,21 +89,33 @@ internal fun AudioSignalPathDiagnostics.report(bitrate:Long?, time:Instant = Ins
                 }
             }
         }),
-        Stage("Output / Transport", engineName()+if (c.streamState=="Closed" || directUsb && !open) " · Closed" else "", buildString {
+        Stage("Output / Transport", engineName() + when {
+            usbOutputBlocked -> " · Blocked"
+            usbOpening -> " · Opening"
+            c.streamState == "Closed" || directUsb && !open -> " · Closed"
+            else -> ""
+        }, buildString {
             if (usbOutputBlocked) {
-                append("Direct USB blocked · Android fallback disabled\n$detail")
+                append("REPORTED · Direct USB blocked · Android fallback disabled\n$detail")
+                return@buildString
+            }
+            if (directUsb) {
+                if (c.requestedRate != null) appendLine("REPORTED · Requested · " + format(c.requestedRate,c.requestedEncoding,c.requestedChannels))
+                if (open) {
+                    appendLine("REPORTED · User-space USB transport active")
+                    appendLine("REPORTED · Opened · " + format(c.actualRate,c.actualEncoding,c.actualChannels))
+                    appendLine("REPORTED · " + rateExplanation())
+                    if (width != null && bits != null && width < bits) {
+                        appendLine("REPORTED · Precision reduced · $bits → $width bits")
+                    }
+                } else appendLine("UNAVAILABLE · No active USB stream reported")
+                appendLine("UNAVAILABLE · AudioFlinger unverified")
+                appendLine("UNAVAILABLE · Electrical output at the DAC is not measured")
+                append("Bit-exact · $reason")
                 return@buildString
             }
             append("Requested · "+format(c.requestedRate,c.requestedEncoding,c.requestedChannels))
             append("\nOpened · "+format(c.actualRate,c.actualEncoding,c.actualChannels))
-            if (directUsb) {
-                if (open) append("\nMixer · Bypassed (user-space USB)\n" + rateExplanation())
-                if (open && width != null && bits != null && width < bits) {
-                    append("\nPrecision reduced · $bits → $width bits")
-                }
-                append("\nBit-exact · $reason\nDAC UNVERIFIED · no independent measurement")
-                return@buildString
-            }
             if (open && c.wiredDirectProfile) append("\nWired · Direct PCM profile matches · Mixer bypass unverified")
             append("\nSharing · "+(sharing ?: "unknown"))
             append("\nPerformance · "+(c.requestedPerformanceMode ?: "unknown")+" requested / "+(c.actualPerformanceMode ?: "unknown")+" opened")

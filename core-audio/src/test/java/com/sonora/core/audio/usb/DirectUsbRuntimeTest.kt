@@ -19,6 +19,96 @@ class DirectUsbRuntimeTest {
     private val source = SourceStreamInfo(48_000, 16, 2, mimeType = "audio/flac")
     private val policy = UsbRoutePolicy()
 
+    @Test fun permissionUsesOneShotMutableCallbackOnlyOnModernAndroid() {
+        val once = android.app.PendingIntent.FLAG_ONE_SHOT
+        assertEquals(once, usbPermissionFlags(30))
+        for (sdk in 31..36) assertEquals(once or android.app.PendingIntent.FLAG_MUTABLE, usbPermissionFlags(sdk))
+    }
+
+    @Test fun relativeKeysAndMuteNeverRestoreAStaleHighLevel() {
+        val hw = UsbVolumeState(hardwareVerified = true, hardwareDb = -35.0, softwareDb = 0.0)
+        assertEquals(0, hw.trim())
+        assertEquals(15, hw.target(VolumeCommand.Relative(32), 32))
+        assertEquals(13, hw.target(VolumeCommand.Relative(-32), 32))
+        assertEquals(0, hw.target(VolumeCommand.Mute(null), 32))
+        assertTrue(hw.needsFade(0))
+        assertTrue(hw.needsFade(31))
+        assertTrue(hw.needsFade(15))
+        assertFalse(hw.needsFade(hw.step))
+        assertFalse(UsbVolumeState().needsFade(15))
+        val muted = hw.copy(muted = true, step = 0)
+        assertEquals(-1000, muted.trim())
+        assertEquals(14, muted.target(VolumeCommand.Mute(false), 32))
+        assertEquals(5, muted.target(VolumeCommand.Mute(null), 5))
+        assertNull(hw.target(VolumeCommand.Refresh, 32))
+        assertEquals(-35, UsbVolumeState().trim())
+    }
+
+    @Test fun pendingVolumeIncreasesAreBoundedAndCannotBuryMuteOrOutliveVerification() {
+        val requests = VolumeRequests()
+        val up = VolumeCommand.Relative(1)
+        val down = VolumeCommand.Relative(-1)
+        repeat(40) { requests.offer(up) }
+        assertEquals(up, requests.poll())
+        assertEquals(up, requests.poll())
+        assertNull(requests.poll())
+        requests.offer(up)
+        requests.offer(down)
+        assertEquals(down, requests.poll())
+        assertNull(requests.poll())
+        requests.offer(up)
+        requests.failedVerification()
+        assertNull(requests.poll())
+        requests.offer(up)
+        requests.offer(VolumeCommand.Mute(null))
+        requests.offer(VolumeCommand.Absolute(32))
+        requests.offer(VolumeCommand.Refresh)
+        assertTrue(requests.mutePending())
+        requests.failedVerification()
+        assertEquals(VolumeCommand.Mute(true), requests.poll())
+        assertNull(requests.poll())
+    }
+
+    @Test fun detachDuringToggleCannotLeaveAStandbySwitchWaitingForAnUnchangedTarget() {
+        val pending = DirectUsbStatus(switching = true)
+        assertFalse(pending.afterDeviceRefresh(emptyList()).switching)
+        assertTrue(pending.afterDeviceRefresh(listOf(dac)).switching)
+        assertTrue(pending.copy(busy = true).afterDeviceRefresh(emptyList()).switching)
+    }
+
+    @Test fun hardwareConsentIsNeverInferredFromPermissionOrCarriedToAnotherAttachment() {
+        val initial = DirectUsbStatus().withHardwareDevice(dac)
+        assertTrue(initial.hardwareAvailable)
+        assertFalse(initial.hardwareRequested)
+        val allowed = initial.copy(hardwareAttachment = dac.attachmentId)
+        assertTrue(allowed.withHardwareDevice(dac).opening(dac.attachmentId).hardwareRequested)
+        assertFalse(allowed.withHardwareDevice(dac.copy(attachmentId = 42L)).hardwareRequested)
+        assertFalse(allowed.withHardwareDevice(dac.copy(hasPermission = false)).hardwareRequested)
+        assertFalse(allowed.withHardwareDevice(null).withHardwareDevice(dac).hardwareRequested)
+        assertFalse(allowed.opening(42L).hardwareRequested)
+    }
+
+    @Test fun cableLayoutCannotBeInferredFromAVidPidOrAStaleGrant() {
+        assertTrue(dac.hasAb13xCableRemote)
+        assertFalse(dac.copy(hasPermission = false).hasAb13xCableRemote)
+        val otherRevision = raw.copyOf().apply { this[12] = 1 }
+        assertFalse(dac.copy(read = UsbDescriptorRead.Ready(otherRevision)).hasAb13xCableRemote)
+        assertFalse(dac.copy(read = UsbDescriptorRead.Ready(raw.copyOf(211))).hasAb13xCableRemote)
+    }
+
+    @Test fun successfulProgressIsRequiredAndReportedDescriptorsExcludeSerial() {
+        assertFalse(isoProgress(0, 0))
+        assertFalse(isoProgress(16, 0))
+        assertFalse(isoProgress(0, 1))
+        assertTrue(isoProgress(16, 1))
+        val stream = descriptors.playbackStreams.single()
+        val description = dac.describeOutput(stream)
+        assertEquals(description, dac.copy(serial = "secret").describeOutput(stream))
+        assertTrue(description.contains("001F:0B21 · bcdDevice=0x0100 · UAC1"))
+        assertTrue(description.contains("IF 1 alt=1 · EP 0x03 · Adaptive"))
+        assertTrue(description.contains("descriptors SHA256/64="))
+    }
+
     @Test fun physicalDetachIsScopedToTheOwnerIncludingAnEarlyUsbfsError() {
         assertTrue(playbackDetached(41, 41, null, false))
         assertTrue(playbackDetached(41, null, 41, true))
@@ -156,13 +246,13 @@ class DirectUsbRuntimeTest {
         assertTrue(fresh.enabled)
         assertFalse(fresh.active)
         assertFalse(fresh.busy)
-        assertEquals(-35, fresh.gainDb)
-        assertEquals(-35, DirectUsbStatus(sessionId = 2L, busy = true).gainDb)
+        assertEquals(-35.0, fresh.volume.softwareDb, 0.0)
+        assertEquals(-35.0, DirectUsbStatus(sessionId = 2L, busy = true).volume.softwareDb, 0.0)
         val idle = DirectUsbRuntime.status.value
         assertFalse(idle.busy)
-        DirectUsbRuntime.setGainDb(idle.sessionId, 0)
-        DirectUsbRuntime.setGainDb(idle.sessionId + 1, -10)
-        DirectUsbRuntime.update(idle.sessionId, "stale stream")
+        DirectUsbRuntime.setVolume(UsbVolumeState.MAX_STEP)
+        DirectUsbRuntime.adjustVolume(1)
+        DirectUsbRuntime.update(idle.sessionId, "stale stream", transfersConfirmed = true)
         DirectUsbRuntime.finish(idle.sessionId, "stale failure", UsbTransportFailure.native(110))
         assertEquals(idle, DirectUsbRuntime.status.value)
     }

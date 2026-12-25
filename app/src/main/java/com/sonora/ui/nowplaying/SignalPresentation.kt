@@ -8,7 +8,8 @@ import com.sonora.core.audio.usb.DIRECT_USB_BACKEND
 import com.sonora.playback.openBackend
 
 internal val AudioSignalPathDiagnostics.directUsb get() = clientStream.backend == DIRECT_USB_BACKEND
-internal val AudioSignalPathDiagnostics.usbOpen get() = openBackend() == DIRECT_USB_BACKEND
+internal val AudioSignalPathDiagnostics.usbOpening get() = directUsb && !usbOutputBlocked && clientStream.streamState == "Opening"
+internal val AudioSignalPathDiagnostics.usbOpen get() = !usbOutputBlocked && !usbOpening && openBackend() == DIRECT_USB_BACKEND
 
 enum class BitPerfectEvidence { SOFTWARE_VERIFIED, SYSTEM_REPORTED, UNVERIFIED }
 
@@ -52,6 +53,7 @@ fun AudioSignalPathDiagnostics.activeDevice(): RouteDevice? =
 
 fun AudioSignalPathDiagnostics.outputName(): String {
     if (usbOutputBlocked) return "Direct USB blocked"
+    if (usbOpening) return "Opening Direct USB"
     if (directUsb) return if (usbOpen) DIRECT_USB_BACKEND else "USB stream closed"
     return activeDevice()?.let(com.sonora.audio.HardwareAudioProfiler::name)
         ?: platformRoute.candidateName?.let {"$it (candidate)"} ?: "Output not reported"
@@ -149,6 +151,7 @@ internal fun AudioSignalPathDiagnostics.fidelityScore(): FidelityEstimate {
 }
 
 fun AudioSignalPathDiagnostics.fidelityLabel() = when {
+    usbOpening || usbOutputBlocked -> outputName()
     clientStream.streamState == "Closed" || directUsb && !usbOpen -> "Stream closed"
     clientStream.actualRate == null -> if (clientStream.backend.contains("Media3", true)) "Media3" else "Stream not reported"
     directUsb -> if (conversion() != null) "USB rate mismatch" else DIRECT_USB_BACKEND

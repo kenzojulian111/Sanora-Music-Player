@@ -7,7 +7,9 @@ import androidx.core.net.toUri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import com.sonora.playback.dispatchUsbVolumeKey
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,6 +39,9 @@ class MainActivity : ComponentActivity() {
     companion object { const val ACTION_OPEN_NOW_PLAYING = "com.sonora.action.OPEN_NOW_PLAYING" }
     private var openNowPlayingRequest by mutableIntStateOf(0)
     private var systemScaleObserver: ContentObserver? = null
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        dispatchUsbVolumeKey(event) || super.dispatchKeyEvent(event)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (intent?.action == ACTION_OPEN_NOW_PLAYING) openNowPlayingRequest++
@@ -132,6 +137,11 @@ class MainActivity : ComponentActivity() {
                     openNowPlayingRequest=openNowPlayingRequest)
             }
         }
+    }
+    override fun onResume() {
+        super.onResume()
+        PlaybackRuntime.usbRouteManager?.refresh()
+        DirectUsbRuntime.refreshVolume()
     }
     override fun onStart() {
         super.onStart()

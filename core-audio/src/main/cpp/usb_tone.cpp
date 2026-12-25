@@ -135,7 +135,8 @@ int sonora::uac::runMusic(int fd, MusicFeed& feed) {
 extern "C" JNIEXPORT jintArray JNICALL JNI_FN(usbToneStats)(JNIEnv* env, jobject) {
     const jint values[] = {stats.elapsedMs, stats.submitted, stats.completed, stats.errors,
         stats.cancelled, stats.xruns, stats.underruns, stats.pending, stats.fifo, stats.nice, stats.discardError,
-        stats.event, stats.eventGapMs, stats.recoveries, stats.eventErrno, stats.affectedFrames};
+        stats.event, stats.eventGapMs, stats.recoveries, stats.eventErrno, stats.affectedFrames,
+        stats.lastSubmitMs, stats.lastCompleteMs};
     constexpr int size = sizeof(values) / sizeof(values[0]);
     auto result = env->NewIntArray(size);
     if (result) env->SetIntArrayRegion(result, 0, size, values);

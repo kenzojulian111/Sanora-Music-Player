@@ -7,6 +7,8 @@ import com.sonora.core.audio.PlatformRouteInfo
 import com.sonora.core.audio.NativePipeline
 import com.sonora.core.audio.RouteDevice
 import com.sonora.core.audio.SourceStreamInfo
+import com.sonora.core.audio.usb.DirectUsbStatus
+import com.sonora.core.audio.usb.UsbAccessState
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import com.sonora.ui.isHiResFlac
@@ -29,7 +31,10 @@ class SignalPresentationTest {
         val text = report.exportText("QA")
         assertEquals(true, text.contains("Unexpected USB rate mismatch"))
         assertEquals(false, text.contains("USB resampling"))
-        assertEquals(true, text.contains("Bypassed (user-space USB)"))
+        assertEquals(false, text.contains("Bypassed (user-space USB)"))
+        assertEquals(true, text.contains("User-space USB transport active"))
+        assertEquals(true, text.contains("UNAVAILABLE · AudioFlinger unverified"))
+        assertEquals(true, text.contains("UNAVAILABLE · Electrical output at the DAC is not measured"))
         assertEquals(true, text.contains("Precision reduced · 24 → 16 bits"))
         assertEquals(false, text.contains("no conversion"))
         assertEquals(false, text.contains("44100 Hz"))
@@ -45,11 +50,46 @@ class SignalPresentationTest {
         assertEquals("Direct USB blocked", blocked.outputName())
         val refusal = blocked.report(null).exportText("QA")
         assertEquals(true, refusal.contains("No Direct USB format for 44100 Hz"))
-        assertEquals(false, refusal.contains("Bypassed (user-space USB)"))
+        assertEquals(false, refusal.contains("User-space USB transport active"))
         val disconnected = matching.copy(clientStream = matching.clientStream.copy(streamState = "Disconnected"))
         assertEquals("USB stream closed", disconnected.outputName())
         assertEquals(false, disconnected.usbOpen)
-        assertEquals(false, disconnected.report(null).exportText("QA").contains("Bypassed (user-space USB)"))
+        assertEquals(false, disconnected.report(null).exportText("QA").contains("User-space USB transport active"))
+    }
+
+    @Test fun usbOpeningNeverSurfacesAnActivePathEvenWhenTheRateWasAlreadySelected() {
+        val signal = AudioSignalPathDiagnostics(
+            source = SourceStreamInfo(48000, 16, 2),
+            clientStream = ClientStreamInfo("Direct USB (UAC)", requestedRate = 48000, actualRate = 48000,
+                streamState = "Opening"),
+        )
+        val report = signal.report(null)
+        assertEquals(false, signal.usbOpen)
+        assertEquals("Opening Direct USB", signal.outputName())
+        assertEquals("Opening Direct USB", signal.fidelityLabel())
+        assertEquals(false, report.findings.any { it.id == PathStatus.SOURCE_RATE_STREAM_OPENED })
+        val text = report.exportText("QA")
+        assertEquals(true, text.contains("REPORTED · Requested · 48000 Hz"))
+        assertEquals(false, text.contains("Opened ·"))
+        assertEquals(false, text.contains("User-space USB transport active"))
+        assertEquals(false, text.contains("SRC OFF"))
+    }
+
+    @Test fun hardwareOptInNeedsAnIdleGrantedPlaybackDeviceWithMasterVolume() {
+        val ready = DirectUsbStatus(hardwareAvailable = true)
+        val standby = UsbAccessState.GrantedStandby("DAC", "001F:0B21")
+        assertEquals(false, ready.hardwareRequested)
+        assertEquals(true, ready.canOptIntoHardware(standby, testsRunning = false))
+        assertEquals(false, ready.canOptIntoHardware(standby, testsRunning = true))
+        listOf(ready.copy(enabled = false), ready.copy(hardwareAvailable = false), ready.copy(active = true),
+            ready.copy(busy = true), ready.copy(switching = true)).forEach {
+            assertEquals(false, it.canOptIntoHardware(standby, testsRunning = false))
+        }
+        listOf(UsbAccessState.NoDevice, UsbAccessState.PermissionRequired("DAC", ""),
+            UsbAccessState.PermissionDenied("DAC", ""), UsbAccessState.Active("DAC", ""),
+            UsbAccessState.Switching("DAC", ""), UsbAccessState.Error("usb", "Busy", true)).forEach {
+            assertEquals(false, ready.canOptIntoHardware(it, testsRunning = false))
+        }
     }
 
     @Test fun closedStreamKeepsHistoricalRateWithoutAnActiveFidelityBadge() {

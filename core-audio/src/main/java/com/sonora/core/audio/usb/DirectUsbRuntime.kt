@@ -1,6 +1,12 @@
 package com.sonora.core.audio.usb
 
+import android.content.Context
+import android.content.SharedPreferences
 import com.sonora.core.audio.NativeEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import com.sonora.core.audio.SourceStreamInfo
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -10,8 +16,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.onEach
 
-internal const val USB_START_DB = -35
 const val DIRECT_USB_BACKEND = "Direct USB (UAC)"
 
 // usbfs can report ENODEV just before Android delivers its physical detach broadcast.
@@ -23,12 +29,32 @@ data class DirectUsbStatus(
     val busy: Boolean = false,
     val active: Boolean = false,
     val sessionId: Long = 0,
-    val gainDb: Int = USB_START_DB,
+    val volume: UsbVolumeState = UsbVolumeState(),
+    val switching: Boolean = false,
+    val attachmentId: Long? = null,
+    val failure: String? = null,
+    val reconnect: Boolean = false,
+    val releaseFailed: Boolean = false,
     val report: String = "",
-)
+    val hardwareAvailable: Boolean = false,
+    internal val hardwareAttachment: Long? = null,
+) {
+    val hardwareRequested: Boolean get() = hardwareAttachment != null
+}
 
-internal fun DirectUsbStatus.opening() = DirectUsbStatus(
-    sessionId = sessionId + 1, busy = true, report = "Direct USB · Opening",
+internal fun DirectUsbStatus.afterDeviceRefresh(devices: List<UsbAudioDeviceInfo>): DirectUsbStatus =
+    if (switching && !busy && devices.none { it.playbackAttached }) copy(switching = false) else this
+
+/** Granting Android access never grants hardware volume control. Consent lives for one attachment. */
+internal fun DirectUsbStatus.withHardwareDevice(device: UsbAudioDeviceInfo?): DirectUsbStatus {
+    val available = device?.supportsMasterVolume() == true
+    return copy(hardwareAvailable = available,
+        hardwareAttachment = hardwareAttachment?.takeIf { available && it == device?.attachmentId })
+}
+
+internal fun DirectUsbStatus.opening(attachment: Long? = null) = DirectUsbStatus(
+    sessionId = sessionId + 1, busy = true, attachmentId = attachment, report = "REPORTED · Direct USB · Opening",
+    hardwareAvailable = hardwareAvailable, hardwareAttachment = hardwareAttachment?.takeIf { it == attachment },
 )
 
 internal class UsbOutputBlocked(message: String, val reported: Boolean = false) : IllegalStateException(message)
@@ -118,6 +144,84 @@ object DirectUsbRuntime {
     val physicalDetach = unplug.asSharedFlow()
     private val state = MutableStateFlow(DirectUsbStatus())
     val status: StateFlow<DirectUsbStatus> = state.asStateFlow()
+    private val mutableAccess = MutableStateFlow<UsbAccessState>(UsbAccessState.NoDevice)
+    val access = mutableAccess.asStateFlow()
+    private var observer: Job? = null
+    private var preferences: SharedPreferences? = null
+    private var controls: UsbVolumeWorker? = null
+    private const val ENABLED = "directUsbEnabled"
+
+    /** One process receiver shared by the service and Activities. No permission popup on attach. */
+    fun bind(context: Context, manager: UsbAudioRouteManager) {
+        val prefs = context.applicationContext.getSharedPreferences("direct_usb", Context.MODE_PRIVATE)
+        preferences = prefs
+        val enabled = prefs.getBoolean(ENABLED, true)
+        policy.value = UsbRoutePolicy(enabled)
+        state.value = state.value.copy(enabled = enabled, switching = false, hardwareAttachment = null, hardwareAvailable = false)
+        observer?.cancel()
+        observer = CoroutineScope(Dispatchers.Main.immediate).launch {
+            val attachments = manager.devices.onEach { devices -> devicesChanged(devices) }
+            combine(attachments, status) { devices, s -> usbAccessState(devices, s) }
+                .distinctUntilChanged { a, b -> a::class == b::class && a.deviceLabel == b.deviceLabel &&
+                    a.vidPid == b.vidPid && a.message == b.message && a.canRetry == b.canRetry }
+                .collect { mutableAccess.value = it }
+        }
+    }
+
+    @Synchronized fun unbind() {
+        state.value = state.value.copy(switching = false, hardwareAttachment = null, hardwareAvailable = false)
+        observer?.cancel()
+        observer = null
+        preferences = null
+        mutableAccess.value = UsbAccessState.NoDevice
+    }
+
+    @Synchronized private fun devicesChanged(devices: List<UsbAudioDeviceInfo>) {
+        val s = state.value
+        val current = devices.singleOrNull { s.busy && it.attachmentId == s.attachmentId }
+            ?: devices.singleOrNull { it.playbackAttached && it.hasPermission }
+        // ON racing detach may collapse the target flow from null back to null.
+        // There is no switch to acknowledge when there is no remaining output.
+        state.value = s.withHardwareDevice(current).afterDeviceRefresh(devices)
+    }
+
+    @Synchronized fun requestHardwareVolume(enabled: Boolean) {
+        val s = state.value
+        if (s.busy || s.switching || !s.enabled) return
+        val devices = UsbAudioRuntime.manager?.devices?.value.orEmpty()
+        val selected = devices.singleOrNull { it.playbackAttached && it.hasPermission }
+        if (enabled && (selected == null || selected.read !is UsbDescriptorRead.Ready ||
+                !selected.supportsMasterVolume())) return
+        state.value = s.copy(hardwareAttachment = if (enabled) selected?.attachmentId else null)
+    }
+
+    fun grantAccess() {
+        val manager = UsbAudioRuntime.manager ?: return
+        if (state.value.busy || state.value.switching) return
+        manager.refresh()
+        val device = manager.devices.value.singleOrNull { it.playbackAttached } ?: return
+        if (!device.hasPermission) manager.requestPermission(device.deviceId)
+    }
+
+    fun copyReport(): String {
+        val s = state.value
+        val devices = UsbAudioRuntime.manager?.devices?.value.orEmpty()
+        val a = usbAccessState(devices, s)
+        val permission = when {
+            a is UsbAccessState.NoDevice -> "No device"
+            a is UsbAccessState.PermissionDenied -> "Denied"
+            devices.any { it.playbackAttached && it.hasPermission } -> "Granted"
+            else -> "Required"
+        }
+        return buildString {
+            appendLine("REPORTED · Direct USB: " + (if (s.enabled) "ON" else "OFF") + " · Permission: $permission · " + a.message)
+            if (a.deviceLabel.isNotBlank()) appendLine("REPORTED · " + a.deviceLabel + " · " + a.vidPid)
+            appendLine("REPORTED · HW volume opt-in: " + (if (s.hardwareRequested) "ON" else "OFF"))
+            if (!s.busy && s.report.isNotBlank()) appendLine("Last session")
+            if (s.report.isNotBlank()) append(s.report)
+        }.trimEnd()
+    }
+
     @Volatile private var restoredAt = 0L
     private var owner: Long? = null
     private var removed = false
@@ -128,11 +232,13 @@ object DirectUsbRuntime {
     fun activityVisibility(started: Boolean) {
         visibleActivities = (visibleActivities + if (started) 1 else -1).coerceAtLeast(0)
     }
-    val suppressUsbRouteChanges: Boolean get() = state.value.busy ||
+    val suppressUsbRouteChanges: Boolean get() = state.value.busy || state.value.switching ||
         (restoredAt != 0L && System.nanoTime() - restoredAt < 750_000_000L)
 
     fun targets(manager: UsbAudioRouteManager): Flow<Long?> = combine(manager.devices, policy) { devices, config ->
-        config.routeId(devices)
+        val current = state.value
+        if (config.enabled && current.busy && devices.any { it.attachmentId == current.attachmentId && it.hasPermission })
+            current.attachmentId else config.routeId(devices)
     }.distinctUntilChanged()
 
     val requiresDirect: Boolean get() = policy.value.requiresDirect(UsbAudioRuntime.manager?.devices?.value.orEmpty())
@@ -148,25 +254,57 @@ object DirectUsbRuntime {
 
     @Synchronized internal fun blocked(reason: String): String {
         if (owner == null) state.value = state.value.copy(sessionId = state.value.sessionId + 1,
-            report = "U7 · Playback blocked · SRC OFF · Android mixer disabled\n$reason")
+            report = "REPORTED · Playback blocked · SRC OFF · Android fallback disabled\n$reason")
         return reason
     }
 
     @Synchronized fun setEnabled(enabled: Boolean) {
-        if (enabled == state.value.enabled) return
-        policy.value = UsbRoutePolicy(enabled)
-        state.value = state.value.copy(enabled = enabled)
+        if (!state.value.canSwitch(enabled)) return
+        val manager = UsbAudioRuntime.manager
+        if (enabled) manager?.refresh()
+        val hasOutput = manager?.devices?.value?.any { it.playbackAttached } == true
+        val waitForRoute = hasOutput && policy.subscriptionCount.value > 0
+        preferences?.edit()?.putBoolean(ENABLED, enabled)?.apply()
+        state.value = state.value.copy(enabled = enabled, switching = waitForRoute,
+            active = false, failure = null, reconnect = false)
         if (!enabled) stop(state.value.sessionId)
+        policy.value = UsbRoutePolicy(enabled)
     }
 
-    @Synchronized fun setGainDb(sessionId: Long, db: Int) {
+    @Synchronized fun handoverPaused() {
         val current = state.value
-        if (sessionId != current.sessionId || !current.active || stopping || db !in -60..0) return
-        NativeEngine.usbMusicGain(db)
-        state.value = current.copy(gainDb = db)
+        if (!current.enabled) state.value = current.copy(report = current.report +
+            "\nPlayback paused · Android USB output or driver restoration not confirmed. Check output before Play.")
     }
 
-    internal fun target(manager: UsbAudioRouteManager) = policy.value.target(manager.devices.value)
+    @Synchronized fun switchComplete() {
+        if (state.value.switching) state.value = state.value.copy(switching = false)
+    }
+
+    @Synchronized private fun activeControls() = controls?.takeIf {
+        state.value.enabled && state.value.active && !stopping
+    }
+    fun setVolume(step: Int) { activeControls()?.set(step) }
+    fun adjustVolume(delta: Int) { activeControls()?.adjust(delta) }
+    fun toggleMute() { activeControls()?.mute(null) }
+    fun setMuted(muted: Boolean) { activeControls()?.mute(muted) }
+    fun refreshVolume() { activeControls()?.refresh() }
+
+    @Synchronized internal fun linkVolume(id: Long, worker: UsbVolumeWorker, volume: UsbVolumeState) {
+        if (!running(id)) return
+        controls = worker
+        state.value = state.value.copy(volume = volume)
+    }
+
+    @Synchronized internal fun volumeChanged(id: Long, volume: UsbVolumeState) {
+        if (running(id)) state.value = state.value.copy(volume = volume)
+    }
+
+    internal fun target(manager: UsbAudioRouteManager): UsbAudioDeviceInfo? {
+        val lease = state.value.takeIf { it.busy }?.attachmentId
+        val devices = manager.devices.value
+        return policy.value.target(if (lease == null) devices else devices.filter { it.attachmentId == lease })
+    }
     internal fun plan(info: UsbAudioDeviceInfo, source: SourceStreamInfo) = policy.value.plan(info, source)
 
     @Synchronized internal fun begin(info: UsbAudioDeviceInfo): Long {
@@ -175,12 +313,18 @@ object DirectUsbRuntime {
         removed = false
         stopping = false
         owner = info.attachmentId
-        val next = state.value.opening()
+        val next = state.value.withHardwareDevice(info).opening(info.attachmentId)
         state.value = next
         return next.sessionId
     }
 
+    @Synchronized internal fun permissionLost(attachment: Long) {
+        if (state.value.hardwareAttachment == attachment) state.value = state.value.withHardwareDevice(null)
+        if (owner == attachment) stop(state.value.sessionId)
+    }
+
     @Synchronized internal fun detached(attachment: Long) {
+        if (state.value.hardwareAttachment == attachment) state.value = state.value.withHardwareDevice(null)
         if (playbackDetached(attachment, owner, policy.value.lastFault, suppressUsbRouteChanges)) unplug.tryEmit(Unit)
         if (owner != attachment) return
         removed = true
@@ -193,6 +337,7 @@ object DirectUsbRuntime {
     @Synchronized internal fun stop(id: Long, abort: Boolean = false) {
         if (state.value.sessionId != id || owner == null) return
         stopping = true
+        controls?.endControls()
         state.value = state.value.copy(active = false)
         when {
             removed -> NativeEngine.usbToneStop(true)
@@ -201,9 +346,9 @@ object DirectUsbRuntime {
         }
     }
 
-    @Synchronized internal fun update(id: Long, report: String) {
+    @Synchronized internal fun update(id: Long, report: String, transfersConfirmed: Boolean) {
         if (owner == null || state.value.sessionId != id) return
-        state.value = state.value.copy(active = !stopping, report = report)
+        state.value = state.value.copy(active = !stopping && transfersConfirmed, report = report)
     }
 
     @Synchronized internal fun timedOut(id: Long) {
@@ -218,10 +363,16 @@ object DirectUsbRuntime {
         val activeFault = fault?.takeUnless { removed || !policy.value.enabled }
         val next = policy.value.afterClose(attachment, activeFault, completedMs)
         val message = activeFault?.message(next.failed == attachment)
+        controls = null
         owner = null
         restoredAt = System.nanoTime()
         policy.value = next
-        state.value = DirectUsbStatus(enabled = next.enabled, sessionId = id,
+        val failedRelease = !removed && fault == UsbTransportFailure.cleanup
+        state.value = DirectUsbStatus(enabled = next.enabled, sessionId = id, attachmentId = attachment,
+            switching = state.value.switching && !removed, releaseFailed = failedRelease,
+            hardwareAttachment = state.value.hardwareAttachment, hardwareAvailable = state.value.hardwareAvailable,
+            failure = if (failedRelease) "USB driver restore or release failed · Check Raw" else message,
+            reconnect = next.failed == attachment,
             report = if (message != null) "$report\n$message" else report)
         return message
     }

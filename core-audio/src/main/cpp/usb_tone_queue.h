@@ -30,6 +30,9 @@ struct ToneStats {
     std::atomic<int> fifo{0}, nice{0}, discardError{0};
     std::atomic<int> event{0}, eventGapMs{0}, recoveries{0}, eventErrno{0}, affectedFrames{0};
 
+    // Monotonic time since this queue started, independent of the PCM clock.
+    std::atomic<int> lastSubmitMs{-1}, lastCompleteMs{-1};
+
     void abortDrain() {
         // Only escalate a requested Stop. A simultaneous physical detach always wins.
         int draining = 1;
@@ -40,6 +43,7 @@ struct ToneStats {
         stop = submitted = completed = errors = cancelled = elapsedMs = 0;
         xruns = underruns = pending = fifo = nice = discardError = 0;
         event = eventGapMs = recoveries = eventErrno = affectedFrames = 0;
+        lastSubmitMs = lastCompleteMs = -1;
     }
 };
 
@@ -71,6 +75,9 @@ int runIsoQueue(Transport& io, Generator& tone, ToneStats& stats, int cadence) {
     uint64_t elapsedPackets = 0;
     int pending = 0;
     const auto start = io.nowMs();
+    const auto relativeMs = [start](int64_t now) {
+        return static_cast<int>(std::min<int64_t>(now - start, std::numeric_limits<int>::max()));
+    };
     auto lastProgress = start;
     int64_t deadline = music ? std::numeric_limits<int64_t>::max() : start + 62000;
     bool stopping = false;
@@ -98,7 +105,7 @@ int runIsoQueue(Transport& io, Generator& tone, ToneStats& stats, int cadence) {
         stats.event = static_cast<int>(event);
         return rc;
     };
-    auto accept = [&](const ToneCompletion& c) {
+    auto accept = [&](const ToneCompletion& c, int64_t finishedAt) {
         if (c.slot < 0 || c.slot >= slots || !packets[c.slot]) {
             ++stats.errors;
             return -EINVAL;
@@ -116,6 +123,7 @@ int runIsoQueue(Transport& io, Generator& tone, ToneStats& stats, int cadence) {
             if (c.underrun) ++stats.underruns;
             return c.status ? c.status : -EIO;
         }
+        stats.lastCompleteMs.store(relativeMs(finishedAt), std::memory_order_relaxed);
         ++stats.completed;
         elapsedPackets += count;
         stats.elapsedMs = static_cast<int>(elapsedPackets * 1000 / cadence);
@@ -133,6 +141,7 @@ int runIsoQueue(Transport& io, Generator& tone, ToneStats& stats, int cadence) {
         const int rc = io.submit(slot, count);
         if (rc < 0) { ++stats.errors; return report(IsoEvent::Submit, rc); }
         packets[slot] = count;
+        stats.lastSubmitMs.store(relativeMs(io.nowMs()), std::memory_order_relaxed);
         ++stats.submitted;
         stats.pending = ++pending;
         return 0;
@@ -233,8 +242,8 @@ int runIsoQueue(Transport& io, Generator& tone, ToneStats& stats, int cadence) {
             if (reaped < 0) { ++stats.errors; return report(IsoEvent::Reap, reaped); }
             if (!reaped) continue;
             const int queuedMs = (music ? pending : slots) * kTonePackets;
-            const int status = accept(c);
             const auto finishedAt = io.nowMs();
+            const int status = accept(c, finishedAt);
             const auto gap = finishedAt - lastProgress;
             if (status < 0) {
                 // Only a positively identified, returned slot can tolerate a
@@ -286,7 +295,7 @@ int runIsoQueue(Transport& io, Generator& tone, ToneStats& stats, int cadence) {
             ToneCompletion c;
             const int rc = io.reap(c, 5);
             if (rc < 0) break;
-            if (rc == 1) accept(c);
+            if (rc == 1) accept(c, io.nowMs());
         }
     }
     // Any unreapable slots stay allocated through UsbDeviceConnection.close().

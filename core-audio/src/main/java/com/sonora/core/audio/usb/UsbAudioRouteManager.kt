@@ -42,6 +42,9 @@ internal suspend fun <T : Any> Mutex.withDescriptorLease(refreshing: Boolean, re
     return try { read() } finally { unlock() }
 }
 
+internal fun usbPermissionFlags(sdk: Int) = PendingIntent.FLAG_ONE_SHOT or
+    if (sdk >= 31) PendingIntent.FLAG_MUTABLE else 0
+
 enum class UsbSpeed(val label: String) {
     UNKNOWN("Unknown"), LOW("Low-Speed"), FULL("Full-Speed"), HIGH("High-Speed"), SUPER("SuperSpeed"), SUPER_PLUS("SuperSpeed+")
 }
@@ -58,7 +61,13 @@ sealed interface UsbDescriptorRead {
     data object Reading : UsbDescriptorRead
     data object Failed : UsbDescriptorRead
     data object Empty : UsbDescriptorRead
-    class Ready(val bytes: ByteArray) : UsbDescriptorRead
+    class Ready(val bytes: ByteArray) : UsbDescriptorRead {
+        // Binary descriptor layout only. Never request or persist a serial string.
+        val fingerprint: String by lazy {
+            java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+                .joinToString("") { "%02x".format(java.util.Locale.ROOT, it) }
+        }
+    }
 }
 
 /** A USB audio device as seen through UsbManager, with its parsed UAC descriptors. */
@@ -83,6 +92,10 @@ data class UsbAudioDeviceInfo(
             manufacturer?.takeIf { it.isNotBlank() },
             product?.takeIf { it.isNotBlank() },
         ).joinToString(" ").ifBlank { "USB audio device" }
+    // This exact U2 layout includes the separate IF 3 HID report interface. A VID:PID
+    // match alone cannot establish which kind of cable control Android enumerated.
+    val hasAb13xCableRemote: Boolean get() = hasPermission && vendorId == 0x001F && productId == 0x0B21 &&
+        (read as? UsbDescriptorRead.Ready)?.fingerprint == "33cfe2cfbe556d91a5105fddc24e33455cbf596f1061109e54471def0e492949"
     val playbackCapable: Boolean get() = descriptors.playbackStreams.isNotEmpty()
     internal val playbackAttached: Boolean get() = hasStreamingOut || playbackCapable
     val uacLabel: String get() = when {
@@ -100,6 +113,7 @@ data class UsbAudioDeviceInfo(
 class UsbAudioRouteManager(
     context: Context,
     private val speedReader: UsbSpeedReader? = null,
+    private val permissionIntentFactory: (String) -> Intent = ::Intent,
 ) {
     companion object {
         const val ACTION_USB_PERMISSION = "com.sonora.core.audio.usb.PERMISSION"
@@ -170,7 +184,7 @@ class UsbAudioRouteManager(
                         val id = permissionRequested.entries.firstOrNull { it.value == token }?.key ?: return
                         val returned = intentDevice(intent)
                         if (returned != null && returned.deviceId != id) return
-                        finishPermission(id, token, intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false))
+                        finishPermission(id, token)
                     }
                 }
             }
@@ -233,6 +247,7 @@ class UsbAudioRouteManager(
             val permitted = usb.hasPermission(device)
             val old = previous[id]
             if (old != null && old.hasPermission == permitted) return@map old
+            if (!permitted && old?.hasPermission == true) DirectUsbRuntime.permissionLost(old.attachmentId)
             if (!permitted && id == tone.value.deviceId) stopTone()
             jobs.remove(id)?.cancel()
             permissionRequested.remove(id)
@@ -252,7 +267,15 @@ class UsbAudioRouteManager(
         devices.value.filter { it.hasPermission && it.read == UsbDescriptorRead.Idle }.forEach(::readDescriptors)
     }
 
-    /** Both the existing permission button and Raw use the same, read-only request. */
+    /** Diagnostics may refresh an existing grant, never prompt or retry a denial. */
+    fun refreshDescriptors(attachmentId: Long) {
+        if (tone.value.active || DirectUsbRuntime.status.value.busy) return
+        refresh()
+        val info = devices.value.firstOrNull { it.attachmentId == attachmentId } ?: return
+        if (info.hasPermission && info.read != UsbDescriptorRead.Reading) readDescriptors(info)
+    }
+
+    /** Only the explicit Grant USB Access action may create a dialog. */
     fun requestPermission(deviceId: Int): Boolean {
         if (tone.value.active || DirectUsbRuntime.status.value.busy) return false
         val info = devices.value.firstOrNull { it.deviceId == deviceId } ?: return false
@@ -263,9 +286,9 @@ class UsbAudioRouteManager(
             return true
         }
         val token = requestIds.incrementAndGet()
-        val intent = Intent(ACTION_USB_PERMISSION).setPackage(context.packageName).putExtra(EXTRA_REQUEST, token)
-        val flags = PendingIntent.FLAG_ONE_SHOT or
-            if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+        val intent = permissionIntentFactory(ACTION_USB_PERMISSION)
+            .setPackage(context.packageName).putExtra(EXTRA_REQUEST, token)
+        val flags = usbPermissionFlags(Build.VERSION.SDK_INT)
         val waiting = info.copy(hasPermission = false, descriptors = UsbAudioDescriptorSet(),
             speed = UsbSpeed.UNKNOWN, speedDiagnostic = null, read = UsbDescriptorRead.WaitingForPermission)
         publish(waiting)
@@ -284,14 +307,19 @@ class UsbAudioRouteManager(
         return false
     }
 
-    private fun finishPermission(id: Int, token: Int, reportedGrant: Boolean = false) {
+    private fun finishPermission(id: Int, token: Int) {
         if (permissionRequested[id] != token) return
         permissionRequested.remove(id)
         jobs.remove(id)?.cancel()
         val info = devices.value.firstOrNull { it.deviceId == id } ?: return
         val device = attached[id] ?: return
         // Some devices omit EXTRA_DEVICE or EXTRA_PERMISSION_GRANTED.
-        if (reportedGrant || usb.hasPermission(device)) readDescriptors(info.copy(hasPermission = true))
+        val current = usb.deviceList[device.deviceName]
+        if (current == null || current.deviceId != id || current.vendorId != device.vendorId || current.productId != device.productId) {
+            refresh()
+            return
+        }
+        if (usb.hasPermission(current)) readDescriptors(info.copy(hasPermission = true))
         else publish(info.copy(read = UsbDescriptorRead.Denied))
     }
 

@@ -7,9 +7,26 @@ import com.sonora.core.audio.ClientStreamInfo
 import com.sonora.core.audio.NativeEngine
 import com.sonora.core.audio.SourceStreamInfo
 import java.io.Closeable
+import java.util.Locale
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+
+internal fun isoProgress(submitted: Int, completed: Int) = submitted > 0 && completed > 0
+
+/** Hash binary descriptors only. No string descriptor, serial number, FD or device path. */
+internal fun UsbAudioDeviceInfo.describeOutput(stream: UsbAudioStream): String {
+    val ready = read as? UsbDescriptorRead.Ready ?: return "UNAVAILABLE · USB descriptors"
+    val raw = ready.bytes
+    val identity = String.format(Locale.ROOT, "%04X:%04X", vendorId, productId)
+    val revision = if (raw.size >= 18 && raw[0].toInt() == 18 && raw[1].toInt() == 1)
+        String.format(Locale.ROOT, "0x%02X%02X", raw[13], raw[12]) else "UNAVAILABLE"
+    val fingerprint = ready.fingerprint.take(16)
+    val sync = listOf("None", "Async", "Adaptive", "Sync").getOrNull(stream.synchronization) ?: "UNAVAILABLE"
+    return "REPORTED · $identity · bcdDevice=$revision · $uacLabel · descriptors SHA256/64=$fingerprint\n" +
+        "REPORTED · IF ${stream.interfaceNumber} alt=${stream.altSetting} · EP 0x" +
+        stream.endpointAddress.toString(16).padStart(2, '0') + " · $sync · bInterval=${stream.interval} · wMaxPacketSize=${stream.maxPacketSize}"
+}
 
 /** A single USB lease covers setup, the transfer thread, alt 0, restore and FD close. */
 internal class DirectUsbSink private constructor(
@@ -33,12 +50,24 @@ internal class DirectUsbSink private constructor(
     private var loggedStreaming = false
     private lateinit var session: UsbMusicSession
     private val format = requireNotNull(UsbPcmFormat.from(choice.format))
-    val gainDb get() = DirectUsbRuntime.status.value.gainDb
-    val client = ClientStreamInfo(
+    private lateinit var volumeWorker: UsbVolumeWorker
+    val gainDb get() = DirectUsbRuntime.status.value.volume.let { if (it.muted) -1000.0 else it.softwareDb }
+    private val descriptor = info.describeOutput(choice.stream)
+    private val started = ClientStreamInfo(
         backend = DIRECT_USB_BACKEND, requestedRate = choice.rateHz, actualRate = choice.rateHz,
         requestedEncoding = "I${format.bitResolution}", actualEncoding = "I${format.bitResolution}",
         channels = 2, requestedChannels = 2, sharingMode = "Exclusive", streamState = "Started",
     )
+    private val opening = started.copy(streamState = "Opening")
+    private val ended = started.copy(streamState = "Closed")
+    val client: ClientStreamInfo get() {
+        val status = DirectUsbRuntime.status.value
+        return when {
+            status.sessionId != id || !status.busy || closed -> ended
+            status.active -> started
+            else -> opening
+        }
+    }
     var xruns = 0
         private set
 
@@ -79,7 +108,15 @@ internal class DirectUsbSink private constructor(
                 val message = lease?.let {
                     NativeEngine.usbMusicFinish(it)
                     Log.i("SonoraUSB", "session=$it stage=open reason=${e.javaClass.simpleName} isForeground=${DirectUsbRuntime.isForeground}")
-                    DirectUsbRuntime.finish(it, "U7 · USB open stopped · ${e.message}\n${sink?.log?.toString().orEmpty()}", fault)
+                    val report = buildString {
+                        appendLine("REPORTED · U8 · session=$it · stage=open · ${e.javaClass.simpleName} · ${e.message}")
+                        append(sink?.log?.toString().orEmpty())
+                        e.suppressed.filterIsInstance<UsbCleanupException>().forEach { error ->
+                            appendLine("REPORTED · stage=cleanup · ${error.message}")
+                        }
+                        append("REPORTED · Android fallback disabled during Direct USB initialization")
+                    }
+                    DirectUsbRuntime.finish(it, report, fault)
                 }
                 if (cancelled || !current()) throw CancellationException("Output superseded")
                 throw UsbOutputBlocked(message ?: if (permission) "Grant USB permission in Audio Pipeline → Raw"
@@ -91,20 +128,27 @@ internal class DirectUsbSink private constructor(
     }
 
     private fun prepare(context: Context, replayGain: Double, guard: () -> Unit) {
-        session = UsbMusicSession.open(context, info, choice, monitor, log, guard) { DirectUsbRuntime.isRemoved(id) }
+        log.appendLine(descriptor)
+        log.appendLine("REPORTED · stage=openDevice · requested ${choice.rateHz} Hz/$format")
+        session = UsbMusicSession.open(context, info, choice, monitor, log,
+            DirectUsbRuntime.status.value.hardwareRequested, guard) { DirectUsbRuntime.isRemoved(id) }
         var resumed = false
         try {
             val stream = choice.stream
+            log.appendLine("REPORTED · stage=usbMusicPrepare")
             check(NativeEngine.usbMusicPrepare(id, stream.endpointAddress, info.speed == UsbSpeed.HIGH,
                 stream.interval, stream.maxPacketSize, choice.rateHz, format.subslotSize, format.bitResolution,
-                replayGain)) { "USB render configuration rejected" }
+                replayGain, session.volume.trim())) { "USB render configuration rejected" }
             guard()
             setup = log.toString()
             val worker = Thread({ transfer() }, "Sonora-DirectUSB")
             check(NativeEngine.nativeResume() == 0) { "Decoder resume failed" }
             resumed = true
+            volumeWorker = UsbVolumeWorker(id, session)
+            DirectUsbRuntime.linkVolume(id, volumeWorker, session.volume)
             worker.start()
         } catch (failure: Throwable) {
+            if (::volumeWorker.isInitialized) volumeWorker.close()
             if (resumed) NativeEngine.nativePause()
             try { session.close() } catch (e: Exception) { failure.addSuppressed(e) }
             throw failure
@@ -115,7 +159,7 @@ internal class DirectUsbSink private constructor(
         var fault: UsbTransportFailure? = null
         try {
             session.use {
-                val rc = NativeEngine.usbMusicRun(id, it.fd)
+                val rc = try { NativeEngine.usbMusicRun(id, it.fd) } finally { volumeWorker.close() }
                 returnedAt = System.nanoTime()
                 val stats = NativeEngine.usbToneStats()
                 fault = usbMusicFailure(rc, stats[11])
@@ -133,7 +177,8 @@ internal class DirectUsbSink private constructor(
                 Log.i("SonoraUSB", "session=$id fd=${it.fd} nativeReturn=$rc $diagnostic closeReason=${it.closeReason}")
             }
         } catch (e: Exception) {
-            if (fault == null) fault = if (e is UsbCleanupException) UsbTransportFailure.cleanup else UsbTransportFailure.setup
+            if (e is UsbCleanupException) fault = UsbTransportFailure.cleanup
+            else if (fault == null) fault = UsbTransportFailure.setup
             log.appendLine("Worker · ${e.javaClass.simpleName} · ${e.message}")
         } finally {
             try {
@@ -171,7 +216,7 @@ internal class DirectUsbSink private constructor(
             val diagnostic = usbTransferDiagnostic(stats, DirectUsbRuntime.isForeground)
             Log.i("SonoraUSB", "session=$id streaming completed=${stats[2]} $diagnostic")
         }
-        DirectUsbRuntime.update(id, report(stats, latest, setup, false, null))
+        DirectUsbRuntime.update(id, report(stats, latest, setup, false, null), isoProgress(stats[1], stats[2]))
     }
 
     private fun report(s: IntArray, fd: UsbFdCount?, controls: String, finished: Boolean, failure: String?) = buildString {
@@ -185,21 +230,29 @@ internal class DirectUsbSink private constructor(
             DirectUsbRuntime.isRemoved(id) -> "Detached"
             failure != null -> "Transport failed"
             finished -> "Closed"
-            else -> "Streaming"
+            !isoProgress(s[1], s[2]) -> "Opening"
+            else -> "User-space USB transport active"
         }
-        appendLine("U7 · Transport: Direct USB UAC 1.0 · $phase")
-        append("Source ${source.sampleRate} Hz/${source.bitsPerSample}-bit → USB Out ${choice.rateHz} Hz/$format")
+        val confidence = if (phase == "Opening") "REPORTED" else "VERIFIED"
+        appendLine("$confidence · U8 · Direct USB · session=$id · $phase")
+        append("REPORTED · Source ${source.sampleRate} Hz/${source.bitsPerSample ?: "UNAVAILABLE"}-bit → USB Out ${choice.rateHz} Hz/$format")
         if (reduced) append(" (DAC bit depth limit)")
-        appendLine(" · stereo · $packet B/pkt")
-        appendLine("Mixer bypass · usbfs · SRC OFF · SW $gainDb dB · ramp 20 ms · bit-perfect OFF")
+        appendLine(" · stereo")
+        appendLine("ESTIMATED · $packet B/pkt · USB queue 16 × 8 ms = 128 ms capacity")
+        appendLine("REPORTED · usbfs · SRC OFF · ramp 20 ms · bit-perfect OFF")
+        appendLine("UNAVAILABLE · AudioFlinger observation and DAC electrical output")
+        appendLine("VERIFIED · usbfs counters and process diagnostics")
         appendLine("URB submitted ${s[1]} · completed ${s[2]} · errors ${s[3]} · cancelled ${s[4]}")
         appendLine("${if (finished) "Unreaped at close" else "In flight"} ${s[7]} · XRuns ${s[5]} · underruns ${s[6]}")
-        appendLine("Process FD ${before?.total ?: "?"} → ${fd?.total ?: "?"} · USB FD ${before?.device ?: "?"} → ${fd?.device ?: "?"}")
+        appendLine("Process FD ${before?.total ?: "UNAVAILABLE"} → ${fd?.total ?: "UNAVAILABLE"} · USB FD ${before?.device ?: "UNAVAILABLE"} → ${fd?.device ?: "UNAVAILABLE"}")
         if (before != null && fd != null) appendLine(before.auxiliaryDelta(fd))
         if (s[8] != 0) appendLine(if (s[8] > 0) "SCHED_FIFO OK" else "SCHED_FIFO errno=${-s[8]} · nice -19 ${if (s[9] > 0) "OK" else "errno=${-s[9]}"}")
         if (s[10] < 0) appendLine("DISCARDURB errno=${-s[10]}")
-        appendLine("USB queue 16 × 8 ms · " + usbTransferDiagnostic(s, DirectUsbRuntime.isForeground))
-        appendLine("Feature Unit read-only")
+        fun time(value: Int) = if (value < 0) "UNAVAILABLE" else "+$value ms"
+        appendLine("Last successful submit " + time(s[16]) + " · completion " + time(s[17]) + " since queue start")
+        appendLine(usbTransferDiagnostic(s, DirectUsbRuntime.isForeground))
+        appendLine(DirectUsbRuntime.status.value.volume.report())
+        appendLine("REPORTED · setup and cleanup trace (kernel / Android)")
         append(controls)
     }.trimEnd()
 

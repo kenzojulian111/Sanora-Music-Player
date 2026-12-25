@@ -26,8 +26,8 @@ internal class UsbAudioProbe(private val manager: UsbAudioRouteManager) {
     /** Called on Main. Android may reuse deviceId after a detach, even for an identical DAC. */
     private suspend fun snapshot(device: UsbAudioDeviceInfo, refresh: Boolean): UsbAudioDeviceInfo? {
         val current = devices.value.find { it.attachmentId == device.attachmentId } ?: return null
-        if (refresh || !current.hasPermission || current.read !is UsbDescriptorRead.Ready) {
-            manager.requestPermission(device.deviceId)
+        if (current.hasPermission && (refresh || current.read !is UsbDescriptorRead.Ready)) {
+            manager.refreshDescriptors(current.attachmentId)
         }
         return devices.map { list -> list.find { it.attachmentId == device.attachmentId } }
             .first { it?.read != UsbDescriptorRead.WaitingForPermission && it?.read != UsbDescriptorRead.Reading }
@@ -51,6 +51,7 @@ internal class UsbAudioProbe(private val manager: UsbAudioRouteManager) {
 
     suspend fun probe(device: UsbAudioDeviceInfo): Result {
         val snapshot = snapshot(device, refresh = true) ?: return Result.Detached
+        if (!snapshot.hasPermission) return Result.Denied
         return when (val read = snapshot.read) {
             UsbDescriptorRead.Denied -> Result.Denied
             UsbDescriptorRead.Empty -> Result.Empty

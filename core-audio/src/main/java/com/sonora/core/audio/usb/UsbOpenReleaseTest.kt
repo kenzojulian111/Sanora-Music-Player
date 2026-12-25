@@ -57,18 +57,23 @@ internal interface UsbProbePort : Closeable {
     fun read(request: UsbControlRead): ByteArray
     fun release(number: Int)
     fun restore(number: Int)
+    fun restoreWithReport(number: Int): String { restore(number); return "" }
 }
 
 /** A single IO worker owns this session, including cancellation and detach cleanup. */
-internal class UsbProbeSession(private val port: UsbProbePort) : Closeable {
+internal class UsbProbeSession(
+    private val port: UsbProbePort, private val returnToAndroid: Boolean = false,
+) : Closeable {
     private enum class State { OPEN, CLAIMING, QUERYING, CLOSED }
     private var state = State.OPEN
     private val claimed = mutableListOf<Int>()
     private val restore = mutableListOf<Int>()
+    private var report: StringBuilder? = null
 
     fun claim(target: UsbProbeTarget, checkAttached: () -> Unit, log: StringBuilder) {
         check(state == State.OPEN)
         checkAttached()
+        report = log
         port.verifyDevice()
         state = State.CLAIMING
         val stream = target.stream.interfaceNumber
@@ -81,6 +86,9 @@ internal class UsbProbeSession(private val port: UsbProbePort) : Closeable {
             if (attached) restore += number
             port.claim(number, attached)
             claimed += number
+            // Playback hands these audio interfaces to Android even after an earlier unbound open.
+            // Probe-only sessions preserve the original binding.
+            if (!attached && returnToAndroid) restore += number
             log.appendLine("Claim IF $number · driver=${if (attached) "snd-usb-audio" else "unbound"}")
         }
         state = State.QUERYING
@@ -127,7 +135,10 @@ internal class UsbProbeSession(private val port: UsbProbePort) : Closeable {
         try {
             for (number in claimed.asReversed()) cleanup { port.release(number) }
             // Rebind AC first, after all claims are gone. AC can rebind AS itself.
-            for (number in restore.asReversed()) cleanup { port.restore(number) }
+            for (number in restore.asReversed()) cleanup {
+                val detail = port.restoreWithReport(number)
+                if (detail.isNotEmpty()) report?.appendLine(detail)
+            }
         } finally {
             cleanup { port.close() }
         }

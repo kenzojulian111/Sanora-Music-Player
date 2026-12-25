@@ -231,7 +231,7 @@ class NativeFlacPlaybackEngine(
         }
     }
 
-    private fun startOutput(revision: Long) {
+    private fun startOutput(revision: Long, resumeUsbOnly: Boolean = false) {
         val info=requireNotNull(source)
         if (revision != transportRevision.get()) throw CancellationException("Output superseded")
         // U7 overrides the Android selection before any platform stream is opened.
@@ -240,10 +240,13 @@ class NativeFlacPlaybackEngine(
         if (usb != null) {
             eqRevision = -1L
             eqSlot = null
-            signal.value = signal.value.copy(negotiation = NegotiationTrace(generation, RoutePhase.ACTIVE),
+            signal.value = signal.value.copy(negotiation = NegotiationTrace(generation, RoutePhase.STREAM_OPENING),
                 fallbackReason = null)
             return
         }
+        // A seek can lose its USB target while holding the engine lock. Only the route
+        // coordinator may reopen Android after the release and output checks complete.
+        if (resumeUsbOnly) return
         DirectUsbRuntime.requirePlatformAllowed()
         val planKey = PlanKey(profile.deviceId, info.sampleRate, info.bitsPerSample ?: 32, info.channels,
             backend, settings.locked, settings.mixerFree, forceDirect, forceShared, android.os.Build.VERSION.SDK_INT)
@@ -387,7 +390,7 @@ class NativeFlacPlaybackEngine(
             it.flushForSeek()
         }
         check(NativeEngine.nativeSeekToFrame(frame.coerceIn(0, source!!.totalSamples)) == 0) { "Native seek failed" }
-        if (playing && wasUsb && revision == transportRevision.get()) startOutput(revision)
+        if (playing && wasUsb && revision == transportRevision.get()) startOutput(revision, resumeUsbOnly = true)
         if (playing && direct != null) {
             check(NativeEngine.nativeResume() == 0)
             direct?.resumeFeeder()
@@ -477,7 +480,13 @@ class NativeFlacPlaybackEngine(
             music?.xruns ?: direct?.underruns ?: snapshot.xrunCount, snapshot.starvationCount, snapshot.decodeErrorCount,
             signal.value.fallbackReason,
             snapshot.detail + (direct?.let { "\n" + it.diagnosticsText } ?: ""),
-            signal.value.negotiation, snapshot.progress, snapshot.pipeline, sourceScheme,
+            signal.value.negotiation?.let { trace ->
+                if (music == null) trace else trace.copy(phase = when (client.streamState) {
+                    "Started" -> RoutePhase.ACTIVE
+                    "Opening" -> RoutePhase.STREAM_OPENING
+                    else -> RoutePhase.CLOSED
+                })
+            }, snapshot.progress, snapshot.pipeline, sourceScheme,
         )
         if (snapshot.state == EngineState.Error && music != null) {
             fail(UsbOutputBlocked(snapshot.detail.ifBlank { "Direct USB playback failed" }))

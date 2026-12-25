@@ -15,7 +15,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
@@ -37,7 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import com.sonora.BuildConfig
 import com.sonora.core.audio.*
 import com.sonora.core.audio.usb.DirectUsbRuntime
-import com.sonora.core.audio.usb.DirectUsbStatus
+import com.sonora.core.audio.usb.UsbAccessState
 import com.sonora.core.audio.usb.UsbAudioDeviceInfo
 import com.sonora.core.audio.usb.UsbRatePlan
 import com.sonora.core.audio.usb.capabilitySummary
@@ -45,7 +44,6 @@ import com.sonora.playback.PlaybackRuntime
 import com.sonora.playback.UsbAudioProbe
 import com.sonora.ui.*
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 // Uniform parameter scale for this page: every value/title/fact uses the
 // same modest size; only category labels stay small and the page title and
@@ -183,7 +181,12 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, onBackend: (OutputBacken
                     }
                 }
                 Column(Modifier.weight(1f)) {
-                    Text("STREAM RATE", style = MaterialTheme.typography.labelSmall, color = accent)
+                    val rateTitle = when {
+                        !signal.directUsb -> "STREAM RATE"
+                        rate == null -> "UNAVAILABLE · STREAM RATE"
+                        else -> "REPORTED · STREAM RATE"
+                    }
+                    Text(rateTitle, style = MaterialTheme.typography.labelSmall, color = accent)
                     Text(signal.fidelityLabel(), style = paramStrong)
                     Text(signal.outputName(), style = paramStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     val srcRate = signal.source?.sampleRate?.takeIf { it > 0 }
@@ -324,12 +327,15 @@ private fun OutputBackendStatus() {
 @Composable
 internal fun OutputBackendSelector(onBackend: (OutputBackend) -> Unit, showStatus: Boolean) {
     val state by PlaybackRuntime.outputBackend.collectAsStateWithLifecycle()
+    val access by DirectUsbRuntime.access.collectAsStateWithLifecycle()
+    val usbActive = access is UsbAccessState.Active
+    if (usbActive) Text("VERIFIED · User-space USB transport active", style = captionStyle, color = SonoraTokensAccent())
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
         OutputBackend.entries.forEachIndexed { index, value ->
             SegmentedButton(
                 selected = state.selectedBackend == value,
                 onClick = { onBackend(value) },
-                enabled = !state.isSwitching,
+                enabled = !state.isSwitching && !usbActive && access !is UsbAccessState.Switching,
                 shape = SegmentedButtonDefaults.itemShape(index, OutputBackend.entries.size),
             ) {
                 Text(value.label, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelSmall)
@@ -337,7 +343,7 @@ internal fun OutputBackendSelector(onBackend: (OutputBackend) -> Unit, showStatu
         }
     }
     if (showStatus) OutputBackendStatus()
-    Text(when (state.selectedBackend) {
+    if (!usbActive) Text(when (state.selectedBackend) {
         OutputBackend.Auto -> "Auto prefers AAudio (Oboe) for native playback."
         OutputBackend.AAudio -> "Use AAudio (Oboe) for native playback when supported."
         OutputBackend.DirectPcm -> "AudioTrack (PCM) offers compatibility with limited telemetry."
@@ -364,11 +370,11 @@ private fun BitPerfectEvidenceCard(signal: AudioSignalPathDiagnostics) {
 
 @Composable
 private fun UsbDescriptorPanel() {
-    val manager = PlaybackRuntime.usbRouteManager ?: return
+    val manager = PlaybackRuntime.usbRouteManager ?: return DirectUsbControls(showDetails = true)
     val probe = remember(manager) { UsbAudioProbe(manager) }
     val devices by probe.devices.collectAsStateWithLifecycle()
     val tone by manager.tone.collectAsStateWithLifecycle()
-    val direct by DirectUsbRuntime.status.collectAsStateWithLifecycle()
+    val direct by directUsbControlStatus()
     val eligible = remember(manager, devices) { devices.filter(manager::canTestTone) }
     val session by PlaybackRuntime.session.collectAsStateWithLifecycle()
     val player: Player? = session
@@ -418,19 +424,22 @@ private fun UsbDescriptorPanel() {
             } finally { pending = null }
         }
     }
-    DirectUsbControls(direct, testsRunning = pending != null || tone.active)
+    val access by DirectUsbRuntime.access.collectAsStateWithLifecycle()
+    DirectUsbControls(showDetails = true, testsRunning = pending != null || tone.active)
     GlassSurface {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("USB DAC · Diagnostics", style = paramStrong)
             Text("Stop playback, calls and recording before tests. Probe and Open/Release are silent.", style = captionStyle)
-            if (devices.isEmpty()) Text("No USB audio device connected", style = paramStyle)
-            val idle = pending == null && !tone.active && !direct.busy
+            if (devices.isEmpty()) Text("UNAVAILABLE · No USB audio device connected", style = paramStyle)
+            val idle = pending == null && !tone.active && !direct.busy && access !is UsbAccessState.Switching
             devices.forEach { device ->
-                Text(device.displayName, style = paramStyle)
-                OutlinedButton(onClick = { runProbe(device, false) }, enabled = idle,
+                Text("REPORTED · ${device.displayName}", style = paramStyle)
+                OutlinedButton(onClick = { runProbe(device, false) }, enabled = idle && device.hasPermission,
                     modifier = Modifier.fillMaxWidth()) { Text("Probe USB DAC Descriptors") }
-                OutlinedButton(onClick = { runProbe(device, true) }, enabled = idle && !playing,
-                    modifier = Modifier.fillMaxWidth()) { Text("Test Open/Release 20x") }
+                if (BuildConfig.DEBUG) {
+                    OutlinedButton(onClick = { runProbe(device, true) }, enabled = idle && !playing && device.hasPermission,
+                        modifier = Modifier.fillMaxWidth()) { Text("Test Open/Release 20x") }
+                }
                 if (BuildConfig.DEBUG && device in eligible) {
                     Text(UsbRatePlan.sweepMessage(device), style = captionStyle)
                     UsbToneControls(device.attachmentId, enabled = idle && !playing,
@@ -446,48 +455,13 @@ private fun UsbDescriptorPanel() {
                 }
             }
             if (BuildConfig.DEBUG && eligible.isEmpty() && !tone.active) {
-                Text("For the 440 Hz test, connect AB13X, tap Probe and grant USB access.", style = captionStyle)
+                Text("For the 440 Hz test, connect AB13X, tap Grant USB Access, then Probe.", style = captionStyle)
             }
             if (tone.report.isNotEmpty()) {
                 UsbCopyReport(true, copyStatus, { copyStatus = it }) { manager.tone.value.report.takeIf { it.isNotEmpty() } }
                 Text(tone.report, style = paramStyle)
             } else if (pending != null || result != null) {
                 UsbProbeReport(probe, result, probe.copyText(result), pending, copyStatus) { copyStatus = it }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DirectUsbControls(status: DirectUsbStatus, testsRunning: Boolean) {
-    var copyStatus by remember(status.sessionId, status.busy) { mutableStateOf<String?>(null) }
-    GlassSurface {
-        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("AB13X · U3 hardware reading", style = captionStyle)
-            Text("LEPAS IEM sebelum play pertama — FU 2 masih 0.0 dB", style = paramStrong, color = Color(0xFFFFCC80))
-            Text("USB gain is separate from Android volume. Each stream starts at −35 dB.", style = captionStyle)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Direct USB (UAC) · " + if (status.enabled) "ON" else "OFF", Modifier.weight(1f), style = paramStrong)
-                Switch(checked = status.enabled, onCheckedChange = { DirectUsbRuntime.setEnabled(it) },
-                    enabled = status.enabled || (!testsRunning && !status.busy))
-            }
-            Text(if (status.enabled) "With a USB DAC connected, only native FLAC at the original sample rate can play. Android mixer fallback is disabled."
-                else "Android output is enabled and may resample audio.", style = captionStyle)
-            // Replacing the slider cancels unfinished gestures from a previous DAC session.
-            androidx.compose.runtime.key(status.sessionId, status.active) {
-                Text("U7 Safe SW Gain · "+(if (status.active) status.gainDb else -35)+" dB", style = paramStyle)
-                Slider(value = if (status.active) status.gainDb.toFloat() else -35f,
-                    onValueChange = { DirectUsbRuntime.setGainDb(status.sessionId, it.roundToInt().coerceIn(-60, 0)) },
-                    valueRange = -60f..0f, enabled = status.active && status.enabled)
-            }
-            if (status.report.isNotBlank()) {
-                if (!status.busy) Text("Last USB report", style = captionStyle)
-                UsbCopyReport(true, copyStatus, { copyStatus = it }) {
-                    DirectUsbRuntime.status.value.takeIf { it.sessionId == status.sessionId }?.report
-                }
-                Text(status.report, style = paramStyle)
-            } else {
-                Text("Grant USB access to a compatible DAC. Direct USB is used for native FLAC when enabled.", style = captionStyle)
             }
         }
     }
@@ -523,7 +497,7 @@ private fun UsbToneControls(attachmentId: Long, enabled: Boolean, running: Boole
 }
 
 @Composable
-private fun UsbCopyReport(enabled: Boolean, copyStatus: String?, onCopy: (String) -> Unit, content: () -> String?) {
+internal fun UsbCopyReport(enabled: Boolean, copyStatus: String?, onCopy: (String) -> Unit, content: () -> String?) {
     val context = LocalContext.current
     TextButton(onClick = {
         val text = content() ?: return@TextButton
@@ -545,7 +519,7 @@ private fun UsbProbeReport(probe: UsbAudioProbe, result: UsbAudioProbe.Result?, 
     val message = when {
         pending != null -> pending
         result == UsbAudioProbe.Result.Detached -> "USB device detached."
-        result == UsbAudioProbe.Result.Denied -> "USB permission denied. Tap Probe to retry."
+        result == UsbAudioProbe.Result.Denied -> "USB permission denied. Tap Grant USB Access to retry."
         result == UsbAudioProbe.Result.Empty -> "The device returned no descriptors."
         result == UsbAudioProbe.Result.Failed -> "Could not read USB descriptors. Tap Probe to retry."
         result != null && report == null -> "Device changed. Probe again."
@@ -560,36 +534,20 @@ private fun UsbProbeReport(probe: UsbAudioProbe, result: UsbAudioProbe.Result?, 
 private fun UsbAudioCard() {
     val manager = PlaybackRuntime.usbRouteManager ?: return
     val devices by manager.devices.collectAsStateWithLifecycle()
-    val direct by DirectUsbRuntime.status.collectAsStateWithLifecycle()
-    val hardwareVolume by com.sonora.core.audio.usb.UsbAudioRuntime.hardwareVolumePercent.collectAsState()
-    val volumeDrag = remember { mutableStateOf(100f) }
-    androidx.compose.runtime.LaunchedEffect(hardwareVolume) { hardwareVolume?.let { volumeDrag.value = it } }
+    val access by DirectUsbRuntime.access.collectAsStateWithLifecycle()
     if (devices.isEmpty()) return
     GlassSurface {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("USB AUDIO", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("REPORTED · USB AUDIO", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             devices.forEach { device ->
                 Text(device.displayName, style = paramStrong)
                 Text(device.capabilitySummary(), style = paramStyle)
-                if (device.hasPermission && device.descriptors.hasVolumeControl && hardwareVolume != null) {
-                    Text("DAC hardware volume · ${volumeDrag.value.toInt()}%", style = captionStyle)
-                    Slider(
-                        value = volumeDrag.value,
-                        onValueChange = { volumeDrag.value = it },
-                        onValueChangeFinished = {
-                            com.sonora.core.audio.usb.UsbAudioRuntime.setHardwareVolumePercent(volumeDrag.value)
-                        },
-                        valueRange = 0f..100f,
-                    )
-                }
                 if (device.hasPermission) {
-                    Text("USB access granted · descriptors read from the device", style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else {
-                    Text("USB access not granted yet", style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    TextButton({ manager.requestPermission(device.deviceId) }, enabled = !direct.busy) {
-                        Text("Grant USB access")
-                    }
+                    Text("USB access granted", style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+            }
+            if (access is UsbAccessState.PermissionRequired || access is UsbAccessState.PermissionDenied) {
+                TextButton(onClick = { DirectUsbRuntime.grantAccess() }) { Text("Grant USB Access") }
             }
         }
     }

@@ -46,15 +46,20 @@ extern "C" JNIEXPORT jint JNICALL JNI_FN(usbReleaseAudio)(JNIEnv*, jobject, jint
     return ioctl(fd, USBDEVFS_RELEASEINTERFACE, &index) < 0 ? -errno : 0;
 }
 
-extern "C" JNIEXPORT jint JNICALL JNI_FN(usbRestoreAudio)(JNIEnv*, jobject, jint fd, jint number) {
-    // Restoring AC may already have rebound AS. Never replace an intervening owner.
-    int current = driver(fd, number);
-    if (current != 0) return current == 1 ? 0 : current;
-    usbdevfs_ioctl request{};
-    request.ifno = number;
-    request.ioctl_code = USBDEVFS_CONNECT;
-    const int rc = ioctl(fd, USBDEVFS_IOCTL, &request);
-    if (rc < 0 && errno != EBUSY) return -errno;
-    current = driver(fd, number);
-    return current == 1 ? 0 : (current == 0 ? -ENXIO : current);
+extern "C" JNIEXPORT jintArray JNICALL JNI_FN(usbRestoreAudio)(JNIEnv* env, jobject, jint fd, jint number) {
+    // Rebinding AC can restore AS. Never replace another owner. Preserve the
+    // CONNECT result independently from the binding verified by GETDRIVER.
+    const int before = driver(fd, number);
+    int connect = 0, after = before;
+    if (before == 0) {
+        usbdevfs_ioctl request{};
+        request.ifno = number;
+        request.ioctl_code = USBDEVFS_CONNECT;
+        if (ioctl(fd, USBDEVFS_IOCTL, &request) < 0) connect = -errno;
+        after = driver(fd, number);
+    }
+    const jint values[] = {before, connect, after};
+    auto result = env->NewIntArray(3);
+    if (result) env->SetIntArrayRegion(result, 0, 3, values);
+    return result;
 }

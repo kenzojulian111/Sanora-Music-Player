@@ -17,6 +17,13 @@ import org.mockito.Mockito.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class EngineCoordinatorTest {
+    @Test fun openingUsbDoesNotAdvertiseAnActiveBackend() {
+        val client = ClientStreamInfo(DIRECT_USB_BACKEND, actualRate = 48000, streamState = "Opening")
+        assertNull(AudioSignalPathDiagnostics(clientStream = client).openBackend())
+        assertEquals(DIRECT_USB_BACKEND,
+            AudioSignalPathDiagnostics(clientStream = client.copy(streamState = "Started")).openBackend())
+    }
+
     @Test fun repeatedUsbEventsReopenOnceAtCurrentHead() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         mockStatic(Log::class.java).use {
@@ -161,6 +168,18 @@ class EngineCoordinatorTest {
         }
     }
 
+    @Test fun handoverRequiresTheSameAttachmentAndSingleSelectedUsbMediaOutput() {
+        val device = listOf(7L)
+        val outputs = listOf(123)
+        assertTrue(usbMediaRouteConfirmed(7, device, outputs, 123))
+        assertFalse(usbMediaRouteConfirmed(7, device, outputs, 1)) // speaker or Bluetooth selected
+        assertFalse(usbMediaRouteConfirmed(7, device, outputs, null))
+        assertFalse(usbMediaRouteConfirmed(7, listOf(8L), outputs, 123)) // different attachment
+        assertFalse(usbMediaRouteConfirmed(7, listOf(7L, 8L), outputs, 123))
+        assertFalse(usbMediaRouteConfirmed(7, device, listOf(123, 124), 123))
+        assertFalse(usbMediaRouteConfirmed(null, emptyList(), emptyList(), null))
+    }
+
     @Test fun directUsbEligibilityChangesResumeOnceAndIgnoreClaimAndRestoreCallbacks() {
         val usb = FrameEngine()
         val restored = FrameEngine()
@@ -211,10 +230,15 @@ class EngineCoordinatorTest {
                 `when`(uri.lastPathSegment).thenReturn("track.mp3")
                 for (scheme in listOf("content", "ytm", "addon", "drive")) {
                     `when`(uri.scheme).thenReturn(scheme)
-                    val result = coordinator.openTrack(uri, forceMedia3 = false, isMusicVideo = scheme == "ytm")
+                    val result = coordinator.openTrack(uri, forceMedia3 = false, isMusicVideo = false)
                     assertEquals("USB only", result.exceptionOrNull()?.message)
                     assertEquals(EngineState.Error, coordinator.state.value)
                 }
+                // Only the music video tab can pass through to Media3 on this route.
+                `when`(uri.scheme).thenReturn("ytm")
+                `when`(uri.pathSegments).thenReturn(emptyList())
+                val video = coordinator.openTrack(uri, forceMedia3 = true, isMusicVideo = true)
+                assertEquals("Invalid YouTube Music track", video.exceptionOrNull()?.message)
                 assertTrue(created.isEmpty())
                 flac = true
                 `when`(uri.scheme).thenReturn("content")
@@ -261,6 +285,34 @@ class EngineCoordinatorTest {
                 assertEquals(1, bridge.closes)
                 assertEquals(EngineState.Error, coordinator.state.value)
             } finally { watch.cancel(); coordinator.release(); Dispatchers.resetMain() }
+        }
+    }
+
+    @Test fun enablingUsbOnForcedMedia3FlacKeepsThePositionAcrossGrant() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        mockStatic(Log::class.java).use {
+            val targets = MutableStateFlow<Long?>(null)
+            val engines = mutableListOf<FakeEngine>()
+            val coordinator = EngineCoordinator(mock(Context::class.java), backgroundScope,
+                createEngine = { FakeEngine({}).also(engines::add) }, flacProbe = { true },
+                requiresDirect = { targets.value != null })
+            val watcher = coordinator.watchDirectUsb(targets) { false }
+            try {
+                coordinator.openTrack(mock(Uri::class.java), forceMedia3 = true).getOrThrow()
+                assertEquals(ActiveEngineType.MEDIA3_FALLBACK, coordinator.activeEngineType.value)
+                coordinator.seekToMs(7300).getOrThrow()
+                coordinator.play()
+                runCurrent()
+                targets.value = -7L
+                runCurrent()
+                assertEquals(EngineState.Paused, engines.single().playbackState.value)
+                targets.value = 7L
+                runCurrent()
+                assertEquals(ActiveEngineType.NATIVE_FLAC, coordinator.activeEngineType.value)
+                assertEquals(1, engines.first().closes)
+                assertEquals(listOf(7300L), engines.last().seeks)
+                assertEquals(1, engines.last().plays)
+            } finally { watcher.cancel(); coordinator.release(); Dispatchers.resetMain() }
         }
     }
 

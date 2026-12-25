@@ -301,10 +301,22 @@ void testMusicRenderer() {
     ramp(0.5 + (0.0005 - 0.5) / 960, 0.0005);
     db = -35;
     ramp(0.0005 + (initial - 0.0005) / 960, initial);
+    using namespace sonora::uac;
+    check(safeUsbTrim(1) == -35 && safeUsbTrim(-61) == -35 && safeUsbTrim(kUsbMute) == kUsbMute,
+          "invalid gains cannot reach unity");
+    db = kUsbMute;
+    ramp(initial - initial / 960, 0);
+    std::fill_n(buffer, sizeof(buffer), uint8_t{0xA5});
+    check(music->renderPacket(buffer) == 192 && std::all_of(buffer, buffer + 192, [](uint8_t b) { return !b; }),
+          "true software mute packs digital silence");
+    db = 0;
+    ramp(0.5 / 960, 0.5);
+    db = -35;
+    ramp(0.5 + (initial - 0.5) / 960, initial);
     music->requestStop();
     music->requestStop();
     ramp(initial, 0);
-    check(music->done() && music->renderedSourceFrames() == 4800, "stop drains exactly 20 ms");
+    check(music->done() && music->renderedSourceFrames() == 4800 + 61 * 48, "stop drains exactly 20 ms");
 
     dsp.configure(32, 2, 4, false, 1, 48000);
     music = create();
@@ -414,7 +426,7 @@ void testToneDurationAndStop() {
 // Simulate a serial Full-Speed bus. Time only advances during bounded polls.
 struct FakeBus {
     enum Event { Normal, Stop, StopBeforeSubmit, Detach, PartialPrime, Stuck, LateReap,
-                 Underrun, UrbError, ReapError, DiscardRace } event;
+                 Underrun, UrbError, ReapError, DiscardRace, ClockLimit } event;
     struct Slot {
         uint8_t data[8 * 192];
         int packets = 0, due = 0;
@@ -427,7 +439,11 @@ struct FakeBus {
         ToneGenerator tone;
         return sonora::uac::runToneQueue(*this, tone, stats);
     }
-    int nowMs() const { return now; }
+    int64_t nowMs() const {
+        constexpr int64_t epoch = 3000000000LL;
+        const int64_t delay = event == ClockLimit && now >= 8 ? std::numeric_limits<int>::max() : 0;
+        return epoch + now + delay;
+    }
     uint8_t* buffer(int i) {
         check(i >= 0 && i < 8 && !slots[i].packets, "never overwrite a pending URB");
         if (event == StopBeforeSubmit) stats.stop = 1;
@@ -435,7 +451,10 @@ struct FakeBus {
     }
     int submit(int i, int count) {
         check(!discards && count >= 1 && count <= 8, "valid URB submitted before teardown");
-        if (event == PartialPrime && stats.submitted == 3) return -EIO;
+        if (event == PartialPrime && stats.submitted == 3) {
+            now += 3;  // A delayed, failed submit must leave the preceding timestamp unchanged.
+            return -EIO;
+        }
         slots[i].packets = count;
         slots[i].due = tail += count;
         return 0;
@@ -487,24 +506,35 @@ void testToneQueue() {
     check(normal.run() == 0 && normal.now == 60000 && normal.stats.elapsedMs == 60000, "60 s on bus");
     check(normal.stats.submitted == 7500 && normal.stats.completed == 7500 && normal.stats.pending == 0 &&
           !normal.stats.errors && !normal.stats.xruns && !normal.discards, "drain all 7500 URBs");
+    check(normal.stats.lastSubmitMs == 59936 && normal.stats.lastCompleteMs == 60000,
+          "timestamps use queue-relative monotonic time including the final drain");
     FakeBus stop{FakeBus::Stop};
     check(stop.run() == 0 && stop.stats.elapsedMs == 84 && stop.now == 84 && !stop.discards &&
           stop.stats.completed == 11 && !stop.stats.pending, "64 ms primed plus 8+8+4 ms fade, no discard");
     stop.stats.reset();
+    check(stop.stats.lastSubmitMs == -1 && stop.stats.lastCompleteMs == -1, "reset clears both timestamps");
     stop.stats.stop = 1;
     check(stop.run() == 0 && !stop.stats.submitted && !stop.stats.elapsedMs, "stop before prime is silent");
     FakeBus early{FakeBus::StopBeforeSubmit};
     check(early.run() == 0 && !early.stats.submitted, "stop during first render stays silent");
+    check(early.stats.lastSubmitMs == -1 && early.stats.lastCompleteMs == -1, "no USB activity has no timestamp");
     FakeBus late{FakeBus::LateReap};
     check(late.run() == -ETIMEDOUT && late.stats.submitted == 8 && late.stats.completed == 1 &&
           late.stats.xruns == 1 && late.stats.underruns == 1 && late.discards == 7,
           "worker resumed after queue starvation must not restart at steady gain");
+    check(late.stats.lastSubmitMs == 0 && late.stats.lastCompleteMs == 108 && late.stats.elapsedMs == 8,
+          "late completion time differs from the amount of delivered audio");
+    FakeBus limit{FakeBus::ClockLimit};
+    check(limit.run() == -ETIMEDOUT && limit.stats.lastCompleteMs == std::numeric_limits<int>::max(),
+          "completion timestamp saturates before narrowing to the JNI integer");
     FakeBus detach{FakeBus::Detach};
     check(detach.run() == -ENODEV && detach.discards == 7 && detach.stats.cancelled == 7 &&
           detach.stats.completed == 1 && detach.stats.elapsedMs == 8 && !detach.stats.pending, "abort on detach");
     FakeBus partial{FakeBus::PartialPrime};
     check(partial.run() == -EIO && partial.discards == 3 && partial.stats.cancelled == 3 &&
           partial.stats.errors == 1 && !partial.stats.pending, "submit failure cancels only primed URBs");
+    check(partial.stats.lastSubmitMs == 0 && partial.stats.lastCompleteMs == -1,
+          "failed submit and cancelled reaps do not advance timestamps");
     FakeBus stuck{FakeBus::Stuck};
     check(stuck.run() == -ETIMEDOUT && stuck.now == 450 && stuck.discards == 8 && stuck.stats.pending == 8 &&
           stuck.stats.discardError == -EPERM && !stuck.stats.cancelled && stuck.stats.xruns == 1 &&
@@ -513,9 +543,11 @@ void testToneQueue() {
     check(underrun.run() == -EIO && underrun.stats.errors == 1 && underrun.stats.xruns == 1 &&
           underrun.stats.underruns == 1 && underrun.stats.cancelled == 7 && !underrun.stats.elapsedMs,
           "underrun excludes failed URB from elapsed time");
+    check(underrun.stats.lastCompleteMs == -1, "short audio packet is not a successful completion");
     FakeBus failedUrb{FakeBus::UrbError};
     check(failedUrb.run() == -EPIPE && failedUrb.stats.errors == 1 && !failedUrb.stats.underruns &&
           failedUrb.stats.cancelled == 7 && !failedUrb.stats.pending, "preserve URB error code");
+    check(failedUrb.stats.lastCompleteMs == -1, "failed URB does not publish a completion timestamp");
     FakeBus failure{FakeBus::ReapError};
     check(failure.run() == -EIO && failure.stats.errors == 1 && failure.stats.cancelled == 8 &&
           !failure.stats.pending, "failed reap teardown");
@@ -633,6 +665,8 @@ void checkMusicQueue(int rate, PacketSpeed speed, int subslot, uint32_t length, 
     check(feed.head == io.expectedHead && !stats.errors && !stats.xruns && !stats.pending,
           "music reaped clock and queue accounting");
     check(io.mixed == (rate % io.cadence != 0), "fractional wire lengths");
+    check(stats.lastSubmitMs >= 0 && stats.lastSubmitMs <= stats.lastCompleteMs && stats.lastCompleteMs == io.nowMs(),
+          "music publishes queue-relative times on completion and stop");
     if (signal == 2) {
         check(result == -ENODEV && stats.completed == 1 && stats.cancelled == 15 && stats.elapsedMs == 8 &&
               feed.head < feed.renderedSourceFrames(), "unplug excludes all cancelled frames");

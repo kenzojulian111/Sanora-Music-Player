@@ -39,7 +39,7 @@ internal object NativeEngine {
  external fun usbAudioDriver(fd: Int, number: Int): Int
  external fun usbClaimAudio(fd: Int, number: Int, detachAudio: Boolean): Int
  external fun usbReleaseAudio(fd: Int, number: Int): Int
- external fun usbRestoreAudio(fd: Int, number: Int): Int
+ external fun usbRestoreAudio(fd: Int, number: Int): IntArray
  // U4 test and U7 music use one queue under a shared USB lease. Only usbToneRun generates the test tone.
  external fun usbToneReset()
  external fun usbToneRun(fd: Int, gainDb: Int): Int
@@ -47,7 +47,7 @@ internal object NativeEngine {
  external fun usbMusicAbortDrain()
  external fun usbToneStats(): IntArray
  external fun usbMusicPrepare(session: Long, endpoint: Int, highSpeed: Boolean, interval: Int,
-     maxPacketSize: Int, rate: Int, subslot: Int, bits: Int, replayGain: Double): Boolean
+     maxPacketSize: Int, rate: Int, subslot: Int, bits: Int, replayGain: Double, trimDb: Int): Boolean
  external fun usbMusicRun(session: Long, fd: Int): Int
  external fun usbMusicGain(db: Int)
  external fun usbMusicFinish(session: Long)

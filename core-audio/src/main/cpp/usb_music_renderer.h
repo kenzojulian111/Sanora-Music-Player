@@ -11,6 +11,12 @@
 
 namespace sonora::uac {
 
+// Separate from finite dB values. A software mute must pack exact zeros.
+constexpr int kUsbMute = -1000;
+constexpr int safeUsbTrim(int value) {
+    return value == kUsbMute || (value >= -60 && value <= 0) ? value : -35;
+}
+
 // Allocate once on the heap before entering the USB loop. One worker owns the
 // source, DSP and packet clock. Only the requested software gain is shared.
 template<class Source>
@@ -89,7 +95,12 @@ public:
             starved_ = false;
         }
         const double requested = requestedGain();
-        if (requested != target_) {
+        if (requested == 0 && !playing_) {
+            // During starvation no samples advance gainLeft_. The next
+            // source frame must remain silent even after a prolonged gap.
+            gain_ = target_ = 0;
+            gainLeft_ = 0;
+        } else if (requested != target_) {
             target_ = requested;
             gainStep_ = (target_ - gain_) / ramp_;
             gainLeft_ = ramp_;
@@ -146,6 +157,7 @@ private:
 
     double requestedGain() const {
         const int db = gainDb_.load(std::memory_order_relaxed);
+        if (db == kUsbMute) return 0;
         return gains_[db > 0 ? 35 : -std::max(-60, db)];
     }
 

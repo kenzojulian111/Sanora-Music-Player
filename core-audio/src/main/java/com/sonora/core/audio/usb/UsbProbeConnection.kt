@@ -89,6 +89,23 @@ internal class UsbFdMonitor(private val path: String) {
     }
 }
 
+internal fun usbRestoreReport(number: Int, results: IntArray): String {
+    val (before, connect, after) = results
+    val action = when {
+        before != 0 -> "not needed"
+        connect < 0 -> "errno=" + -connect
+        else -> "OK"
+    }
+    val driver = when {
+        after == 1 -> "snd-usb-audio verified"
+        after == 0 -> "unbound"
+        else -> "errno=" + -after
+    }
+    val report = "Restore IF $number · USBDEVFS_CONNECT $action · GETDRIVER $driver"
+    check(after == 1) { report }
+    return report
+}
+
 /** All operations are synchronous on the session worker. Only Android closes the FD. */
 internal class UsbProbeConnection(
     private val connection: UsbDeviceConnection,
@@ -134,6 +151,7 @@ internal class UsbProbeConnection(
     }
 
     override fun release(number: Int) = checked(NativeEngine.usbReleaseAudio(fd, number), "Release", number)
-    override fun restore(number: Int) = checked(NativeEngine.usbRestoreAudio(fd, number), "Restore snd-usb-audio", number)
+    override fun restore(number: Int) { restoreWithReport(number) }
+    override fun restoreWithReport(number: Int) = usbRestoreReport(number, NativeEngine.usbRestoreAudio(fd, number))
     override fun close() = connection.closeWithTrace(trace, closeReason())
 }

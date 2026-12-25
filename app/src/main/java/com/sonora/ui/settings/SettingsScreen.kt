@@ -22,6 +22,7 @@ import com.sonora.player.SonoraSettings
 import com.sonora.player.OfflineShuffleMode
 import com.sonora.ui.*
 import com.sonora.ui.library.albumKey
+import com.sonora.ui.nowplaying.DirectUsbControls
 import com.sonora.ui.nowplaying.OutputBackendSelector
 import com.sonora.ui.nowplaying.SignalPathSheet
 import com.sonora.ui.theme.SonoraAnimationSpeeds
@@ -129,6 +130,7 @@ fun SettingsScreen(
                     AddonSettings()
                 }
             }
+            if (section == "engine") item { DirectUsbControls(showDetails = false) }
             if (section == "engine") item {
                 SettingsGroup("AUDIO QUALITY & ENGINE", "Choose how SONORA opens local FLAC files.") {
                     Text("Preferred native backend", style = MaterialTheme.typography.titleSmall)

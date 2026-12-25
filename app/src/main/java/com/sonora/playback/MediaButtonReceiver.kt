@@ -20,16 +20,12 @@ import android.view.KeyEvent
 class MediaButtonReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MEDIA_BUTTON) return
-        val event = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
-        } ?: return
-        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount > 0) return
+        val event = intent.mediaKey() ?: return
+        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount > 0 || event.isLongPress ||
+            event.isCanceled || isVolumeKey(event.keyCode)) return
         val cmd = Intent(context, PlaybackService::class.java).apply {
             action = ACTION_MEDIA_BUTTON
-            putExtra(EXTRA_KEY_CODE, event.keyCode)
+            putExtra(Intent.EXTRA_KEY_EVENT, event)
             setPackage(context.packageName)
         }
         try {
@@ -48,6 +44,5 @@ class MediaButtonReceiver : BroadcastReceiver() {
     companion object {
         const val TAG = "MediaButtonReceiver"
         const val ACTION_MEDIA_BUTTON = "com.sonora.MEDIA_BUTTON"
-        const val EXTRA_KEY_CODE = "keyCode"
     }
 }

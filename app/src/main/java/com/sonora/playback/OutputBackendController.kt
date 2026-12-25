@@ -20,7 +20,8 @@ data class OutputBackendUiState(
 internal fun AudioSignalPathDiagnostics.openBackend(): String? {
     val client = clientStream
     // The JNI snapshot carries an API name even before any stream exists.
-    if ((client.actualRate ?: 0) <= 0 || client.streamState == "Closed" || client.streamState == "Stopped" || client.streamState == "Disconnected" ||
+    if ((client.actualRate ?: 0) <= 0 || client.streamState == "Opening" ||
+        client.streamState == "Closed" || client.streamState == "Stopped" || client.streamState == "Disconnected" ||
         negotiation?.phase == RoutePhase.CLOSED || negotiation?.phase == RoutePhase.FAILED) return null
     return client.backend.takeIf { it.isNotBlank() }
 }
