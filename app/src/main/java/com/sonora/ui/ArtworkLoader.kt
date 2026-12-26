@@ -165,7 +165,7 @@ internal object ArtworkLoader {
                     val canUpgrade = track.pictureOffset == null && remote != null &&
                         (rendition != remote || (size >= 180 && ytimg.matches(remote)))
                     val bitmap = if (disk == null || (disk.edge < size && canUpgrade)) {
-                        loadOriginal(resolver, track, file, size, disk, rendition) ?: return@withPermit disk
+                        loadOriginal(context, resolver, track, file, size, disk, rendition) ?: return@withPermit disk
                     } else disk
                     currentCoroutineContext().ensureActive()
                     // A failed high-resolution request must not pin the fallback
@@ -194,7 +194,7 @@ internal object ArtworkLoader {
         null
     }
 
-    private suspend fun loadOriginal(resolver: ContentResolver, track: Track, file: File,
+    private suspend fun loadOriginal(context: Context, resolver: ContentResolver, track: Track, file: File,
                                      size: Int, previous: Bitmap?, rendition: String?): Bitmap? {
         suspend fun trySource(read: suspend () -> ByteArray?): Bitmap? {
             return try {
@@ -228,7 +228,15 @@ internal object ArtworkLoader {
             }
             return trySource { fetchHttp(rawUri) }
         }
-        return trySource { resolver.openInputStream(rawUri.toUri())?.let(::readCapped) }
+        val original = trySource { resolver.openInputStream(rawUri.toUri())?.let(::readCapped) }
+        if (original != null || !rawUri.startsWith("content://")) return original
+        // An existing queue or lockscreen snapshot may still hold a retired public URI.
+        return trySource {
+            val db = com.sonora.data.LibraryDatabase.get(context)
+            val current = db.cache().download(track.uri)?.artworkUri
+                ?: db.library().trackById(track.id)?.artworkUri
+            current?.takeIf { it.startsWith("file://") }?.let { resolver.openInputStream(it.toUri())?.let(::readCapped) }
+        }
     }
 
     private inline fun decode(size: Int, read: (BitmapFactory.Options) -> Bitmap?): Bitmap? {

@@ -13,6 +13,9 @@ data class DownloadRecord(
     val title: String, val artist: String, val album: String, val durationMs: Long,
     val artworkUri: String?, val mimeType: String?, val folder: String, val completedAt: Long,
 ) {
+    fun indexed(track: Track) = track.copy(id = trackId, uri = uri, isDownloaded = true,
+        artworkUri = artworkUri?.takeIf { it.isNotBlank() } ?: track.artworkUri)
+
     fun track() = Track(trackId, uri, title, artist, album, durationMs, mimeType, artworkUri,
         folder = folder, isDownloaded = true)
 }
@@ -37,6 +40,14 @@ abstract class AppCacheDao {
     @Query("SELECT * FROM download_records WHERE $SAVED_URI") abstract suspend fun downloads(): List<DownloadRecord>
     @Query("SELECT * FROM download_records WHERE videoId = :videoId AND $SAVED_URI ORDER BY completedAt DESC LIMIT 1")
     abstract suspend fun downloadForVideo(videoId: String): DownloadRecord?
+    @Query("SELECT * FROM download_records WHERE uri = :uri")
+    abstract suspend fun download(uri: String): DownloadRecord?
+    @Query("UPDATE tracks SET artworkUri = :art WHERE uri IN (:uris)")
+    abstract suspend fun setDownloadArt(uris: List<String>, art: String)
+    @Query("UPDATE playback_events SET artworkUri = :art WHERE artworkUri = :old")
+    abstract suspend fun replaceHistoryArt(old: String, art: String)
+    @Query("SELECT COUNT(*) FROM download_records WHERE artworkUri = :art")
+    abstract suspend fun artworkReferences(art: String): Int
     @Upsert abstract suspend fun putDownload(record: DownloadRecord)
     @Query("DELETE FROM download_records WHERE uri = :uri") abstract suspend fun removeDownload(uri: String)
     @Query("SELECT * FROM ytm_playlist_cache WHERE accountKey = :account ORDER BY title COLLATE NOCASE")
@@ -59,6 +70,6 @@ abstract class AppCacheDao {
 fun downloadedTracks(tracks: List<Track>, records: List<DownloadRecord>): List<Track> {
     val byUri = tracks.associateBy { it.uri }
     return records.filter { it.uri.isNotBlank() }.distinctBy { it.uri }.map { record ->
-        (byUri[record.uri] ?: record.track()).copy(isDownloaded = true)
+        byUri[record.uri]?.let(record::indexed) ?: record.track()
     }
 }

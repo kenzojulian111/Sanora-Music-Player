@@ -358,7 +358,7 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
     val local = rows.sortedBy { row -> if(byUri[row.uri]?.trackId==row.id) 0 else 1 }.map { row ->
         val record = byUri[row.uri]
         if(record == null) row.track().copy(isDownloaded=false)
-        else row.track().copy(id=record.trackId,uri=record.uri,isDownloaded=true)
+        else record.indexed(row.track())
     }.distinctBy { it.uri to it.startFrame }
     val indexed = local.mapTo(hashSetOf()) { it.uri }
     val tracks = local + records.filterNot { it.uri in indexed }.map { it.track() }

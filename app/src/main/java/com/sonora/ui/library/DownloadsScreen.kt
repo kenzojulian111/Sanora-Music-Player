@@ -22,7 +22,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.room.withTransaction
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sonora.data.DownloadState
 import com.sonora.data.DownloadStage
@@ -48,6 +47,7 @@ fun DownloadsScreen(
 ) {
     val context = LocalContext.current.applicationContext
     val tracker = remember(context) { DownloadTracker.get(context) }
+    val artworkIssues by tracker.artworkIssues.collectAsStateWithLifecycle()
     val downloads by tracker.downloads.collectAsStateWithLifecycle(emptyMap())
     val db = remember(context) { LibraryDatabase.get(context) }
     val completedTracks by remember(db) {
@@ -72,16 +72,7 @@ fun DownloadsScreen(
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) {
-                        val uri = android.net.Uri.parse(target.uri)
-                        val aliases = com.sonora.data.downloadUriAliases(context, target.uri).toList()
-                        val removed = if (android.provider.DocumentsContract.isDocumentUri(context, uri))
-                            android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri)
-                        else context.contentResolver.delete(uri, null, null) > 0
-                        check(removed) { "Cannot delete this file. Check folder access." }
-                        db.withTransaction {
-                            db.cache().removeDownload(target.uri)
-                            db.library().remove(db.cache().indexedIds(aliases))
-                        }
+                        com.sonora.data.deleteDownload(context, target.uri)
                     }
                 } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
                 catch (e: Exception) { deleteError = e.message }
@@ -99,6 +90,10 @@ fun DownloadsScreen(
             contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 16.dp, bottom = LocalDockClearance.current),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
             item { DownloadStorageCard(folders) }
+            if (artworkIssues.isNotEmpty()) {
+                item { Text("Could not clean up ${artworkIssues.size} old covers. Check folder access and review these locations.") }
+                items(artworkIssues.toList()) { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
             deleteError?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
             if (visibleJobs.isNotEmpty()) item { Text("Active downloads", style = MaterialTheme.typography.titleMedium) }
             items(visibleJobs, key = { "job:" + it.videoId }) { download ->

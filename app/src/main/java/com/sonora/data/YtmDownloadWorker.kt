@@ -28,6 +28,7 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.sonora.ytm.YtmStreamResolver
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -54,6 +55,7 @@ class YtmDownloadWorker(context: Context, params: WorkerParameters) : CoroutineW
         var outputUri: Uri? = null
         var bytesWritten = 0L
         var committed = false
+        var artwork: java.io.File? = null
         val temporary = java.io.File.createTempFile("sonora-download-", ".source", applicationContext.cacheDir)
         val opus = java.io.File.createTempFile("sonora-download-", ".opus", applicationContext.cacheDir)
         try {
@@ -135,18 +137,23 @@ class YtmDownloadWorker(context: Context, params: WorkerParameters) : CoroutineW
             if (treeUri == null && Build.VERSION.SDK_INT >= 29) {
                 applicationContext.contentResolver.update(outputUri, ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }, null, null)
             }
-            val artworkUri = downloadArtwork(client, artUrl, treeUri, videoId)
+            artwork = downloadArtwork(client, artUrl, outputUri.toString())
+            val artworkUri = artwork?.let { Uri.fromFile(it) }
             val id = if (treeUri == null) outputUri.lastPathSegment.orEmpty() else outputUri.toString()
             val track = Track(id, outputUri.toString(), title, artist, album, inputData.getLong(KEY_DURATION, 0L), mime,
                 artworkUri?.toString(), folder = treeUri?.toString() ?: DownloadStorage.RELATIVE_PATH.trimEnd('/'), fileSize = bytesWritten,
                 genre = inputData.getString(KEY_GENRE).orEmpty(), isDownloaded = true)
             val db = LibraryDatabase.get(applicationContext)
-            db.withTransaction {
-                db.library().put(listOf(TrackEntity.from(track)))
-                db.cache().putDownload(DownloadRecord(track.uri, videoId, track.id, title, artist, album,
-                    track.durationMs, track.artworkUri, mime, track.folder, System.currentTimeMillis()))
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            // Cancellation must not discard files once Room has committed their URIs.
+            withContext(NonCancellable) {
+                db.withTransaction {
+                    db.library().put(listOf(TrackEntity.from(track)))
+                    db.cache().putDownload(DownloadRecord(track.uri, videoId, track.id, title, artist, album,
+                        track.durationMs, track.artworkUri, mime, track.folder, System.currentTimeMillis()))
+                }
+                committed = true
             }
-            committed = true
             setProgress(workDataOf(
                 KEY_DOWNLOAD_STAGE to "COMPLETED",
                 KEY_DOWNLOAD_PROGRESS to 100,
@@ -164,6 +171,7 @@ class YtmDownloadWorker(context: Context, params: WorkerParameters) : CoroutineW
             if (committed) Result.success(workDataOf(KEY_URI to outputUri.toString(), KEY_PROGRESS to 100))
             else Result.failure(workDataOf(KEY_ERROR to (error.message ?: "Download failed").take(300)))
         } finally {
+            if (!committed) artwork?.delete()
             temporary.delete(); opus.delete()
         }
     }
@@ -213,37 +221,18 @@ class YtmDownloadWorker(context: Context, params: WorkerParameters) : CoroutineW
         }
     }
 
-    private fun downloadArtwork(client: OkHttpClient, url: String, tree: Uri?, id: String): Uri? {
+    private fun downloadArtwork(client: OkHttpClient, url: String, audioUri: String): java.io.File? {
         if (url.isBlank()) return null
-        return runCatching {
+        return try {
             client.newCall(Request.Builder().url(url).get().build()).execute().use { response ->
                 if (!response.isSuccessful) return null
                 val body = response.body ?: return null
-                if (body.contentLength() > 8 * 1024 * 1024) return null
-                val name = "cover-$id.jpg"
-                val uri = if (tree == null) {
-                    val values = ContentValues().apply {
-                        put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                        if (Build.VERSION.SDK_INT >= 29) {
-                            put(MediaStore.Images.Media.RELATIVE_PATH, DownloadStorage.RELATIVE_PATH)
-                            put(MediaStore.Images.Media.IS_PENDING, 1)
-                        }
-                    }
-                    applicationContext.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                } else {
-                    val root = DocumentFile.fromTreeUri(applicationContext, tree) ?: return null
-                    val folder = root
-                    folder.createFile("image/jpeg", name)?.uri
-                } ?: return null
-                applicationContext.contentResolver.openOutputStream(uri, "w")?.use { body.byteStream().copyTo(it) }
-                    ?: return null
-                if (tree == null && Build.VERSION.SDK_INT >= 29) {
-                    applicationContext.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
-                }
-                uri
+                DownloadArtwork(applicationContext.filesDir).save(audioUri, body.byteStream(), body.contentLength())
             }
-        }.getOrNull()
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not save download artwork", e)
+            null
+        }
     }
 
     private fun foregroundInfo(message: String, ongoing: Boolean): ForegroundInfo {

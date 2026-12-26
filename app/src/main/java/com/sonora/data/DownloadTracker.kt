@@ -104,11 +104,16 @@ class DownloadTracker private constructor(context: Context) {
         }
     }.flowOn(Dispatchers.IO)
 
+    internal val artworkIssues = kotlinx.coroutines.flow.MutableStateFlow(emptySet<String>())
+
     init {
         scope.launch {
             try { recoverDownloadRegistry(app) }
             catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
             catch (e: Exception) { android.util.Log.w("SonoraDownload", "Could not recover old download registry", e) }
+            try { artworkIssues.value = migrateDownloadArtwork(app) }
+            catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (e: Exception) { android.util.Log.w("SonoraDownload", "Could not migrate download covers", e) }
         }
     }
 
