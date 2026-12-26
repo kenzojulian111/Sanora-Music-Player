@@ -31,7 +31,6 @@ data class YtmLibraryUiState(val liked: List<YtmSong> = emptyList(),val playlist
 data class YtmExploreUiState(val sections: List<com.sonora.ytm.YtmMoodSection> = emptyList(),val loading: Boolean=false)
 data class AddonSearchUiState(val loading: Boolean=false,val songs: List<com.sonora.addon.AddonSong> = emptyList(),val error: String?=null)
 data class DriveSearchUiState(val driveId: String?=null,val folderId: String?=null,val folderFiles: List<com.sonora.playback.DriveFile> = emptyList(),val folderLoading: Boolean=false,val folderError: String?=null)
-data class UpdateInfo(val tag: String,val url: String)
 
 class PlayerViewModel(application: Application): AndroidViewModel(application) {
  private val scanner=FlacLibraryScanner(application)
@@ -121,25 +120,6 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
   }
   if(rows.isNotEmpty()) dao.put(rows)
   android.util.Log.i("SonoraDrive","drive index files=${files.size} added=${rows.size}")
- }
- // In-app update notice: checked at most daily against the public GitHub
- // latest release. Updating in place keeps data and sign-ins untouched.
- val updateAvailable=MutableStateFlow<UpdateInfo?>(null)
- private val updatePrefs by lazy { getApplication<android.app.Application>().getSharedPreferences("app_update",android.content.Context.MODE_PRIVATE) }
- fun checkForUpdate(force: Boolean=false) {
-  viewModelScope.launch(Dispatchers.IO) {
-   val now=System.currentTimeMillis()
-   if(!force && now-updatePrefs.getLong("lastCheckAt",0L) < 24*60*60*1000L) return@launch
-   updatePrefs.edit().putLong("lastCheckAt",now).apply()
-   val latest=com.sonora.data.UpdateChecker.fetchLatest() ?: return@launch
-   if(com.sonora.data.UpdateChecker.isNewer(latest.tag,com.sonora.BuildConfig.VERSION_NAME) && latest.tag!=updatePrefs.getString("dismissedTag","")) {
-    updateAvailable.value=UpdateInfo(latest.tag,latest.url)
-   }
-  }
- }
- fun dismissUpdate() {
-  updateAvailable.value?.let { updatePrefs.edit().putString("dismissedTag",it.tag).apply() }
-  updateAvailable.value=null
  }
  private val mutableYtmHome=MutableStateFlow(YtmHomeUiState())
  val ytmHome=mutableYtmHome.asStateFlow()
@@ -409,7 +389,6 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
    }
   }
   scheduleInitialScanIfNeeded()
-  checkForUpdate()
   // StateFlow emits once on startup and again on every account change.
   // Home and Explore fetch their feeds only when the tab becomes visible.
   viewModelScope.launch {YtmAuthStore.changes.collectLatest {refreshYtmLibrary()}}

@@ -35,8 +35,10 @@ internal enum class SettingsPage(
     Lockscreen(SettingsGroup.Appearance, Symbol.Lock, "Lockscreen Player", "Picture Disc & wake options",
         "lock screen vinyl tile overlay permission display over apps"),
     Performance(SettingsGroup.Appearance, Symbol.Refresh, "Performance", "Refresh rate & rendering",
-        "high performance mode display hz fps frame time GPU reduced effects quality ultra balanced"),
+        "refresh rate high performance mode display hz fps frame time GPU reduced effects quality ultra balanced"),
     Language(SettingsGroup.Appearance, Symbol.Globe, "Language", "English", "locale system language formatting Android"),
+    Updates(SettingsGroup.About, Symbol.Download, "Software Update", "Version " + com.sonora.BuildConfig.VERSION_NAME,
+        "check for updates auto-check version releases"),
     GitHub(SettingsGroup.About, Symbol.Globe, "GitHub", "SONORA source code", "repository project releases"),
     Licenses(SettingsGroup.About, Symbol.Info, "Licenses & Credits", "Open source software", "libFLAC Oboe AutoEq GPL MIT"),
 }

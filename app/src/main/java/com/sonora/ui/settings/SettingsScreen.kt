@@ -39,6 +39,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sonora.BuildConfig
+import com.sonora.R
+import androidx.compose.ui.res.stringResource
 import com.sonora.audio.HardwareAudioProfiler
 import com.sonora.audio.HardwareDeviceClass
 import com.sonora.core.audio.AudioSignalPathDiagnostics
@@ -121,7 +123,7 @@ fun SettingsScreen(
                 Box(Modifier.background(panel, CircleShape).border(1.dp, hairline, CircleShape)) {
                     SymbolButton(Symbol.Back, "Back", ::back)
                 }
-                Text(screen?.title ?: "Settings", Modifier.weight(1f), fontWeight = FontWeight.SemiBold,
+                Text(if (screen == SettingsPage.Updates) stringResource(R.string.upd_title) else screen?.title ?: "Settings", Modifier.weight(1f), fontWeight = FontWeight.SemiBold,
                     style = if (screen == null) MaterialTheme.typography.headlineLarge else
                         MaterialTheme.typography.headlineSmall.copy(fontSize = if (screen == SettingsPage.Services) 23.sp else MaterialTheme.typography.headlineSmall.fontSize),
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -169,6 +171,7 @@ fun SettingsScreen(
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(18.dp, 10.dp, 18.dp, LocalDockClearance.current + 24.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     when (screen) {
+                        SettingsPage.Updates -> item { com.sonora.ui.update.UpdateSettings() }
                         SettingsPage.Services -> item {
                             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                                 ConnectedServices(profileName, profileAvatar, profileHandle, onProfile)
@@ -430,8 +433,9 @@ private fun SettingsRow(page: SettingsPage, signal: AudioSignalPathDiagnostics, 
             Glyph(page.symbol, Modifier.size(19.dp))
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(page.title, style = MaterialTheme.typography.titleSmall)
+            Text(if (page == SettingsPage.Updates) stringResource(R.string.upd_title) else page.title, style = MaterialTheme.typography.titleSmall)
             val subtitle = when (page) {
+                SettingsPage.Updates -> stringResource(R.string.upd_version, BuildConfig.VERSION_NAME)
                 SettingsPage.Replay -> identity.ifBlank { page.subtitle }
                 SettingsPage.Output -> if (output == null) page.subtitle else signal.outputName()
                 SettingsPage.BitPerfect -> if (device == null) "Play local FLAC to configure this output" else page.subtitle
@@ -439,6 +443,7 @@ private fun SettingsRow(page: SettingsPage, signal: AudioSignalPathDiagnostics, 
             }
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
+        if (page == SettingsPage.Updates && com.sonora.data.SoftwareUpdates.session.release != null) BadgeText(stringResource(R.string.upd_new))
         if (page == SettingsPage.Output) {
             val usb = output == "USB isochronous" || (output != null && !signal.routeIsCandidate() &&
                 ((signal.activeDevice()?.let(HardwareAudioProfiler::classify) ?: signal.platformRoute.profile?.takeIf {

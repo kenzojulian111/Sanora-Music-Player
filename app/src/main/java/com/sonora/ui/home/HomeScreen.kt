@@ -120,23 +120,28 @@ fun HomeScreen(
     }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                val updates = com.sonora.data.SoftwareUpdates.session
+                val compact = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 390 ||
+                    androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.15f
+                val activeFilter = homeFilter != "All" && filterHidden
                 Image(androidx.compose.ui.res.painterResource(com.sonora.R.drawable.sonora_logo), null, Modifier.size(34.dp))
-                Text("SONORA", Modifier.padding(start = 7.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                if (homeFilter != "All" && filterHidden) {
+                if (!activeFilter && (updates.release == null || !compact))
+                    Text("SONORA", Modifier.padding(start = 7.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                if (activeFilter) {
                     // Active-filter safety indicator: the hidden bar must never
                     // hide a non-default filter. Label reopens, × resets.
-                    Row(Modifier.padding(start = 8.dp).border(1.dp, SonoraTokens.AccentBorder, CircleShape)
+                    Row(Modifier.weight(1f).padding(start = 8.dp).border(1.dp, SonoraTokens.AccentBorder, CircleShape)
                         .padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Text(homeFilter, Modifier.clickable { scope.launch { reveal.animateTo(1f, spring(0.80f, 380f)) } }
+                        Text(homeFilter, Modifier.weight(1f, fill = false).clickable { scope.launch { reveal.animateTo(1f, spring(0.80f, 380f)) } }
                             .semantics { contentDescription = "Filter $homeFilter active. Tap to open filters" },
-                            style = MaterialTheme.typography.labelSmall, color = SonoraTokens.Accent)
+                            style = MaterialTheme.typography.labelSmall, color = SonoraTokens.Accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("×", Modifier.clickable { homeFilter = "All" }.padding(horizontal = 4.dp)
                             .semantics { contentDescription = "Reset filter to All" },
                             style = MaterialTheme.typography.labelMedium, color = SonoraTokens.Accent)
                     }
                 }
-                Spacer(Modifier.weight(1f))
+                if (!activeFilter) Spacer(Modifier.weight(1f))
                 Surface(
                     onClick = onWrapped,
                     shape = CircleShape,
@@ -153,6 +158,16 @@ fun HomeScreen(
                     }
                 }
                 Spacer(Modifier.width(8.dp))
+                if (updates.release != null) {
+                    val updateLabel = androidx.compose.ui.res.stringResource(com.sonora.R.string.upd_title)
+                    IconButton({ updates.visible = true }, Modifier.size(40.dp).semantics { contentDescription = updateLabel }) {
+                        Box(Modifier.size(32.dp).background(Color(0x19EAC88A), CircleShape)
+                            .border(1.dp, Color(0x44EAC88A), CircleShape), contentAlignment = Alignment.Center) {
+                            CompositionLocalProvider(LocalContentColor provides Color(0xFFEAC88A)) { Glyph(Symbol.Download, Modifier.size(17.dp)) }
+                        }
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
                 IconButton(onProfile, Modifier.size(42.dp)) { ProfileAvatar(profileAvatar, Modifier.size(38.dp)) }
             }
         // Pull-to-reveal slot: height is measured from reveal in the layout

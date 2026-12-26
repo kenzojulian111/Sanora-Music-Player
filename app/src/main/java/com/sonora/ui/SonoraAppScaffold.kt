@@ -7,8 +7,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.core.content.edit
-import androidx.core.net.toUri
-import android.content.Intent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -143,8 +141,6 @@ fun SonoraAppScaffold(
     ytmExplore: StateFlow<YtmExploreUiState> = MutableStateFlow(YtmExploreUiState()),
     addonSearch: StateFlow<AddonSearchUiState> = MutableStateFlow(AddonSearchUiState()),
     driveSearch: StateFlow<com.sonora.player.DriveSearchUiState> = MutableStateFlow(com.sonora.player.DriveSearchUiState()),
-    updateInfo: StateFlow<com.sonora.player.UpdateInfo?> = MutableStateFlow(null),
-    onDismissUpdate: () -> Unit = {},
     onRefreshYtmHome: () -> Unit = {}, onRefreshYtmLibrary: () -> Unit = {}, onRefreshYtmExplore: () -> Unit = {},
     onLoadYtmBrowse: (String, String?) -> Unit = { _, _ -> },
     onEnqueueTrack: (Track, Boolean) -> Unit = { _, _ -> },
@@ -246,7 +242,6 @@ fun SonoraAppScaffold(
     val ytmExploreState by ytmExplore.collectAsStateWithLifecycle()
     val addonSearchState by addonSearch.collectAsStateWithLifecycle()
     val driveSearchState by driveSearch.collectAsStateWithLifecycle()
-    val pendingUpdate by updateInfo.collectAsStateWithLifecycle()
     // Sign-in and account switches already trigger a library sync in the model.
     LaunchedEffect(current.root, current.destination) {
         if ((current.destination == null && root == BottomTab.Library) || current.destination == "playlists") onVisitYtmLibrary()
@@ -603,18 +598,7 @@ fun SonoraAppScaffold(
         onAddYtmAccount = { profile = false; open("settings") },
         onManageYtmAccounts = { profile = false; open("settings") },
     )
-    pendingUpdate?.let { update ->
-        AlertDialog(onDismissRequest = onDismissUpdate,
-            title = { Text("Update available") },
-            text = { Text("SONORA ${update.tag.removePrefix("v")} is ready. Updating keeps your library and sign-ins untouched.") },
-            confirmButton = {
-                TextButton({
-                    onDismissUpdate()
-                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, update.url.toUri())) }
-                }) { Text("View release") }
-            },
-            dismissButton = { TextButton(onDismissUpdate) { Text("Later") } })
-    }
+    com.sonora.ui.update.UpdateHost()
     signalInfo?.let { item ->
         AlertDialog(onDismissRequest = { signalInfo = null }, title = { Text("Source file") },
             text = { Text("${item.title}\n${item.formatLabel()}\n${if (item.channelCount > 0) "${item.channelCount} channels" else "Channels not reported"}\n\nLive output diagnostics are available while this track is playing.") },
