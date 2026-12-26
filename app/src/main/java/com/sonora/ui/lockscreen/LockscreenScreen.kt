@@ -1,5 +1,8 @@
 package com.sonora.ui.lockscreen
 
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
+import com.sonora.R
 import android.graphics.Bitmap
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
@@ -55,7 +58,6 @@ import com.sonora.ui.time
 import kotlinx.coroutines.delay
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
@@ -271,8 +273,9 @@ private fun LockClock(
         }
     }
     val is24 = remember(context) { android.text.format.DateFormat.is24HourFormat(context) }
-    val timeFormat = remember(is24) { DateTimeFormatter.ofPattern(if (is24) "HH:mm" else "h:mm", Locale.getDefault()) }
-    val dateFormat = remember { DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.getDefault()) }
+    val locale = LocalResources.current.configuration.locales[0]
+    val timeFormat = remember(is24, locale) { DateTimeFormatter.ofPattern(if (is24) "HH:mm" else "h:mm", locale) }
+    val dateFormat = remember(locale) { DateTimeFormatter.ofPattern("EEEE, d MMMM", locale) }
     Column(modifier, horizontalAlignment = horizontal) {
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
@@ -290,7 +293,7 @@ private fun LockClock(
             )
         }
         Text(
-            now.format(dateFormat).uppercase(Locale.getDefault()),
+            now.format(dateFormat).uppercase(locale),
             fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp,
             color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
@@ -329,12 +332,12 @@ private fun LockTrackInfo(playback: PlaybackState, palette: LockscreenPalette, h
     val horizontal = if (centered) Alignment.CenterHorizontally else Alignment.Start
     Column(Modifier.fillMaxWidth(), horizontalAlignment = horizontal) {
         Text(
-            if (hasTrack) playback.title else "Nothing playing",
+            if (hasTrack) playback.title else stringResource(R.string.idle),
             fontSize = 22.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold,
             color = palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = if (centered) androidx.compose.ui.text.style.TextAlign.Center else androidx.compose.ui.text.style.TextAlign.Start,
         )
         Text(
-            if (hasTrack) listOf(playback.artist, playback.album).filter { it.isNotBlank() }.joinToString(" · ") else "Play something in SONORA",
+            if (hasTrack) listOf(playback.artist, playback.album).filter { it.isNotBlank() }.joinToString(" · ") else stringResource(R.string.play_something),
             fontSize = 13.sp, fontWeight = FontWeight.Medium,
             color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
@@ -542,7 +545,7 @@ private fun LockUnlockHint(palette: LockscreenPalette, onUnlock: () -> Unit) {
             )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Glyph(Symbol.Lock, Modifier.size(12.dp))
-                Text("Swipe up to unlock", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = .4.sp)
+                Text(stringResource(R.string.swipe_unlock), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = .4.sp)
             }
         }
     }

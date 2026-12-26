@@ -85,7 +85,7 @@ internal fun Modifier.dockGlass(
         LocalRenderingProfile.current != SonoraRenderProfile.Performance
     val scale = .5f
     val rim = Brush.verticalGradient(listOf(Color.White.copy(.38f),Color.White.copy(.10f),Color.White.copy(.22f)))
-    return shadow(8.dp, shape, clip = false).then(drawBackdrop(
+    return shadow(8.dp, shape, clip = false).drawBackdrop(
         backdrop = backdrop, shape = { shape }, backdropScale = scale,
         effects = {
             colorControls(brightness = -.04f, contrast = .90f, saturation = 1.25f)
@@ -98,7 +98,7 @@ internal fun Modifier.dockGlass(
         highlight = { Highlight.Default }, shadow = { Shadow.Default },
         onDrawSurface = { drawRect(Color(0xFF121216).copy(alpha = .42f)) },
         exportedBackdrop = export,
-    ).clip(shape)).drawWithCache {
+    ).clip(shape).drawWithCache {
         val outline = shape.createOutline(size, layoutDirection, this)
         onDrawWithContent { drawContent(); drawOutline(outline,rim,style=Stroke(.75.dp.toPx())) }
     }

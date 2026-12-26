@@ -240,7 +240,7 @@ class EngineCoordinator internal constructor(
         var phaseAt = startedAt
         fun mark(name: String) {
             val now = System.nanoTime()
-            Log.i("SonoraCoordinator", "open-phase $name=${(now - phaseAt) / 1_000_000}ms total=${(now - startedAt) / 1_000_000}ms uri=$uri")
+            Log.i("SonoraCoordinator", "open-phase $name=${(now - phaseAt) / 1_000_000}ms total=${(now - startedAt) / 1_000_000}ms")
             phaseAt = now
         }
         try {
@@ -526,8 +526,8 @@ class EngineCoordinator internal constructor(
         selected.setNextTrack(uri).onSuccess {
             queuedGeneration = beforeQueue
             pendingNext = uri
-            Log.i("SonoraCoordinator", "next-track-preopened uri=$uri sourceRate=${it.sampleRate} channels=${it.channels}")
-        }.onFailure { Log.i("SonoraCoordinator", "next-track-preopen-rejected uri=$uri reason=${it.message}") }
+            Log.i("SonoraCoordinator", "next-track-preopened sourceRate=${it.sampleRate} channels=${it.channels}")
+        }.onFailure { Log.i("SonoraCoordinator", "next-track-preopen-rejected reason=${it::class.simpleName}") }
     }
     fun play() {
         playbackRequested.value = true

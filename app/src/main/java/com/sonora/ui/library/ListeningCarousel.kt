@@ -15,6 +15,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -37,6 +38,13 @@ import java.util.Locale
 
 private val cardTitles = listOf("TIME LISTENED", "TOP SONG", "TOP ARTIST", "TOP ALBUM")
 
+/** TIME LISTENED and TOP SONG wash from the Top Song art (hero); ARTIST/ALBUM fall back to it. */
+internal fun statBackdropArtwork(index: Int, hero: PlayerArtwork?, art: PlayerArtwork?): PlayerArtwork? =
+    if (index < 2) hero else art ?: hero
+
+private val statScrimBrush = Brush.horizontalGradient(listOf(
+    Color(0xD10C0C11), Color(0x940C0C11), Color(0x6B17171F)))
+
 @Composable
 internal fun ListeningCarousel(
     insights: ListeningInsights, firstPlay: Long?, name: String, handle: String?,
@@ -57,14 +65,14 @@ internal fun ListeningCarousel(
                 value = if (reduced || index < 2 || cover == null) null
                     else withContext(Dispatchers.Default) { PlayerArtwork.from(cover) }
             }
-            val wash = if (reduced) null else (if (index < 2) hero else art)?.wash
+            val wash = if (reduced) null else statBackdropArtwork(index, hero, art)?.wash
             Box(Modifier.fillParentMaxWidth(.89f).clip(shape).background(Color(0xFF272630))
                 .border(1.dp, Color.White.copy(.12f), shape)
                 .clickable(role = Role.Button, onClickLabel = "Open Replay", onClick = open)) {
                 if (wash != null) Image(remember(wash) { wash.asImageBitmap() }, null,
-                    Modifier.matchParentSize(), contentScale = ContentScale.Crop, alpha = .82f)
-                Box(Modifier.matchParentSize().background(Brush.horizontalGradient(listOf(
-                    Color(0xF00C0C11), Color(0xB30C0C11), Color(0x6B17171F)))))
+                    Modifier.matchParentSize().graphicsLayer { scaleX = 1.14f; scaleY = 1.14f },
+                    contentScale = ContentScale.Crop, alpha = .44f)
+                Box(Modifier.matchParentSize().background(statScrimBrush))
                 CompositionLocalProvider(LocalContentColor provides Color.White) {
                     Column(Modifier.fillMaxWidth().heightIn(min = 180.dp).padding(18.dp),
                         verticalArrangement = Arrangement.SpaceBetween) {
@@ -76,9 +84,11 @@ internal fun ListeningCarousel(
                         Row(Modifier.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 val title = if (index == 0) durationLabel(insights.listenedMs) else rank?.name ?: "No plays yet"
-                                Text(title, style = if (index == 0) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 val subtitle = if (index == 0) handle?.takeIf { it.isNotBlank() } ?: name else rank?.detail
+                                Text(title, style = if (index == 0) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = if (index == 2 && subtitle.isNullOrBlank()) 2 else 1,
+                                    overflow = TextOverflow.Ellipsis)
                                 if (!subtitle.isNullOrBlank()) Text(subtitle, color = Color.White.copy(.85f),
                                     style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }

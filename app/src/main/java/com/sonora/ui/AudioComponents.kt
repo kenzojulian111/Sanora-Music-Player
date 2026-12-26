@@ -35,7 +35,7 @@ import com.sonora.ui.components.liquidGlass
 import com.sonora.ui.components.liquidPress
 import com.sonora.ui.nowplaying.OutputBackendSelector
 import com.sonora.ui.nowplaying.transportLabel
-import com.sonora.ui.nowplaying.capabilityWarning
+import com.sonora.ui.nowplaying.displayWarning
 import com.sonora.core.audio.*
 import com.sonora.data.Track
 import kotlinx.coroutines.Dispatchers
@@ -208,7 +208,7 @@ private fun encoding(value: String?): String=when(value) {"21"->"PCM 24 packed";
    val route=signal.platformRoute
    PathStage("03  PLATFORM / HAL","Available: ${route.devices.joinToString {it.name}.ifBlank {"Unknown"}}\nPrimary rate hint: ${route.primaryRateHint ?: "Unknown"} Hz\nReported hardware: ${route.reportedHardwareRate?.takeIf {it>0} ?: "Unknown"} Hz · ${encoding(route.reportedHardwareFormat)}\nPhysical endpoint: not measured")
    Text("XRuns: ${signal.xrunCount ?: "Not reported"} · Starvations: ${signal.starvationCount}\nDecode errors: ${signal.decodeErrorCount}",style=MaterialTheme.typography.labelSmall)
-   signal.capabilityWarning()?.let {Text(it,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)}
+   signal.displayWarning()?.let {Text(it,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)}
    Text("Native output",style=MaterialTheme.typography.labelMedium)
    OutputBackendSelector(onBackend, showStatus = true)
    Text("Stream configuration does not verify the physical output or bit-perfect playback.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)

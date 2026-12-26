@@ -1,5 +1,7 @@
 ﻿package com.sonora.ui.nowplaying
 
+import androidx.compose.ui.res.stringResource
+import com.sonora.R
 import android.content.Context
 import androidx.compose.ui.draw.blur
 import com.sonora.player.PlayerTheme
@@ -139,7 +141,7 @@ internal fun LyricsTimingControls(timing: LyricsTiming, spanMs: Long, update: (L
   if (spanMs > 0) TimingSteps("Duration", timing.durationChangeMs(spanMs), timing, update) {
    timing.stepDuration(it, spanMs)
   }
-  Text("Positive delay shows lyrics later. Increase duration if lyrics gradually run ahead.",style=MaterialTheme.typography.bodySmall,color=Color.White.copy(alpha=.72f))
+  Text(stringResource(R.string.timing_help),style=MaterialTheme.typography.bodySmall,color=Color.White.copy(alpha=.72f))
  }
 }
 

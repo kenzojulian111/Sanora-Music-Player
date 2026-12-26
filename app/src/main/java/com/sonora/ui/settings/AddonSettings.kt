@@ -1,5 +1,8 @@
 package com.sonora.ui.settings
 
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
+import com.sonora.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -47,6 +50,7 @@ import kotlinx.coroutines.withContext
  */
 @Composable
 internal fun AddonSettings() {
+    val resources = LocalResources.current
     val context = LocalContext.current
     val store = remember { AddonStore(context) }
     val scope = rememberCoroutineScope()
@@ -65,7 +69,7 @@ internal fun AddonSettings() {
 
     LaunchedEffect(Unit) {
         runCatching { refresh() }
-            .onFailure { if (it !is CancellationException) error = "Saved addons unavailable." }
+            .onFailure { if (it !is CancellationException) error = resources.getString(R.string.addon_load) }
     }
 
     fun test(config: AddonConfig) {
@@ -96,7 +100,7 @@ internal fun AddonSettings() {
                     if (probe.isSuccess) {
                         tested = tested + (config.id to "No manifest · search works")
                     } else {
-                        error = it.message ?: "Could not reach this addon."
+                        error = it.message ?: resources.getString(R.string.addon_error)
                     }
                 }
             }
@@ -106,7 +110,7 @@ internal fun AddonSettings() {
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-            "Paste an addon URL — its streams (FLAC and AAC/MP4) play in SONORA's engine.",
+            stringResource(R.string.addon_help),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -209,13 +213,13 @@ internal fun AddonSettings() {
                             withContext(Dispatchers.IO) { store.add(pasted) }
                             addedName = "Addon (no manifest · search works)"
                         } else {
-                            failureMessage = failure.message ?: "Could not reach an addon at that URL."
+                            failureMessage = failure.message ?: resources.getString(R.string.addon_url_error)
                         }
                     }
                     if (addedName != null) {
                         AddonStreamResolver.invalidate()
                         url = ""
-                        message = "Added $addedName"
+                        message = resources.getString(R.string.addon_added, addedName)
                         refresh()
                     } else {
                         error = failureMessage
@@ -227,8 +231,7 @@ internal fun AddonSettings() {
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (configs.isNotEmpty()) {
             Text(
-                "Addons that require BitChord device verification (bitchordAuth) cannot be used here — " +
-                    "SONORA will say so when you test one. Qobuz already streams FLAC natively above.",
+                stringResource(R.string.addon_warning),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

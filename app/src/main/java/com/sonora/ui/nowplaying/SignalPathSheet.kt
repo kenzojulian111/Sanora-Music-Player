@@ -1,5 +1,7 @@
 package com.sonora.ui.nowplaying
 
+import androidx.compose.ui.res.stringResource
+import com.sonora.R
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -144,7 +146,7 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, onBackend: (OutputBacken
             horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.width(36.dp).height(4.dp).background(Color.White.copy(.35f), CircleShape))
             Text("Audio Pipeline", Modifier.padding(top = 12.dp), style = headingStyle)
-            Text("Live signal path, decoder to output", Modifier.padding(bottom = 8.dp), style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(stringResource(R.string.signal_help), Modifier.padding(bottom = 8.dp), style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutputBackendStatus()
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
                 listOf("Overview", "Raw").forEachIndexed { index, label ->
@@ -214,7 +216,7 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, onBackend: (OutputBacken
             Text(signal.transportLabel(), style = paramStrong)
             val routeLabel = if (signal.routeIsCandidate()) "Candidate route ID" else "Route ID"
             Text("$routeLabel "+(signal.routeId() ?: "unknown")+" / Session "+(stream.sessionId ?: "unknown"), style=captionStyle)
-            signal.capabilityWarning()?.let { Text(it, style = captionStyle, color = MaterialTheme.colorScheme.error) }
+            signal.displayWarning()?.let { Text(it, style = captionStyle, color = MaterialTheme.colorScheme.error) }
             OutlinedButton({ studio.value=true }) { Text("EQ Advanced") }
             ExportSignal { PlaybackRuntime.diagnostics.value.report(bitrate) }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -273,12 +275,12 @@ private fun DeviceOutputOptions(s: DeviceSettings, failed: Boolean) {
         Text("No Android mixer", Modifier.weight(1f))
         Switch(s.mixerFree, { strict -> save { withMixerPolicy(strict) } }, enabled = enabled)
     }
-    Text(if (s.mixerFree) "Native FLAC only. Require exclusive output or confirmed bit-perfect USB. Playback stops if neither is available."
-        else "Allow Android’s shared mixer when exclusive or bit-perfect output is unavailable.", style = captionStyle)
-    Text(if (s.bitPerfectMode) "Original rate and precision only. EQ, ReplayGain and dither are off. Use device volume. Android may still resample."
-        else "Prefer the source rate. Reduced precision may be used for compatibility.", style = captionStyle)
+    Text(if (s.mixerFree) stringResource(R.string.exclusive_help)
+        else stringResource(R.string.mixer_help), style = captionStyle)
+    Text(if (s.bitPerfectMode) stringResource(R.string.precision_help)
+        else stringResource(R.string.compatibility_help), style = captionStyle)
     if (s.locked && failed) {
-        Text("Could not open Bit-Perfect Mode output. Try another device or turn off Bit-Perfect Mode for compatibility.")
+        Text(stringResource(R.string.bit_failed))
     }
     Row {
         Text("TPDF dither on bit-depth reduction", Modifier.weight(1f))
@@ -337,9 +339,9 @@ internal fun OutputBackendSelector(onBackend: (OutputBackend) -> Unit, showStatu
     }
     if (showStatus) OutputBackendStatus()
     Text(when (state.selectedBackend) {
-        OutputBackend.Auto -> "Auto tries AAudio (Oboe) first for native FLAC, then AudioTrack (PCM) if the route permits."
-        OutputBackend.AAudio -> "Use AAudio (Oboe) for native playback when supported."
-        OutputBackend.DirectPcm -> "AudioTrack (PCM) offers compatibility with limited telemetry."
+        OutputBackend.Auto -> stringResource(R.string.backend_auto)
+        OutputBackend.AAudio -> stringResource(R.string.backend_aaudio)
+        OutputBackend.DirectPcm -> stringResource(R.string.backend_pcm)
     }, style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
@@ -347,11 +349,11 @@ internal fun OutputBackendSelector(onBackend: (OutputBackend) -> Unit, showStatu
 private fun BitPerfectEvidenceCard(signal: AudioSignalPathDiagnostics) {
     val (title, detail) = when (signal.bitPerfectEvidence()) {
         BitPerfectEvidence.SOFTWARE_VERIFIED -> "Software path verified" to
-            "Source rate, strict mode, and an exclusive or confirmed bit-perfect output path match. Physical DAC output is not measured."
+            stringResource(R.string.verified_help)
         BitPerfectEvidence.SYSTEM_REPORTED -> "System-reported match" to
-            "The reported stream rate matches the source. Android does not confirm the physical DAC bit stream."
+            stringResource(R.string.reported_help)
         BitPerfectEvidence.UNVERIFIED -> "Unverified" to
-            (signal.capabilityWarning() ?: "The available route or processing data cannot verify a bit-perfect software path.")
+            (signal.displayWarning() ?: stringResource(R.string.unverified_help))
     }
     GlassSurface {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -376,6 +378,7 @@ private fun UsbAudioCard() {
                 Text(device.displayName, style = paramStrong)
                 Text(device.capabilitySummary(), style = paramStyle)
                 if (device.hasPermission && device.descriptors.hasVolumeControl && hardwareVolume != null) {
+                    Text(stringResource(R.string.safe_gain), style = captionStyle, color = MaterialTheme.colorScheme.error)
                     Text("DAC hardware volume · ${volumeDrag.value.toInt()}%", style = captionStyle)
                     Slider(
                         value = volumeDrag.value,
@@ -387,11 +390,11 @@ private fun UsbAudioCard() {
                     )
                 }
                 if (device.hasPermission) {
-                    Text("USB access granted · descriptors read from the device", style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(R.string.usb_granted), style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    Text("USB access not granted yet", style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(R.string.usb_pending), style = captionStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     TextButton({ com.sonora.playback.PlaybackRuntime.usbRouteManager?.requestPermission(device.deviceId) }) {
-                        Text("Grant USB access")
+                        Text(stringResource(R.string.usb_allow))
                     }
                 }
             }
@@ -420,7 +423,7 @@ private fun DeviceCapabilitiesCard(profile: com.sonora.audio.HardwareProfile?) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("DEVICE CAPABILITIES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (profile == null) {
-                Text("No device profile yet — play a track first.", style = paramStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(R.string.device_help), style = paramStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 Text(profile.displayName.ifBlank { "Current output" }, style = paramStrong)
                 val rates = profile.supportedSampleRates.distinct().sortedDescending()
@@ -514,7 +517,7 @@ private fun FidelityCard(estimate: FidelityEstimate) {
                     }
                 }
             }
-            Text("Estimate from the reported stream path. Android provides no DAC sample capture, so this is not a measured bit-perfect percentage.",
+            Text(stringResource(R.string.estimate_help),
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

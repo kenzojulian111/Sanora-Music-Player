@@ -1,5 +1,8 @@
 package com.sonora.ui.nowplaying
 
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
+import com.sonora.R
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -32,6 +35,7 @@ internal fun LyricsOverrideSheet(
     onDismiss: () -> Unit, onProviders: () -> Unit,
     onReplace: suspend (String?, String?) -> Unit,
 ) {
+    val resources = LocalResources.current
     val resolver = LocalContext.current.contentResolver
     val scope = rememberCoroutineScope()
     var title by remember { mutableStateOf(initialTitle) }
@@ -50,22 +54,11 @@ internal fun LyricsOverrideSheet(
             finally { busy = false }
         }
     }
-    fun replace(raw: String?, source: String?) = runAction("Could not save lyrics.") { onReplace(raw, source) }
+    fun replace(raw: String?, source: String?) = runAction(resources.getString(R.string.save_lyrics)) { onReplace(raw, source) }
     val pickLrc = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) runAction("Choose a valid UTF-8 .lrc file under 1 MB.") {
+        if (uri != null) runAction(resources.getString(R.string.lrc_help)) {
             val raw = withContext(Dispatchers.IO) {
-                val bytes = ByteArray(1_000_001)
-                val length = requireNotNull(resolver.openInputStream(uri)).use { input ->
-                    var n = 0
-                    while (n < bytes.size) {
-                        val count = input.read(bytes, n, bytes.size - n)
-                        if (count <= 0) break
-                        n += count
-                    }
-                    n
-                }
-                require(length in 1..1_000_000)
-                bytes.decodeToString(0, length, throwOnInvalidSequence = true).removePrefix("\uFEFF").also {
+                requireNotNull(resolver.openInputStream(uri)).use(LrcParser::readFile).also {
                     require(LrcParser.parse(it).any { line -> line.timeMs >= 0 && line.text.isNotBlank() })
                 }
             }
@@ -79,18 +72,18 @@ internal fun LyricsOverrideSheet(
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
                 Text("Search manually", style = MaterialTheme.typography.headlineSmall)
-                Text("LRCLIB · Choose lyrics for this track only", style = MaterialTheme.typography.bodySmall)
+                Text(stringResource(R.string.manual_lyrics), style = MaterialTheme.typography.bodySmall)
             }
             item { OutlinedTextField(title, { title = it.take(256); results = emptyList() }, Modifier.fillMaxWidth(),
                 singleLine = true, enabled = !busy, label = { Text("Title") }) }
             item { OutlinedTextField(artist, { artist = it.take(256); results = emptyList() }, Modifier.fillMaxWidth(),
-                singleLine = true, enabled = !busy, label = { Text("Artist (optional)") }) }
+                singleLine = true, enabled = !busy, label = { Text(stringResource(R.string.optional_artist)) }) }
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Button(onClick = {
-                        runAction("Could not reach LRCLIB. Try again.") {
+                        runAction(resources.getString(R.string.lrclib_failed)) {
                             results = withContext(Dispatchers.IO) { searchManualLyrics(title.trim(), artist.trim()) }
-                            if (results.isEmpty()) message = "Lyrics not found. Try another title or artist."
+                            if (results.isEmpty()) message = resources.getString(R.string.try_title)
                         }
                     }, enabled = !busy && title.isNotBlank()) { Text("Search") }
                     TextButton(onClick = { pickLrc.launch(arrayOf("*/*")) }, enabled = !busy) { Text("Import .lrc") }
@@ -106,16 +99,16 @@ internal fun LyricsOverrideSheet(
                     Text(listOf(hit.artist, hit.album).filter { it.isNotBlank() }.joinToString(" · "), maxLines = 2, overflow = TextOverflow.Ellipsis)
                     if (hit.durationMs > 0) Text(time(hit.durationMs), style = MaterialTheme.typography.labelSmall)
                     if (track.durationMs > 0 && hit.durationMs > 0 && diff > 8000L) {
-                        Text("Duration differs by " + time(diff), color = Color(0xFFFFD396),
+                        Text(stringResource(R.string.duration_diff, time(diff)), color = Color(0xFFFFD396),
                             modifier = Modifier.background(Color(0x33FFAE42), RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 3.dp))
                     }
                 }
             }
             item {
                 TextButton(onClick = { if (pinned) replace(null, null) else onProviders() }, enabled = !busy) {
-                    Text(if (pinned) "Remove override and match automatically" else "Choose lyrics provider")
+                    Text(if (pinned) stringResource(R.string.automatic_match) else stringResource(R.string.choose_provider))
                 }
-                TextButton(onClick = { replace(null, "none") }, enabled = !busy) { Text("No lyrics for this track") }
+                TextButton(onClick = { replace(null, "none") }, enabled = !busy) { Text(stringResource(R.string.disable_lyrics)) }
             }
         }
     }

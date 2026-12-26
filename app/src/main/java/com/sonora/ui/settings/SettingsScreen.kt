@@ -1,9 +1,11 @@
 package com.sonora.ui.settings
 
+import androidx.compose.ui.res.stringResource
+import com.sonora.R
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.provider.Settings
+import com.sonora.ui.LocalAppLanguage
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -27,7 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
@@ -39,8 +41,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sonora.BuildConfig
-import com.sonora.R
-import androidx.compose.ui.res.stringResource
 import com.sonora.audio.HardwareAudioProfiler
 import com.sonora.audio.HardwareDeviceClass
 import com.sonora.core.audio.AudioSignalPathDiagnostics
@@ -87,6 +87,7 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
+    val openError = stringResource(R.string.open_error)
     var section by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
     var modal by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
     var removeTarget by rememberSaveable { mutableStateOf<String?>(null) }
@@ -105,8 +106,8 @@ fun SettingsScreen(
         focus.clearFocus()
         when (page) {
             SettingsPage.Replay -> onWrapped()
-            SettingsPage.GitHub -> context.launchPage(Intent(Intent.ACTION_VIEW, Uri.parse(REPOSITORY)))
-            SettingsPage.Pipeline, SettingsPage.Eq -> modal = page
+            SettingsPage.GitHub -> context.launchPage(openError, Intent(Intent.ACTION_VIEW, Uri.parse(REPOSITORY)))
+            SettingsPage.Language, SettingsPage.Pipeline, SettingsPage.Eq -> modal = page
             SettingsPage.BitPerfect -> Unit // The inline switch owns this row.
             else -> section = page
         }
@@ -131,7 +132,7 @@ fun SettingsScreen(
             }
             if (screen == null) {
                 OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
-                    placeholder = { Text("Search settings") }, singleLine = true, shape = RoundedCornerShape(18.dp),
+                    placeholder = { Text(stringResource(R.string.search_settings)) }, singleLine = true, shape = RoundedCornerShape(18.dp),
                     leadingIcon = { Glyph(Symbol.Search, Modifier.size(20.dp)) },
                     trailingIcon = { if (query.isNotEmpty()) SymbolButton(Symbol.Close, "Clear search", { query = "" }) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -140,12 +141,16 @@ fun SettingsScreen(
                         unfocusedBorderColor = hairline, focusedBorderColor = Color.White.copy(.4f)))
                 LaunchedEffect(query) { if (query.isNotEmpty()) rootScroll.scrollToItem(0) }
                 val identity = profileHandle?.takeIf { it.isNotBlank() } ?: profileName
-                val groups = remember(query, identity) { searchSettings(query, identity).groupBy { it.group } }
+                val resources = LocalResources.current
+                val groups = remember(query, identity, resources, androidx.compose.ui.platform.LocalConfiguration.current) { searchSettings(query, identity) {
+                    if (it == SettingsPage.Updates) resources.getString(R.string.upd_title) + " " +
+                        resources.getString(it.subtitle, BuildConfig.VERSION_NAME) else resources.getString(it.subtitle)
+                }.groupBy { it.group } }
                 LazyColumn(Modifier.fillMaxSize(), state = rootScroll,
                     contentPadding = PaddingValues(18.dp, 8.dp, 18.dp, LocalDockClearance.current + 24.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp)) {
                     if (groups.isEmpty()) item {
-                        Text("No matching settings", Modifier.fillMaxWidth().padding(24.dp), color = muted, textAlign = TextAlign.Center)
+                        Text(stringResource(R.string.no_settings), Modifier.fillMaxWidth().padding(24.dp), color = muted, textAlign = TextAlign.Center)
                     }
                     groups.forEach { (group, pages) ->
                         item(key = group.name, contentType = "group") {
@@ -175,40 +180,40 @@ fun SettingsScreen(
                         SettingsPage.Services -> item {
                             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                                 ConnectedServices(profileName, profileAvatar, profileHandle, onProfile)
-                                SettingsCard("MUSIC ADDONS", "Connect a compatible catalogue to search and stream music.") { AddonSettings() }
+                                SettingsCard("MUSIC ADDONS", stringResource(R.string.catalogue_help)) { AddonSettings() }
                             }
                         }
                         SettingsPage.Output -> item {
                             SettingsCard("NATIVE BACKEND", signal.outputName() + " · " + signal.transportLabel()) {
                                 OutputBackendSelector(onBackend, showStatus = true)
-                                SettingToggle("Force Media3 fallback", "Use Media3 for local playback comparisons.", settings.forceMedia3Fallback) {
+                                SettingToggle("Force Media3 fallback", stringResource(R.string.media_compare), settings.forceMedia3Fallback) {
                                     onSettings(settings.copy(forceMedia3Fallback = it))
                                 }
                                 OutlinedButton({ open(SettingsPage.Pipeline) }, Modifier.fillMaxWidth()) { Text("Audio Pipeline") }
                             }
                         }
                         SettingsPage.Playback -> item {
-                            SettingsCard("OFFLINE SHUFFLE", "Choose the order for upcoming tracks.") {
+                            SettingsCard("OFFLINE SHUFFLE", stringResource(R.string.shuffle_order)) {
                                 SettingChoices(listOf("Random", "By genre"), OfflineShuffleMode.entries.indexOf(settings.offlineShuffleMode)) {
                                     onSettings(settings.copy(offlineShuffleMode = OfflineShuffleMode.entries[it]))
                                 }
                                 Text(if (settings.offlineShuffleMode == OfflineShuffleMode.BY_GENRE)
-                                    "Groups local tracks by genre, then shuffles genres and tracks while keeping the current track first. Missing tags fall back to artist or album."
-                                else "Shuffles upcoming local tracks in a random order.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    stringResource(R.string.genre_shuffle)
+                                else stringResource(R.string.random_shuffle), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 HorizontalDivider(color = Color.White.copy(alpha = .08f))
-                                SettingToggle("Gapless track pre-open", "Prepare the next compatible native stream before the current track ends", settings.gaplessPreopen) {
+                                SettingToggle("Gapless track pre-open", stringResource(R.string.gapless_help), settings.gaplessPreopen) {
                                     onSettings(settings.copy(gaplessPreopen = it))
                                 }
-                                SettingToggle("Pause when headphones disconnect", "Pause when headphones or output disconnect", settings.pauseOnHeadsetDisconnect) {
+                                SettingToggle("Pause when headphones disconnect", stringResource(R.string.disconnect_help), settings.pauseOnHeadsetDisconnect) {
                                     onSettings(settings.copy(pauseOnHeadsetDisconnect = it))
                                 }
-                                SettingToggle("Show ReplayGain tag info", "Show embedded track and album gain values in Now Playing", settings.showReplayGainInfo) {
+                                SettingToggle("Show ReplayGain tag info", stringResource(R.string.gain_help), settings.showReplayGainInfo) {
                                     onSettings(settings.copy(showReplayGainInfo = it))
                                 }
                             }
                         }
                         SettingsPage.Library -> item {
-                            SettingsCard("SAVED FOLDERS", "Removing a folder keeps its audio files on the device.") {
+                            SettingsCard("SAVED FOLDERS", stringResource(R.string.folder_help)) {
                                 val counts by produceState<Map<String, Int>>(emptyMap(), library.tracks) {
                                     value = withContext(Dispatchers.Default) { library.tracks.groupingBy { it.folder.orEmpty() }.eachCount() }
                                 }
@@ -227,7 +232,7 @@ fun SettingsScreen(
                                     }
                                 }
                                 if (library.loading) {
-                                    Text(library.scanMessage.ifBlank { "Scanning local music…" }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(library.scanMessage.ifBlank { stringResource(R.string.scanning) }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     LinearProgressIndicator(Modifier.fillMaxWidth())
                                 }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -237,33 +242,33 @@ fun SettingsScreen(
                             }
                         }
                         SettingsPage.Storage -> {
-                            item { SettingsCard("DOWNLOADS", "Save YouTube Music audio as the original OPUS or AAC stream.") {
+                            item { SettingsCard("DOWNLOADS", stringResource(R.string.download_help)) {
                                 com.sonora.ui.library.DownloadStorageCard(library.folders)
                             } }
                             item { ArtworkSettings(library) }
                         }
                         SettingsPage.Backup -> item {
-                            SettingsCard("LOCAL BACKUP", "One JSON file includes settings, listening history, playlists, EQ profiles, manual lyrics and timing offsets. Audio files and service sign-ins stay on this device.") {
+                            SettingsCard("LOCAL BACKUP", stringResource(R.string.backup_help)) {
                                 Button(onExportBackup, Modifier.fillMaxWidth()) { Text("Export data") }
                                 OutlinedButton(onImportBackup, Modifier.fillMaxWidth()) { Text("Import data") }
-                                Text("You’ll be asked before existing data is replaced.", style = MaterialTheme.typography.bodySmall, color = muted)
+                                Text(stringResource(R.string.backup_confirm), style = MaterialTheme.typography.bodySmall, color = muted)
                                 if (backupStatus.isNotBlank()) Text(backupStatus, style = MaterialTheme.typography.bodyMedium)
                                 HorizontalDivider(color = hairline)
                                 TextButton(onWrapped, Modifier.fillMaxWidth()) { Text("View Replay") }
                             }
                         }
                         SettingsPage.Appearance -> item {
-                            SettingsCard("NOW PLAYING", "Choose the player layout used across your library.") {
+                            SettingsCard("NOW PLAYING", stringResource(R.string.layout_help)) {
                                 SettingChoices(PlayerTheme.entries.map { it.name }, PlayerTheme.entries.indexOf(settings.playerTheme)) {
                                     onSettings(settings.copy(playerTheme = PlayerTheme.entries[it]))
                                 }
-                                SettingToggle("Artwork ambience", "Use cover colors behind the player.", settings.dynamicArtworkTint) {
+                                SettingToggle("Artwork ambience", stringResource(R.string.cover_help), settings.dynamicArtworkTint) {
                                     onSettings(settings.copy(dynamicArtworkTint = it))
                                 }
-                                SettingToggle("Pure AMOLED canvas", "Use true black backgrounds and turn off ambient artwork bloom", settings.pureAmoled) {
+                                SettingToggle("Pure AMOLED canvas", stringResource(R.string.black_help), settings.pureAmoled) {
                                     onSettings(settings.copy(pureAmoled = it))
                                 }
-                                SettingToggle("Technical format badge", "Show source format, bit depth, sample rate, and channel count", settings.showTechnicalSpecs) {
+                                SettingToggle("Technical format badge", stringResource(R.string.format_help), settings.showTechnicalSpecs) {
                                     onSettings(settings.copy(showTechnicalSpecs = it))
                                 }
                                 Text("Animation speed", style = MaterialTheme.typography.titleSmall)
@@ -273,16 +278,16 @@ fun SettingsScreen(
                             }
                         }
                         SettingsPage.Lockscreen -> item {
-                            SettingsCard("PICTURE DISC", "Control the player shown while your phone is locked.") {
-                                SettingToggle("Vinyl style on lockscreen", "Render the playing cover as a Picture Disc Vinyl on the lockscreen and system media controls", settings.vinylLockscreen) {
+                            SettingsCard("PICTURE DISC", stringResource(R.string.lock_help)) {
+                                SettingToggle("Vinyl style on lockscreen", stringResource(R.string.vinyl_help), settings.vinylLockscreen) {
                                     onSettings(settings.copy(vinylLockscreen = it))
                                 }
                                 OutlinedButton({
-                                    context.launchPage(
+                                    context.launchPage(openError,
                                         android.content.Intent(context, com.sonora.ui.lockscreen.LockscreenActivity::class.java),
                                     )
                                 }, Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) { Text("Open lockscreen") }
-                                Text("A full-screen player over the system lockscreen, tinted by the playing artwork. Add the SONORA Lockscreen tile to Quick Settings to open it while the phone is locked.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(stringResource(R.string.tile_help), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 var wake by remember { mutableStateOf(com.sonora.ui.lockscreen.LockscreenSettings.wakeEnabled(context)) }
                                 var overlays by remember { mutableStateOf(android.provider.Settings.canDrawOverlays(context)) }
                                 val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -297,13 +302,13 @@ fun SettingsScreen(
                                 }
                                 SettingToggle(
                                     "Show when the screen wakes",
-                                    "Open this player after the phone screen turns on while it is locked",
+                                    stringResource(R.string.wake_help),
                                     wake,
                                 ) { checked ->
                                     wake = checked
                                     com.sonora.ui.lockscreen.LockscreenSettings.setWakeEnabled(context, checked)
                                     if (checked && !android.provider.Settings.canDrawOverlays(context)) {
-                                        context.launchPage(
+                                        context.launchPage(openError,
                                             android.content.Intent(
                                                 android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                                                 android.net.Uri.parse("package:${context.packageName}"),
@@ -312,7 +317,7 @@ fun SettingsScreen(
                                     }
                                 }
                                 if (wake && !overlays) Text(
-                                    "Allow \"display over other apps\" (and on MIUI also \"display pop-up windows while running in the background\") so the lockscreen can open while the phone is locked.",
+                                    stringResource(R.string.overlay_help),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.error,
                                 )
@@ -320,10 +325,10 @@ fun SettingsScreen(
                         }
                         SettingsPage.Performance -> {
                             item { SettingsCard("DISPLAY") { DisplayPreferenceControls() } }
-                            item { SettingsCard("RENDERING", "Balanced adapts to the device. Performance simplifies glass and artwork effects.") {
+                            item { SettingsCard("RENDERING", stringResource(R.string.render_help)) {
                                 val profiles = listOf("Ultra", "Balanced", "Performance")
                                 SettingChoices(profiles, profiles.indexOf(settings.renderProfile)) { onSettings(settings.copy(renderProfile = profiles[it])) }
-                                if (android.os.Build.VERSION.SDK_INT >= 31) SettingToggle("Reduced effects", "Use simpler surfaces and reduce motion.", settings.reducedEffects) {
+                                if (android.os.Build.VERSION.SDK_INT >= 31) SettingToggle("Reduced effects", stringResource(R.string.motion_help), settings.reducedEffects) {
                                     onSettings(settings.copy(reducedEffects = it))
                                 }
                                 val frames = SonoraRenderQualityMonitor.snapshot
@@ -333,15 +338,6 @@ fun SettingsScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             } }
-                        }
-                        SettingsPage.Language -> item {
-                            val locale = LocalConfiguration.current.locales[0]
-                            SettingsCard("LANGUAGE", "SONORA’s interface is available in English. Android controls the regional format for dates and times.") {
-                                SettingSummary("Device language", locale.displayName)
-                                OutlinedButton({ context.launchPage(Intent(Settings.ACTION_LOCALE_SETTINGS)) }, Modifier.fillMaxWidth()) {
-                                    Text("Android language settings")
-                                }
-                            }
                         }
                         SettingsPage.Licenses -> item {
                             SettingsCard("LICENSES & CREDITS") {
@@ -353,7 +349,7 @@ fun SettingsScreen(
                                     value = withContext(Dispatchers.IO) { context.assets.open("licenses/autoeq.txt").bufferedReader().use { it.readText() } }
                                 }
                                 if (license.isNotBlank()) Text(license, style = MaterialTheme.typography.bodySmall, color = muted)
-                                TextButton({ context.launchPage(Intent(Intent.ACTION_VIEW, Uri.parse(REPOSITORY + "/blob/HEAD/THIRD_PARTY_NOTICES.md"))) }) {
+                                TextButton({ context.launchPage(openError, Intent(Intent.ACTION_VIEW, Uri.parse(REPOSITORY + "/blob/HEAD/THIRD_PARTY_NOTICES.md"))) }) {
                                     Text("Third-party notices on GitHub")
                                 }
                             }
@@ -364,6 +360,7 @@ fun SettingsScreen(
             }
         }
         when (modal) {
+            SettingsPage.Language -> LanguageDialog { modal = null }
             SettingsPage.Pipeline -> SignalPathSheet(signal, onBackend, bitrate) { modal = null }
             SettingsPage.Eq -> SquigEqualizerSheet(signal) { modal = null }
             else -> Unit
@@ -372,18 +369,18 @@ fun SettingsScreen(
             val folder = library.folders.firstOrNull { it.uri == uri }?.name ?: "folder"
             AlertDialog(
                 onDismissRequest = { removeTarget = null },
-                title = { Text("Remove $folder?") },
-                text = { Text("This removes the saved folder and its entries from SONORA. The audio files remain on your device.") },
-                confirmButton = { TextButton({ onRemoveFolder(uri); removeTarget = null }) { Text("Remove") } },
-                dismissButton = { TextButton({ removeTarget = null }) { Text("Cancel") } },
+                title = { Text(stringResource(R.string.remove_folder, folder)) },
+                text = { Text(stringResource(R.string.remove_explain)) },
+                confirmButton = { TextButton({ onRemoveFolder(uri); removeTarget = null }) { Text(stringResource(R.string.remove)) } },
+                dismissButton = { TextButton({ removeTarget = null }) { Text(stringResource(R.string.cancel)) } },
             )
         }
     }
 }
 
-private fun Context.launchPage(intent: Intent) {
+private fun Context.launchPage(error: String, intent: Intent) {
     runCatching { startActivity(intent) }.onFailure {
-        Toast.makeText(this, "No app could open this page.", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, error, Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -434,14 +431,16 @@ private fun SettingsRow(page: SettingsPage, signal: AudioSignalPathDiagnostics, 
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(if (page == SettingsPage.Updates) stringResource(R.string.upd_title) else page.title, style = MaterialTheme.typography.titleSmall)
+            val summary = stringResource(page.subtitle)
             val subtitle = when (page) {
+                SettingsPage.Language -> LocalAppLanguage.current.nativeName
                 SettingsPage.Updates -> stringResource(R.string.upd_version, BuildConfig.VERSION_NAME)
-                SettingsPage.Replay -> identity.ifBlank { page.subtitle }
-                SettingsPage.Output -> if (output == null) page.subtitle else signal.outputName()
-                SettingsPage.BitPerfect -> if (device == null) "Play local FLAC to configure this output" else page.subtitle
-                else -> page.subtitle
+                SettingsPage.Replay -> identity.ifBlank { summary }
+                SettingsPage.Output -> if (output == null) summary else signal.outputName()
+                SettingsPage.BitPerfect -> if (device == null) stringResource(R.string.play_flac) else summary
+                else -> summary
             }
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = muted)
         }
         if (page == SettingsPage.Updates && com.sonora.data.SoftwareUpdates.session.release != null) BadgeText(stringResource(R.string.upd_new))
         if (page == SettingsPage.Output) {

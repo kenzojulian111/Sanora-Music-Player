@@ -158,7 +158,7 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
   val result=coordinator.setNextTrack(config.uri,config.mimeType)
   nextRevision=coordinator.outputRevision.value
   if(result.isSuccess) queuedIndex=candidate
-  android.util.Log.i("SonoraSessionPlayer", "queue-next index=$candidate success=${result.isSuccess} reason=${result.exceptionOrNull()?.message}")
+  android.util.Log.i("SonoraSessionPlayer", "queue-next index=$candidate success=${result.isSuccess} reason=${result.exceptionOrNull()?.javaClass?.simpleName}")
  }
  private fun atEnd(): Boolean {
   if (!ready || opening || !prepared || coordinator.focusSuppressed.value || coordinator.error.value != null) return false

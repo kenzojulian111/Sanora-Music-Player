@@ -50,12 +50,21 @@ fun SonoraTheme(
             android.os.Build.VERSION.SDK_INT < 31 || SonoraAppMotion.systemAnimationsDisabled
     ), LocalPersistentLyricsControls provides (reducedEffects || SonoraAppMotion.systemAnimationsDisabled),
         LocalPureAmoled provides pureAmoled, LocalRenderingProfile provides effectiveProfile) {
-        DarkTheme(content)
+        com.sonora.ui.LanguageProvider { DarkTheme(content) }
     }
 }
 
 @Composable
 private fun DarkTheme(content: @Composable () -> Unit) {
+    val language = androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language
+    val typography = if (language in setOf("ja", "ko", "zh")) {
+        val system = androidx.compose.ui.text.font.FontFamily.Default
+        SonoraTypography.copy(
+            bodySmall = SonoraTypography.bodySmall.copy(fontFamily = system),
+            bodyMedium = SonoraTypography.bodyMedium.copy(fontFamily = system),
+            bodyLarge = SonoraTypography.bodyLarge.copy(fontFamily = system),
+        )
+    } else SonoraTypography
     MaterialTheme(
         colorScheme = darkColorScheme(
             primary = SonoraAccent, onPrimary = Color(0xFF1B170D),
@@ -68,6 +77,6 @@ private fun DarkTheme(content: @Composable () -> Unit) {
             onSurfaceVariant = SonoraSilver, outline = SonoraTokens.TextTertiary,
             outlineVariant = SonoraTokens.Hairline, error = Color(0xFFFFA8B7),
         ),
-        typography = SonoraTypography, content = content,
+        typography = typography, content = content,
     )
 }

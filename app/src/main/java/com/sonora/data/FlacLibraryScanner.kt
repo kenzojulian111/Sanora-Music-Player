@@ -155,7 +155,7 @@ class FlacLibraryScanner(private val context: Context) {
             }
             val sidecar = byParentAndName[key(file.uri, file.name.substringBeforeLast('.') + ".lrc")]
             val sidecarLyrics = sidecar?.let {
-                runCatching { readText(it.uri) }.onFailure { error -> readFailed = true; Log.w(TAG, "Could not read LRC ${it.uri}", error) }.getOrNull()
+                runCatching { readText(it.uri).takeIf(LrcParser::accepts) }.onFailure { error -> readFailed = true; Log.w(TAG, "Could not read LRC ${it.uri}", error) }.getOrNull()
             }?.takeIf(String::isNotBlank)
             val row = base.copy(lyrics = base.embeddedLyrics?.takeIf { it.isNotBlank() } ?: sidecarLyrics)
             rows += row

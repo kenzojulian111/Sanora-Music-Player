@@ -1,5 +1,7 @@
 package com.sonora.ui.library
 
+import androidx.compose.ui.res.stringResource
+import com.sonora.R
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
@@ -65,7 +67,7 @@ fun DownloadsScreen(
         downloads.values.filter { it.stage != DownloadStage.Completed && it.stage != DownloadStage.Cancelled }
     }
     if (deleting != null) AlertDialog(onDismissRequest = { deleting = null },
-        title = { Text("Delete download?") }, text = { Text("Remove this downloaded audio file from your device?") },
+        title = { Text(stringResource(R.string.delete_download)) }, text = { Text(stringResource(R.string.delete_file)) },
         confirmButton = { TextButton({
             val target = deleting ?: return@TextButton
             deleting = null
@@ -91,7 +93,7 @@ fun DownloadsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
             item { DownloadStorageCard(folders) }
             if (artworkIssues.isNotEmpty()) {
-                item { Text("Could not clean up ${artworkIssues.size} old covers. Check folder access and review these locations.") }
+                item { Text(stringResource(R.string.cleanup_error, artworkIssues.size)) }
                 items(artworkIssues.toList()) { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
             deleteError?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
@@ -102,8 +104,8 @@ fun DownloadsScreen(
             if (completedTracks.isEmpty()) item {
                 Column(Modifier.fillMaxWidth().padding(vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Glyph(Symbol.Download, Modifier.size(40.dp))
-                    Text("No downloaded songs yet", style = MaterialTheme.typography.titleMedium)
-                    Text("Downloads saved by SONORA appear here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(R.string.no_downloads), style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(R.string.downloads_help), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
                 item {

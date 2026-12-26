@@ -1,5 +1,7 @@
-﻿package com.sonora.ui.nowplaying
+package com.sonora.ui.nowplaying
 
+import androidx.compose.ui.res.stringResource
+import com.sonora.R
 import android.content.Context
 import androidx.core.view.WindowCompat
 import com.sonora.player.PlayerTheme
@@ -284,7 +286,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
    Box(Modifier.align(Alignment.CenterHorizontally).padding(bottom=18.dp).size(36.dp,4.dp).background(Color.White.copy(alpha=.45f),CircleShape))
    Text("Lyrics provider", style=MaterialTheme.typography.headlineSmall, color=Color.White)
    var title by remember(savedTitle) { mutableStateOf(savedTitle) }
-   TextButton(onClick = { providers=false; manual=true }, enabled = request == null) { Text("Search manually or import .lrc") }
+   TextButton(onClick = { providers=false; manual=true }, enabled = request == null) { Text(stringResource(R.string.import_lrc)) }
    val query = title.trim()
    val busy = request != null
    val canSearch = !busy && track != null && query.isNotEmpty()
@@ -294,17 +296,17 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
    }
    OutlinedTextField(title, { title=it.take(256); failed=null },
     modifier=Modifier.fillMaxWidth().padding(top=12.dp), singleLine=true, enabled=!busy,
-    label={ Text("Song title") }, shape=RoundedCornerShape(16.dp))
+    label={ Text(stringResource(R.string.song_title)) }, shape=RoundedCornerShape(16.dp))
    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
     .clickable(enabled=canSearch) { search(null, true) }
     .heightIn(min=64.dp).padding(horizontal=12.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
     Glyph(Symbol.Search)
     Column(Modifier.weight(1f).padding(start=12.dp)) {
-     Text("Match with artist and duration",style=MaterialTheme.typography.titleMedium,color=Color.White)
+     Text(stringResource(R.string.match_duration),style=MaterialTheme.typography.titleMedium,color=Color.White)
      Text(when {
-      busy && request?.source == null -> "Searching providers…"
-      failed != null && failed?.source == null -> "No lyrics found. Edit the title and try again."
-      else -> "Search online again, even if lyrics are saved."
+      busy && request?.source == null -> stringResource(R.string.finding_lyrics)
+      failed != null && failed?.source == null -> stringResource(R.string.edit_title)
+      else -> stringResource(R.string.refresh_lyrics)
      },style=MaterialTheme.typography.bodySmall,color=Color.White.copy(alpha=.72f))
     }
     if (busy && request?.source == null) CircularProgressIndicator(Modifier.size(20.dp),color=Color.White,strokeWidth=2.dp)
@@ -330,19 +332,19 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
      Column(Modifier.weight(1f).padding(start=12.dp)) {
       Text(source.label,style=MaterialTheme.typography.titleMedium,color=Color.White)
       Text(when {
-       request?.source==source -> "Loading lyrics..."
-       failed?.source==source && source.id in stored -> "Refresh failed. Saved lyrics available."
-       failed?.source==source -> "Could not load lyrics. Tap to retry."
-       changed && query.isNotEmpty() -> "Search this title"
-       source == LyricsSource.Unison && !available -> "Requires an artist · Saved lyrics only"
+       request?.source==source -> stringResource(R.string.loading_lyrics)
+       failed?.source==source && source.id in stored -> stringResource(R.string.saved_lyrics)
+       failed?.source==source -> stringResource(R.string.retry_lyrics)
+       changed && query.isNotEmpty() -> stringResource(R.string.search_title)
+       source == LyricsSource.Unison && !available -> stringResource(R.string.needs_artist)
        selected -> when {
         lyrics.hasTrueWordSync -> "Current provider · Word sync"
         lyrics.synced -> "Current provider · Line sync"
         else -> "Current provider · Plain text"
        }
-       !available -> "Lyrics not found"
-       source.id in stored || source==LyricsSource.Local -> "Lyrics found · Tap to use"
-       else -> "Tap to fetch"
+       !available -> stringResource(R.string.not_found_lyrics)
+       source.id in stored || source==LyricsSource.Local -> stringResource(R.string.use_lyrics)
+       else -> stringResource(R.string.fetch_lyrics)
       },style=MaterialTheme.typography.bodySmall,color=Color.White.copy(alpha=.72f))
      }
      if (request?.source == source) CircularProgressIndicator(Modifier.size(20.dp),color=Color.White,strokeWidth=2.dp)
@@ -561,20 +563,21 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
         } else Modifier)) {
       if (layout == PlayerTheme.Vinyl) {
        val clearance = if (wide) Modifier else Modifier.statusBarsPadding()
-        VinylDeck(bitmap, p.playing, Modifier.fillMaxSize().then(clearance), p.currentId, p.buffering || styles || section != 0, wide,
+       VinylDeck(bitmap, p.playing, Modifier.fillMaxSize().then(clearance), p.currentId, p.buffering || styles || section != 0, wide,
           if (dynamicArtworkTint) androidx.compose.ui.graphics.lerp(palette.container,palette.accent,.32f).copy(alpha=.07f) else Color.Transparent,
           progress = { if (p.durationMs > 0) positionMs().toFloat() / p.durationMs else 0f },
           onPlayPause = { onToggle() })
-      } else
-      // Keep the image square while the visible crop morphs from the dock into the hero.
-      PlayerCover(bitmap, Modifier.matchParentSize().wrapContentSize(unbounded = true).size(side).graphicsLayer {
-       val mini = motion.miniCover
-       val t = if (mini.isEmpty || reducedMotion) 1f else motion.progress
-       val start = mini.width / size.width.coerceAtLeast(1f)
-       val zoom = lerp(start, breathScale, t)
-       scaleX = zoom / lerp(start / widthFraction, 1f, t)
-       scaleY = zoom / lerp(start / heightFraction, 1f, t)
-      })
+      } else {
+       // Keep the image square while the visible crop morphs from the dock into the hero.
+       PlayerCover(bitmap, Modifier.matchParentSize().wrapContentSize(unbounded = true).size(side).graphicsLayer {
+        val mini = motion.miniCover
+        val t = if (mini.isEmpty || reducedMotion) 1f else motion.progress
+        val start = mini.width / size.width.coerceAtLeast(1f)
+        val zoom = lerp(start, breathScale, t)
+        scaleX = zoom / lerp(start / widthFraction, 1f, t)
+        scaleY = zoom / lerp(start / heightFraction, 1f, t)
+       })
+      }
       if (hiResNow && layout == PlayerTheme.Video) HiResMark(
        Modifier.align(Alignment.TopEnd).padding(end = 16.dp, top = 84.dp).then(controls)
       )

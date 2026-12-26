@@ -1,5 +1,6 @@
 package com.sonora.ui.settings
 
+import com.sonora.R
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -83,14 +84,12 @@ internal fun ConnectedServiceCard(
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = .58f),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = .58f), lineHeight = 19.sp)
             }
             Spacer(Modifier.width(2.dp))
             ServiceStatusPill(status)
         }
-        Text(detail, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = .55f),
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(detail, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = .55f), lineHeight = 19.sp)
         content()
     }
 }

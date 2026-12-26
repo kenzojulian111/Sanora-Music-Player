@@ -1,5 +1,7 @@
-﻿package com.sonora.ui
+package com.sonora.ui
 
+import androidx.compose.ui.res.stringResource
+import com.sonora.R
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
@@ -72,7 +74,6 @@ import com.sonora.ytm.YtmInnerTubeClient
 import com.sonora.ytm.YtmParser
 import com.sonora.ytm.YtmStreamResolver
 import com.sonora.player.ReplayState
-import com.sonora.player.AddonSearchUiState
 import com.sonora.player.YtmBrowseUiState
 import com.sonora.player.YtmExploreUiState
 import com.sonora.player.YtmHomeUiState
@@ -140,7 +141,6 @@ fun SonoraAppScaffold(
     ytmBrowse: StateFlow<YtmBrowseUiState> = MutableStateFlow(YtmBrowseUiState()),
     ytmLibrary: StateFlow<YtmLibraryUiState> = MutableStateFlow(YtmLibraryUiState()),
     ytmExplore: StateFlow<YtmExploreUiState> = MutableStateFlow(YtmExploreUiState()),
-    addonSearch: StateFlow<AddonSearchUiState> = MutableStateFlow(AddonSearchUiState()),
     driveSearch: StateFlow<com.sonora.player.DriveSearchUiState> = MutableStateFlow(com.sonora.player.DriveSearchUiState()),
     onRefreshYtmHome: () -> Unit = {}, onRefreshYtmLibrary: () -> Unit = {}, onRefreshYtmExplore: () -> Unit = {},
     onLoadYtmBrowse: (String, String?) -> Unit = { _, _ -> },
@@ -148,6 +148,7 @@ fun SonoraAppScaffold(
     onFillSimilarQueue: () -> Unit = {},
     openNowPlayingRequest: Int = 0,
     onVisitYtmLibrary: () -> Unit = onRefreshYtmLibrary,
+    onDeletePlaylist: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val backdrop = rememberLayerBackdrop()
@@ -229,7 +230,7 @@ fun SonoraAppScaffold(
         val previous = pages.indexOf(route)
         pages = if (previous < 0) pages + route else pages.take(previous + 1)
     }
-    fun openWrapped(range: ReplayRange = ReplayRange.Yearly) { onReplayRange(range); open("replay") }
+    fun openWrapped(range: ReplayRange = ReplayRange(ReplayYear.latest(library.replayYears).year)) { onReplayRange(range); open("replay") }
     fun back() {
         if (pages.isEmpty()) selectTab(BottomTab.Home) else pages = pages.dropLast(1)
     }
@@ -241,7 +242,6 @@ fun SonoraAppScaffold(
     val rawYtmBrowseState by ytmBrowse.collectAsStateWithLifecycle()
     val rawYtmLibraryState by ytmLibrary.collectAsStateWithLifecycle()
     val ytmExploreState by ytmExplore.collectAsStateWithLifecycle()
-    val addonSearchState by addonSearch.collectAsStateWithLifecycle()
     val driveSearchState by driveSearch.collectAsStateWithLifecycle()
     // Sign-in and account switches already trigger a library sync in the model.
     LaunchedEffect(current.root, current.destination) {
@@ -328,10 +328,6 @@ fun SonoraAppScaffold(
         open("ytm", browseId)
     }
     fun playYtmSong(song: com.sonora.ytm.YtmSong) {
-        val track = song.toTrack()
-        onPlaySelection(listOf(track), track.id)
-    }
-    fun playAddonSong(song: com.sonora.addon.AddonSong) {
         val track = song.toTrack()
         onPlaySelection(listOf(track), track.id)
     }
@@ -425,7 +421,11 @@ fun SonoraAppScaffold(
                             when {
                                 route.wrapped -> {
                                     val stats by replay.collectAsStateWithLifecycle()
-                                    ReplayScreen(stats.summary, stats.range, onReplayRange, { back() },
+                                    if (stats.ready && stats.range.year != null) {
+                                        com.sonora.ui.replay.ReplayDeck(stats, library.replayYears, onReplayRange, { back() })
+                                    } else if (stats.ready) ReplayScreen(stats.summary, stats.range, { range ->
+                                        onReplayRange(if (range.year == null) range else ReplayRange(ReplayYear.latest(library.replayYears).year))
+                                    }, { back() },
                                         { onPlayGroup(it, false) }, { profile = true }, profileDisplayName, profileAvatarUri,
                                         inventoryTracks = library.tracks.size,
                                         inventoryAlbums = library.tracks.distinctBy { com.sonora.ui.library.albumKey(it) }.size,
@@ -440,7 +440,7 @@ fun SonoraAppScaffold(
                                 route.destination in listOf("album", "cueAlbum", "playlist", "liked") -> CollectionDetailScreen(
                                     destination = requireNotNull(route.destination),
                                     selection = route.selection,
-                                    library = library,
+                                    library = if (route.root == BottomTab.Search.rootId) remember(library) { library.localSearchLibrary() } else library,
                                     currentId = playback.currentId,
                                     onBack = { back() },
                                     onPlay = onPlaySelection,
@@ -453,7 +453,7 @@ fun SonoraAppScaffold(
                                 route.destination == "playlists" -> AllPlaylistsScreen(library, ytmLibraryState, { back() },
                                     { if (ytmSignedIn) openYtmBrowse("VLLM") else open("liked") },
                                     { open("playlist", it) }, { openYtmBrowse(it) }, { playlistActions = true }, onRefreshYtmLibrary,
-                                    { open("legacyPlaylist", it) })
+                                    { open("legacyPlaylist", it) }, onDeletePlaylist = onDeletePlaylist)
                                 route.destination == "legacyPlaylist" -> Column(Modifier.fillMaxSize()) {
                                     SymbolButton(Symbol.Back, "Back", { back() })
                                     ImportedPlaylists(initialPlaylistId = route.selection) { onPlaySelection(listOf(it), it.id) }
@@ -475,13 +475,14 @@ fun SonoraAppScaffold(
                                     onOpen = ::open, onPlay = onPlaySelection,
                                     playing = playback.playing && !now, pauseLocal = { if (playback.playing) onToggle() },
                                     ytmSearchState = ytmSearchState, onPlayYtmSong = { playYtmSong(it) },
-                                    addonSearchState = addonSearchState, onPlayAddonSong = { playAddonSong(it) },
                                     driveSearchState = driveSearchState, onPlayDrive = { id, name -> playDrive(id, name) },
                                 )
                                 route.destination != null || route.root == BottomTab.Albums.rootId -> LibraryBrowseScreen(
-                                    route.destination ?: "albums", route.selection, library, playback.currentId,
+                                    route.destination ?: "albums", route.selection,
+                                    if (route.root == BottomTab.Search.rootId && route.destination == "artist") remember(library) { library.localSearchLibrary() } else library,
+                                    playback.currentId,
                                     { back() }, { page, id -> open(page, id) }, onPlaySelection, onPlayGroup, onRefresh, onAddFolder,
-                                    { removeFolder = it }, { playlistActions = true }, onPinPlaylist, hasPermission, onPermission, onSettings,
+                                    { removeFolder = it }, { playlistActions = true }, onPinPlaylist, onDeletePlaylist, hasPermission, onPermission, onSettings,
                                     playing = playback.playing && !now, showBack = route.destination != null,
                                     ytmBrowseState = ytmBrowseState,
                                 )
@@ -493,7 +494,7 @@ fun SonoraAppScaffold(
                                 else -> LibraryHome(library, { section -> open(listOf("tracks", "albums", "artists", "folders", "cue", "downloads")[section]) },
                                     { if (ytmSignedIn) openYtmBrowse("VLLM") else open("liked") }, { open("playlist", it) }, { playlistActions = true }, { open("playlists") }, { onPlaySelection(listOf(it), it.id) },
                                     { openWrapped(ReplayRange.Lifetime) }, { profile = true }, profileDisplayName, profileAvatarUri,
-                                    profileHandle = ytmAccountHandle, ytm = ytmLibraryState, onYtm = { openYtmBrowse(it) }, onRefreshYtm = onRefreshYtmLibrary, onLegacy = { open("legacyPlaylist", it) })
+                                    profileHandle = ytmAccountHandle, ytm = ytmLibraryState, onYtm = { openYtmBrowse(it) }, onRefreshYtm = onRefreshYtmLibrary, onLegacy = { open("legacyPlaylist", it) }, onDeletePlaylist = onDeletePlaylist)
                             }
                         }
                         if (route.destination == null && !route.wrapped) {
@@ -524,7 +525,7 @@ fun SonoraAppScaffold(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (library.loading) Column(Modifier.padding(horizontal = 24.dp, vertical = 4.dp)) {
-                    Text(library.scanMessage.ifBlank { "Scanning local library…" }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(library.scanMessage.ifBlank { stringResource(R.string.scanning) }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                 }
                 library.error?.let { Text(it, Modifier.padding(horizontal = 24.dp, vertical = 6.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -564,20 +565,20 @@ fun SonoraAppScaffold(
     if (spotifyImport) SpotifyImportSheet({ spotifyImport = false }) { id -> spotifyImport = false; open("playlist", id) }
     if (create) {
         var name by remember { mutableStateOf("") }
-        AlertDialog(onDismissRequest = { create = false }, title = { Text("New local playlist") },
-            text = { OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true) },
-            confirmButton = { TextButton({ onCreatePlaylist(name); create = false }, enabled = name.isNotBlank()) { Text("Create") } },
+        AlertDialog(onDismissRequest = { create = false }, title = { Text(stringResource(R.string.new_playlist)) },
+            text = { OutlinedTextField(name, { name = it }, label = { Text(stringResource(R.string.playlist_name)) }, singleLine = true) },
+            confirmButton = { TextButton({ onCreatePlaylist(name); create = false }, enabled = name.isNotBlank()) { Text(stringResource(R.string.create)) } },
             dismissButton = { Row {
-                TextButton({ create = false; spotifyImport = true }) { Text("Import from Spotify") }
-                TextButton({ create = false }) { Text("Cancel") }
+                TextButton({ create = false; spotifyImport = true }) { Text(stringResource(R.string.import_spotify)) }
+                TextButton({ create = false }) { Text(stringResource(R.string.cancel)) }
             } })
     }
-    if (more) AlertDialog(onDismissRequest = { more = false }, title = { Text("Add to playlist") }, text = {
+    if (more) AlertDialog(onDismissRequest = { more = false }, title = { Text(stringResource(R.string.add_playlist)) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            if (library.playlists.isEmpty()) Text("Create a local playlist to collect your tracks.", style = MaterialTheme.typography.bodyMedium)
+            if (library.playlists.isEmpty()) Text(stringResource(R.string.collect_tracks), style = MaterialTheme.typography.bodyMedium)
             library.playlists.forEach { p -> TextButton({ playback.currentId?.let { onAddToPlaylist(p.id, it) }; more = false }) { Text(p.name) } }
         }
-    }, confirmButton = { TextButton({ more = false; create = true }) { Text("New playlist") } }, dismissButton = { TextButton({ more = false }) { Text("Done") } })
+    }, confirmButton = { TextButton({ more = false; create = true }) { Text(stringResource(R.string.new_playlist)) } }, dismissButton = { TextButton({ more = false }) { Text(stringResource(R.string.done)) } })
     if (profile) ProfilePopoverSheet(
         profileDisplayName, profileAvatarUri, library.loading, library.scanMessage,
         handle = ytmAccountHandle.orEmpty(),
@@ -602,13 +603,13 @@ fun SonoraAppScaffold(
     com.sonora.ui.update.UpdateHost()
     signalInfo?.let { item ->
         AlertDialog(onDismissRequest = { signalInfo = null }, title = { Text("Source file") },
-            text = { Text("${item.title}\n${item.formatLabel()}\n${if (item.channelCount > 0) "${item.channelCount} channels" else "Channels not reported"}\n\nLive output diagnostics are available while this track is playing.") },
+            text = { Text("${item.title}\n${item.formatLabel()}\n${if (item.channelCount > 0) "${item.channelCount} channels" else "Channels not reported"}\n\n${stringResource(R.string.signal_live)}") },
             confirmButton = { TextButton({ signalInfo = null; onPlay(item.id); motion.open() }) { Text("Play & view signal path") } },
-            dismissButton = { TextButton({ signalInfo = null }) { Text("Done") } })
+            dismissButton = { TextButton({ signalInfo = null }) { Text(stringResource(R.string.done)) } })
     }
-    removeFolder?.let { uri -> AlertDialog(onDismissRequest = { removeFolder = null }, title = { Text("Remove saved folder?") },
-        text = { Text("This removes folder access and its library entries. Your audio files stay on the device.") },
-        confirmButton = { TextButton({ onRemoveFolder(uri); removeFolder = null }) { Text("Remove") } }, dismissButton = { TextButton({ removeFolder = null }) { Text("Cancel") } }) }
+    removeFolder?.let { uri -> AlertDialog(onDismissRequest = { removeFolder = null }, title = { Text(stringResource(R.string.remove_saved)) },
+        text = { Text(stringResource(R.string.remove_explain)) },
+        confirmButton = { TextButton({ onRemoveFolder(uri); removeFolder = null }) { Text(stringResource(R.string.remove)) } }, dismissButton = { TextButton({ removeFolder = null }) { Text(stringResource(R.string.cancel)) } }) }
 }
 
 @Composable
@@ -666,9 +667,11 @@ fun MiniPlayerBar(
     }
 }
 
+internal fun miniPlayerLabel(text: String): String = text.trim().replace('\n', ' ').replace('\r', ' ')
+
 @Composable
 private fun MiniPlayerLine(text: String, style: TextStyle, color: Color) {
-    Text(text.trimEnd { it.isWhitespace() || it in "【([「『" }, modifier = Modifier.fillMaxWidth(),
+    Text(miniPlayerLabel(text), modifier = Modifier.fillMaxWidth(),
         style = style, color = color, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
 }
 

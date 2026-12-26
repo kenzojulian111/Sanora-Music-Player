@@ -326,6 +326,9 @@ private fun paxSenixLyrics(lookup: LyricsLookup): LyricsResult {
 
 private const val MXM_BASE = "https://apic.musixmatch.com/ws/1.1"
 private const val MXM_APP_ID = "mobile-app-v1.0"
+// Fallback for the shared signing constant used by Musixmatch's public web client.
+// The bundle lookup below takes precedence. Rotation can invalidate this fallback.
+// Never log this value, signed URLs or the separate runtime token.
 private const val MXM_FALLBACK_SECRET = "f09016176ba43a1cfd1031fbd6b3d26c"
 private val mxmGuid = java.util.UUID.randomUUID().toString()
 private var mxmSecret: String? = null

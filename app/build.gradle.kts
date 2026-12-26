@@ -11,8 +11,15 @@ rootProject.file("keystore.properties").takeIf { it.exists() }?.useLines { lines
     }
 }
 val hasReleaseKey = releaseProps["storeFile"] != null
+// Android can request Indonesian as legacy "in". Maintain one translation source.
+val legacyIndonesianResources = tasks.register<Sync>("legacyIndonesianResources") {
+    from("src/main/res/values-id") { into("values-in") }
+    into(layout.buildDirectory.dir("generated/legacyIndonesian/res"))
+}
 android {
+ sourceSets.getByName("main").res.srcDir(legacyIndonesianResources)
  sourceSets.getByName("androidTest").assets.srcDir("$projectDir/schemas")
+ androidResources { localeFilters += listOf("en", "id", "in", "ja", "ko", "zh-rCN") }
  namespace = "com.sonora"
  buildToolsVersion = "35.0.0"
  // InnerTubeX's AAR requires compiling against 37; targetSdk (runtime behaviour) stays 36.

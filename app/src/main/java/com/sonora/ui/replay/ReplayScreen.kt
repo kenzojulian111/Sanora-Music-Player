@@ -1,5 +1,8 @@
 package com.sonora.ui.replay
 
+import androidx.compose.ui.res.stringResource
+import com.sonora.R
+import androidx.compose.ui.platform.LocalResources
 import androidx.core.graphics.withSave
 import androidx.core.graphics.createBitmap
 
@@ -61,7 +64,7 @@ import java.io.File
  onBack: () -> Unit, onPlay: (List<Track>) -> Unit, onProfile: () -> Unit,
  profileName: String = "Local Listener", profileAvatar: String? = null,
  inventoryTracks: Int = 0, inventoryAlbums: Int = 0, inventoryHiRes: Int = 0) {
- val lead = summary.songs.firstOrNull()?.track
+ val lead = summary.songs.firstOrNull()?.track?.replayLocal()
  val cover = rememberCoverBitmap(lead,96)
  val tint by produceState(Color(0xFF302719),cover) {
   value = withContext(Dispatchers.Default) {
@@ -86,7 +89,7 @@ import java.io.File
      Text(listener, style=MaterialTheme.typography.bodyMedium, color=Color.White.copy(.75f),
       maxLines=1, overflow=TextOverflow.Ellipsis)
     }
-    GlassSurface { IconButton(onProfile) { ProfileAvatar(profileAvatar, Modifier.size(34.dp)) } }
+    GlassSurface { IconButton(onProfile) { ProfileAvatar(profileAvatar.replayLocal(), Modifier.size(34.dp)) } }
    }
   }
   item("periods") { ReplayPeriods(range,onRange) }
@@ -111,9 +114,9 @@ import java.io.File
   if (summary.plays == 0) item("start") {
    GlassSurface(Modifier.fillMaxWidth()) {
     Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-     Text("No plays in this period",style=MaterialTheme.typography.titleMedium)
-     Text("Listen for 30 seconds or half a short song to add it to Replay.",style=MaterialTheme.typography.bodyMedium)
-     if (inventoryTracks > 0) Text("In your library · $inventoryTracks tracks · $inventoryAlbums albums · $inventoryHiRes Hi-Res",
+     Text(stringResource(R.string.no_plays),style=MaterialTheme.typography.titleMedium)
+     Text(stringResource(R.string.replay_help),style=MaterialTheme.typography.bodyMedium)
+     if (inventoryTracks > 0) Text(stringResource(R.string.inventory, inventoryTracks, inventoryAlbums, inventoryHiRes),
       style=MaterialTheme.typography.bodySmall, color=Color.White.copy(.72f))
     }
    }
@@ -132,7 +135,7 @@ import java.io.File
   item("credit") { Text("Archive by SONORA", style=MaterialTheme.typography.labelSmall,
    letterSpacing=1.sp, color=Color.White.copy(.62f)) }
  }
- share?.let { ReplayShareSheet(it,range,listener,profileAvatar,tint.toArgb()) { share=null } }
+ share?.let { ReplayShareSheet(it,range,listener,profileAvatar.replayLocal(),tint.toArgb()) { share=null } }
 }
 
 private fun playLabel(plays: Int) = if (plays == 1) "1 play" else "$plays plays"
@@ -158,7 +161,7 @@ private fun LazyListScope.ranks(title: String, rows: List<ReplayRank>, genre: Bo
   Text(title,Modifier.padding(top=12.dp),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
  }
  if (rows.isEmpty()) item("$title-empty",contentType="missing") {
-  Text(if (genre) "No genre tags in this period." else "No matching metadata in this period.",
+  Text(if (genre) stringResource(R.string.no_genre) else stringResource(R.string.no_metadata),
    style=MaterialTheme.typography.bodyMedium, color=Color.White.copy(.72f))
  }
  itemsIndexed(rows, key={ i,_ -> "$title-$i" },contentType={ _,_ -> "rank" }) { index, row ->
@@ -204,8 +207,9 @@ private fun LazyListScope.ranks(title: String, rows: List<ReplayRank>, genre: Bo
    }
   }
   summary.peakDay?.let { day ->
-   val label = remember(day) { runCatching { java.time.LocalDate.parse(day)
-    .format(java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMM yyyy")) }.getOrDefault(day) }
+   val locale = LocalResources.current.configuration.locales[0]
+   val label = remember(day, locale) { runCatching { java.time.LocalDate.parse(day)
+    .format(java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.FULL).withLocale(locale)) }.getOrDefault(day) }
    Text("Busiest day · $label · " + durationLabel(summary.peakDayMs),style=MaterialTheme.typography.bodyMedium)
   }
   if (summary.longestStreakDays > 1) Text("Longest streak · " + summary.longestStreakDays + " days",
@@ -229,7 +233,7 @@ private val genreColors = listOf(Color(0xFF96503F),Color(0xFF405D84),Color(0xFF8
     contentAlignment=Alignment.Center) {
     Text(rank.name.take(1).uppercase(),style=MaterialTheme.typography.titleLarge,color=Color.White)
    }
-  } else CoverArt(rank.track, Modifier.size(48.dp).then(if(artist) Modifier.clip(CircleShape) else Modifier),
+  } else CoverArt(rank.track?.replayLocal(), Modifier.size(48.dp).then(if(artist) Modifier.clip(CircleShape) else Modifier),
    cornerRadius=8.dp, pixels=128)
   Column(Modifier.weight(1f)) {
    Text(rank.name, maxLines=1, overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium)
@@ -280,7 +284,7 @@ private val genreColors = listOf(Color(0xFF96503F),Color(0xFF405D84),Color(0xFF8
   shape=RoundedCornerShape(topStart=28.dp,topEnd=28.dp),containerColor=Color(0xFF16161A)) {
    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(bottom=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
     Text("Share my Replay",style=MaterialTheme.typography.headlineMedium)
-    Text("Choose a card style, shape, and what appears in the exported image.",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(stringResource(R.string.share_help),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
      ReplayCardTheme.entries.forEach { option ->
       FilterChip(shareTheme == option, { shareTheme = option }, label = { Text(option.label) })
@@ -291,7 +295,7 @@ private val genreColors = listOf(Color(0xFF96503F),Color(0xFF405D84),Color(0xFF8
      FilterChip(exportHeight == 1920, { exportHeight = 1920 }, label = { Text("9:16 · 1080×1920") })
     }
     Text("Image privacy",style=MaterialTheme.typography.titleMedium)
-    Text("These choices only affect the PNG; the switches are not drawn into it.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(stringResource(R.string.privacy_help),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     ReplayPrivacyToggle("Profile name", includeIdentity) { includeIdentity = it }
     ReplayPrivacyToggle("Listening totals", includeMetrics) { includeMetrics = it }
     ReplayPrivacyToggle("Track and album details", includeTrackDetails) { includeTrackDetails = it }
@@ -385,7 +389,7 @@ private suspend fun renderReplay(
   }
   suspend fun art(rank: ReplayRank, x: Float, y: Float, size: Float, round: Boolean) {
    if (!options.includeArtwork) return
-   val t=rank.track ?: return
+   val t=rank.track?.replayLocal() ?: return
    val key="${t.uri}:${t.modified}:${t.pictureOffset}:${t.pictureLength}:${t.artworkUri}"
    val bmp=ArtworkLoader.load(context.contentResolver,context,t,key,if (size <= 56f) 128 else 320) ?: return
    val rect=RectF(x,y,x+size,y+size)
@@ -412,14 +416,14 @@ private suspend fun renderReplay(
   image
 }
 
-private fun writeReplay(context: Context, uri: Uri, image: Bitmap) {
+internal fun writeReplay(context: Context, uri: Uri, image: Bitmap) {
  context.contentResolver.openOutputStream(uri)?.use {
   if(!image.compress(Bitmap.CompressFormat.PNG,100,it)) throw java.io.IOException("Could not write Replay image")
  } ?: throw java.io.IOException("Could not open Replay destination")
 }
 
 @androidx.annotation.RequiresApi(29)
-private fun saveReplay(context: Context, image: Bitmap) {
+internal fun saveReplay(context: Context, image: Bitmap) {
  val resolver=context.contentResolver
  val uri=resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,ContentValues().apply {
   put(MediaStore.Images.Media.DISPLAY_NAME,"sonora-replay-${System.currentTimeMillis()}.png")
@@ -436,10 +440,10 @@ private fun saveReplay(context: Context, image: Bitmap) {
  }
 }
 
-private suspend fun shareReplay(context: Context,image: Bitmap) {
+internal suspend fun shareReplay(context: Context,image: Bitmap, name: String = "stats") {
  val file=withContext(Dispatchers.IO) {
-  val directory=File(context.cacheDir,"replay").apply {mkdirs()};val result=File(directory,"sonora-replay.png")
-  result.outputStream().use { if(!image.compress(Bitmap.CompressFormat.PNG,100,it)) throw java.io.IOException("Could not write Replay image") };result
+  val directory=File(context.cacheDir,"replay").apply { mkdirs() }
+  writeReplayFile(directory, name) { stream -> image.compress(Bitmap.CompressFormat.PNG,100,stream) }
  }
  val uri=FileProvider.getUriForFile(context,"${context.packageName}.share",file)
  context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),"Share your Replay"))

@@ -1,5 +1,7 @@
 package com.sonora.ui.settings
 
+import androidx.compose.ui.res.stringResource
+import com.sonora.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
@@ -20,8 +22,8 @@ internal fun ConnectedServices(
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ConnectedServiceCard(
             title = "YouTube Music",
-            subtitle = "Streaming · Video & Audio",
-            detail = "Sign in with Google · Encrypted & excluded from backup",
+            subtitle = stringResource(R.string.streaming),
+            detail = stringResource(R.string.google_help),
             icon = com.sonora.R.drawable.ic_brand_youtube_music,
             status = youtubeStatus,
         ) {
@@ -31,8 +33,8 @@ internal fun ConnectedServices(
         }
         ConnectedServiceCard(
             title = "Qobuz",
-            subtitle = "Native FLAC engine",
-            detail = "Lossless streaming · Account credentials encrypted on this device",
+            subtitle = stringResource(R.string.flac_engine),
+            detail = stringResource(R.string.qobuz_help),
             icon = com.sonora.R.drawable.ic_brand_qobuz,
             status = qobuzStatus,
         ) {

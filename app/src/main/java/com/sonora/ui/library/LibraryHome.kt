@@ -2,6 +2,7 @@
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -48,11 +49,19 @@ fun LibraryHome(
     ytm: com.sonora.player.YtmLibraryUiState = com.sonora.player.YtmLibraryUiState(),
     onYtm: (String) -> Unit = {}, onRefreshYtm: () -> Unit = {}, onLegacy: (String) -> Unit = {},
     profileHandle: String? = null,
+    onDeletePlaylist: (String) -> Unit = {},
 ) {
     val insights by produceState(ListeningInsights(0, 0, null, null, null), library.tracks, library.history) {
         value = withContext(Dispatchers.Default) { listeningInsights(library.tracks, library.history) }
     }
     val playlists = remember(library.playlists) { library.playlists.sortedByDescending { it.pinned } }
+    var pendingDelete by remember { mutableStateOf<Pair<String, String>?>(null) }
+    pendingDelete?.let { (id, name) ->
+        DeletePlaylistDialog(name, { pendingDelete = null }) {
+            onDeletePlaylist(id)
+            pendingDelete = null
+        }
+    }
     val context = LocalContext.current.applicationContext
     val firstPlay by remember(context) {
         com.sonora.data.LibraryDatabase.get(context).history().observeFirstPlay().distinctUntilChanged()
@@ -156,7 +165,8 @@ fun LibraryHome(
                 }
                 items(playlists, key = { it.id }) { playlist ->
                     PlaylistCard(playlist.name, library.playlistSongs(playlist.id), { onPlaylist(playlist.id) },
-                        Modifier.width(156.dp).animateItem(), pinned = playlist.pinned, coverUrl = playlist.coverUrl, origin = playlist.origin)
+                        Modifier.width(156.dp).animateItem(), pinned = playlist.pinned, coverUrl = playlist.coverUrl, origin = playlist.origin,
+                        onLongClick = if (playlist.origin == null) ({ pendingDelete = playlist.id to playlist.name }) else null)
                 }
                 items(legacy, key = { "legacy:" + it.playlistId }) { playlist ->
                     PlaylistCard(playlist.title, emptyList(), { onLegacy(playlist.playlistId) }, Modifier.width(156.dp),
@@ -186,8 +196,8 @@ internal fun LibraryState.playlistSongs(id: String): List<Track> = remember(id, 
 
 
 @Composable
-fun PlaylistCard(name: String, tracks: List<Track>, onClick: () -> Unit, modifier: Modifier = Modifier, liked: Boolean = false, pinned: Boolean = false, countOverride: Int? = null, coverUrl: String? = null, origin: String? = null, subtitleOverride: String? = null) {
-    Column(modifier.clickable(onClick = onClick), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+fun PlaylistCard(name: String, tracks: List<Track>, onClick: () -> Unit, modifier: Modifier = Modifier, liked: Boolean = false, pinned: Boolean = false, countOverride: Int? = null, coverUrl: String? = null, origin: String? = null, subtitleOverride: String? = null, onLongClick: (() -> Unit)? = null) {
+    Column(modifier.then(if (onLongClick == null) Modifier.clickable(onClick = onClick) else Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF211C24))) {
             if (coverUrl != null) coil.compose.AsyncImage(rememberLibraryArtwork(coverUrl, CoverSize.Card), null,
                 Modifier.fillMaxSize(), contentScale = ContentScale.Crop)

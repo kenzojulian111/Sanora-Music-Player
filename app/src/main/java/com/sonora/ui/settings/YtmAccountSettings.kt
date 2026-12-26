@@ -1,5 +1,7 @@
 package com.sonora.ui.settings
 
+import androidx.compose.ui.platform.LocalResources
+import com.sonora.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -62,6 +64,7 @@ internal fun YtmAccountSettings(
     profileName: String = "", profileAvatar: String? = null, profileHandle: String? = null, onProfile: (() -> Unit)? = null,
     onStatusChanged: (ServiceConnectionStatus) -> Unit = {},
 ) {
+    val resources = LocalResources.current
     val context = LocalContext.current
     val store = remember { YtmAuthStore(context) }
     val client = remember(store) { YtmInnerTubeClient(store) }
@@ -89,7 +92,7 @@ internal fun YtmAccountSettings(
         runCatching { refresh() }
             .onFailure {
                 if (it !is CancellationException) {
-                    error = "Saved accounts unavailable. Disconnect and sign in again."
+                    error = resources.getString(R.string.accounts_failed)
                     onStatusChanged(ServiceConnectionStatus.Unavailable)
                 }
             }
@@ -104,7 +107,7 @@ internal fun YtmAccountSettings(
                     YtmParser.parseAccountChannels(client.accountsList())
                 }
             }.onSuccess { channels = it }
-                .onFailure { if (it !is CancellationException) error = "Could not load your channels. Check your connection and retry." }
+                .onFailure { if (it !is CancellationException) error = resources.getString(R.string.channels_failed) }
             busy = false
         }
     }
@@ -134,7 +137,7 @@ internal fun YtmAccountSettings(
                             channels = emptyList()
                             manageAccounts = false
                             refresh()
-                        }.onFailure { if (it !is CancellationException) error = "Could not remove this account." }
+                        }.onFailure { if (it !is CancellationException) error = resources.getString(R.string.account_remove_failed) }
                     }
                 }) { Text("Disconnect") }
                 TextButton({ manageAccounts = !manageAccounts }) { Text(if (manageAccounts) "Done" else "Manage") }
@@ -295,7 +298,7 @@ internal fun YtmAccountSettings(
                     onPageReady = { pageReady = it },
                     onCaptureUnavailable = {
                         loginMessage =
-                            "Not signed in yet. Finish signing in (or pick your channel), then tap Use this account."
+                            resources.getString(R.string.login_help)
                     },
                     onCaptured = { captured ->
                         signingIn = true
@@ -332,7 +335,7 @@ internal fun YtmAccountSettings(
                                 refresh()
                             }.onFailure {
                                 if (it !is CancellationException) {
-                                    loginMessage = "Could not save this sign-in. Try again."
+                                    loginMessage = resources.getString(R.string.login_save_failed)
                                 }
                             }
                             signingIn = false

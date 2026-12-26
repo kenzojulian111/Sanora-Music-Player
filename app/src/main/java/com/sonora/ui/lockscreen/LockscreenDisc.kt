@@ -304,7 +304,7 @@ private fun ControlRail(
     }
 }
 
-private fun Modifier.discGlass(): Modifier = background(
+private fun Modifier.discGlass(): Modifier = this.background(
     Brush.verticalGradient(listOf(Color.White.copy(.16f), Color.White.copy(.08f))),
     CircleShape,
 ).border(

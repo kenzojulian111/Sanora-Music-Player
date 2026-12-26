@@ -23,7 +23,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.scale
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import com.sonora.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal data class PlayerArtwork(
     val palette: ArtworkPalette = ArtworkPalette.Neutral,
@@ -130,6 +135,38 @@ private fun boxBlur(pixels: IntArray, w: Int, h: Int, radius: Int) {
             rSum += ((inP shr 16) and 0xFF) - ((outP shr 16) and 0xFF)
             gSum += ((inP shr 8) and 0xFF) - ((outP shr 8) and 0xFF)
             bSum += (inP and 0xFF) - (outP and 0xFF)
+        }
+    }
+}
+
+/**
+ * Shared 96px pre-blurred artwork for detail/carousel headers. Runs the same
+ * [PlayerArtwork.from] sampling on a background dispatcher (never a live
+ * full-resolution blur), keyed by the source bitmap in produceState, and
+ * stays null while reduced effects are on or no artwork exists.
+ */
+@Composable
+internal fun rememberAmbientArtwork(cover: Bitmap?): PlayerArtwork? {
+    val reduced = LocalReducedEffects.current
+    val art by produceState<PlayerArtwork?>(null, cover, reduced) {
+        value = if (reduced || cover == null) null
+            else withContext(Dispatchers.Default) { PlayerArtwork.from(cover) }
+    }
+    return art
+}
+
+/** Blurred wash layer for headers: overscaled crop, gentle saturation push, crossfade on change. */
+@Composable
+internal fun AmbientArtworkWash(artwork: PlayerArtwork?, modifier: Modifier = Modifier, alpha: Float = .45f, scale: Float = 1.3f) {
+    val saturation = remember { androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(1.3f) } }
+    Crossfade(artwork, modifier, tween(300), label = "ambient artwork wash") { art ->
+        art?.wash?.let { wash ->
+            Image(
+                wash.asImageBitmap(), null,
+                Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale },
+                alpha = alpha, contentScale = ContentScale.Crop,
+                colorFilter = androidx.compose.ui.graphics.ColorFilter.colorMatrix(saturation),
+            )
         }
     }
 }

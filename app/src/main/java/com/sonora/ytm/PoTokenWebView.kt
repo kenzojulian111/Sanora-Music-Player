@@ -1,7 +1,6 @@
 package com.sonora.ytm
 
 import android.content.Context
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -10,9 +9,9 @@ import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebView
+import android.webkit.WebResourceRequest
 import android.webkit.WebViewClient
 import androidx.annotation.MainThread
-import androidx.annotation.RequiresApi
 import androidx.collection.ArrayMap
 import com.sonora.BuildConfig
 import kotlinx.coroutines.CancellationException
@@ -90,18 +89,15 @@ class PoTokenWebView private constructor(
         webViewSettings.userAgentString = USER_AGENT
         webViewSettings.blockNetworkLoads = true // the WebView does not need internet access
 
+        webViewSettings.allowFileAccess = false
+        webViewSettings.allowContentAccess = false
         webView.addJavascriptInterface(this, JS_INTERFACE)
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(m: ConsoleMessage): Boolean {
-                val msg = m.message()
-                when (m.messageLevel()) {
-                    ConsoleMessage.MessageLevel.ERROR -> Log.e(TAG, "JS: $msg")
-                    ConsoleMessage.MessageLevel.WARNING -> Log.w(TAG, "JS: $msg")
-                    else -> Log.d(TAG, "JS: $msg")
-                }
-                if (msg.contains("Uncaught")) {
-                    val fmt = "\"$msg\", source: ${m.sourceId()} (${m.lineNumber()})"
+                if (BuildConfig.DEBUG) Log.d(TAG, "JS level=${m.messageLevel()} line=${m.lineNumber()}")
+                if (m.message().contains("Uncaught")) {
+                    val fmt = "Uncaught JavaScript error at line ${m.lineNumber()}"
                     if (initResumed.get()) {
                         // Post-init: an uncaught error here comes from Google's
                         // remotely-served botguard/minter JS — transient, NOT a
@@ -123,12 +119,14 @@ class PoTokenWebView private constructor(
                         }
                     }
                 }
-                return super.onConsoleMessage(m)
+                return true
             }
         }
 
         webView.webViewClient = object : WebViewClient() {
-            @RequiresApi(Build.VERSION_CODES.O)
+            // Only the app-supplied inline document needs this bridge. Never follow links.
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 val didCrash = runCatching { detail.didCrash() }.getOrNull()
                 Log.e(TAG, "PoToken WebView render process gone (didCrash=$didCrash)")
@@ -185,7 +183,7 @@ class PoTokenWebView private constructor(
     @JavascriptInterface
     fun onJsInitializationError(error: String) {
         if (BuildConfig.DEBUG) Log.e(TAG, "PO-token JavaScript initialization failed")
-        onInitializationErrorCloseAndCancel(PoTokenException(error))
+        onInitializationErrorCloseAndCancel(PoTokenException("JavaScript callback failed"))
     }
 
     @JavascriptInterface
@@ -285,7 +283,7 @@ class PoTokenWebView private constructor(
         if (BuildConfig.DEBUG) Log.e(TAG, "PO-token JavaScript callback failed")
         // Always transient here: the minter already created successfully, so
         // an error comes from Google's challenge data, not a broken WebView.
-        poTokenContinuations.remove(requestKey)?.resumeWithException(PoTokenException(error))
+        poTokenContinuations.remove(requestKey)?.resumeWithException(PoTokenException("JavaScript callback failed"))
     }
 
     @JavascriptInterface
@@ -387,6 +385,7 @@ class PoTokenWebView private constructor(
         runCatching {
             webView.clearHistory()
             webView.clearCache(true)
+            webView.removeJavascriptInterface(JS_INTERFACE)
             webView.loadUrl("about:blank")
             webView.onPause()
             webView.removeAllViews()

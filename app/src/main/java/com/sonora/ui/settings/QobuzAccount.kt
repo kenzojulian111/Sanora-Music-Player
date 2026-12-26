@@ -1,5 +1,7 @@
 package com.sonora.ui.settings
 
+import androidx.compose.ui.res.stringResource
+import com.sonora.R
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -38,7 +40,7 @@ internal fun QobuzAccount(onStatusChanged: (ServiceConnectionStatus) -> Unit = {
         LaunchedEffect(result) {
             onStatusChanged(if (result == null) ServiceConnectionStatus.Checking else ServiceConnectionStatus.Unavailable)
         }
-        Text(if (result == null) "Loading account…" else "Secure account storage unavailable",
+        Text(if (result == null) stringResource(R.string.loading_account) else stringResource(R.string.secure_error),
             style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = .62f))
         return
     }
@@ -59,7 +61,7 @@ internal fun QobuzAccount(onStatusChanged: (ServiceConnectionStatus) -> Unit = {
         }
     } else {
         if (state == QobuzAuthState.EXPIRED) {
-            Text("Session expired. Sign in again to stream.", color = qobuzGold,
+            Text(stringResource(R.string.login_expired), color = qobuzGold,
                 style = MaterialTheme.typography.bodySmall)
         }
         key(state) { QobuzLogin(client) }
@@ -114,7 +116,7 @@ private fun QobuzLogin(client: QobuzApiClient) {
     var secret by remember { mutableStateOf(client.account.secret) }
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
-    Text("Use your authorized Qobuz API configuration.", style = MaterialTheme.typography.bodySmall,
+    Text(stringResource(R.string.api_help), style = MaterialTheme.typography.bodySmall,
         color = Color.White.copy(alpha = .62f))
     OutlinedTextField(appId, { appId = it }, Modifier.fillMaxWidth(), enabled = !busy,
         singleLine = true, label = { Text("App ID") })
@@ -126,7 +128,7 @@ private fun QobuzLogin(client: QobuzApiClient) {
     OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), enabled = !busy,
         singleLine = true, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-    if (failed) Text("Sign-in failed. Check your connection, credentials and API configuration.",
+    if (failed) Text(stringResource(R.string.login_failed),
         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
     Button(
         enabled = !busy && listOf(email, password, appId, secret).all { it.isNotBlank() },

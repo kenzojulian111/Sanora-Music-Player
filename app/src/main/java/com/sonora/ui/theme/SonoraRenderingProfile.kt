@@ -38,23 +38,21 @@ internal object SonoraRenderQualityMonitor : Window.OnFrameMetricsAvailableListe
         private set
 
     fun attach(window: Window) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            val refreshRate = window.decorView.display?.refreshRate?.takeIf { it > 0f } ?: 60f
-            frameBudgetNs = (1_000_000_000f / refreshRate).toLong()
-            window.addOnFrameMetricsAvailableListener(this, handler)
-        }
+        val refreshRate = window.decorView.display?.refreshRate?.takeIf { it > 0f } ?: 60f
+        frameBudgetNs = (1_000_000_000f / refreshRate).toLong()
+        window.addOnFrameMetricsAvailableListener(this, handler)
     }
 
     fun detach(window: Window) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            window.removeOnFrameMetricsAvailableListener(this)
-        }
+        window.removeOnFrameMetricsAvailableListener(this)
     }
 
     override fun onFrameMetricsAvailable(window: Window, frameMetrics: FrameMetrics, dropCountSinceLastInvocation: Int) {
         val now = SystemClock.elapsedRealtime()
         val ui = frameMetrics.getMetric(FrameMetrics.TOTAL_DURATION).coerceAtLeast(0L)
-        val gpu = frameMetrics.getMetric(FrameMetrics.GPU_DURATION).takeIf { it > 0L } ?: 0L
+        val gpu = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            frameMetrics.getMetric(FrameMetrics.GPU_DURATION).coerceAtLeast(0L)
+        } else 0L
         uiHistory[historyCursor] = ui
         gpuHistory[historyCursor] = gpu
         historyCursor = (historyCursor + 1) % HISTORY_SIZE

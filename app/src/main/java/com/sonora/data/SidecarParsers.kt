@@ -42,6 +42,27 @@ private fun timedWords(text: String, marks: List<LyricMark>): List<WordTiming> =
 private fun isTrueWordSync(words: List<WordTiming>): Boolean = words.size >= 2
 
 object LrcParser {
+    // Bound both UTF-8 file size and decoded input before regex work or plain-text fallback.
+    const val MAX_BYTES = 1024 * 1024
+    private const val MAX_LINES = 25_000
+
+    internal fun accepts(text: String): Boolean = text.length <= MAX_BYTES &&
+        text.lineSequence().take(MAX_LINES + 1).count() <= MAX_LINES
+
+    internal fun readFile(input: java.io.InputStream): String {
+        val bytes = ByteArray(MAX_BYTES + 1)
+        var size = 0
+        while (size < bytes.size) {
+            val count = input.read(bytes, size, bytes.size - size)
+            if (count < 0) break
+            require(count > 0)
+            size += count
+        }
+        require(size in 1..MAX_BYTES)
+        return bytes.decodeToString(0, size, throwOnInvalidSequence = true)
+            .removePrefix("\uFEFF").also { require(accepts(it)) }
+    }
+
     private val timestamp = Regex("\\[(\\d+):(\\d{2})(?:[.:](\\d{1,3}))?]")
     private val offsetTag = Regex("\\[offset:([+-]?\\d+)]", RegexOption.IGNORE_CASE)
 
@@ -75,7 +96,7 @@ object LrcParser {
     }
 
     fun parse(text: String): List<LyricLine> {
-        if (text.length > 1024 * 1024) return emptyList()
+        if (!accepts(text)) return emptyList()
         val offset = offsetTag.find(text)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
         return text.lineSequence().filter { it.length <= 16 * 1024 }.flatMap { line ->
             val body = line.replace(timestamp, "").trim()

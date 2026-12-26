@@ -6,7 +6,7 @@
  * One copy for the phone's WebView and the desktop's JavaFX WebView alike.
  */
 const val PO_TOKEN_HTML = """<!DOCTYPE html>
-<html lang="en"><head><title></title><script>
+<html lang="en"><head><meta http-equiv="Content-Security-Policy" content="frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><title></title><script>
     /**
      * BotGuard client for generating poTokens.
      * Updated to fix JavaScript 'this' binding issues and match BgUtils v3.2.0 patterns.

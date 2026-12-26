@@ -49,6 +49,7 @@ fun BackdropEffectScope.lens(
                         RoundedRectRefractionWithDispersionShaderString
                     )
                 }
+            if (shader == null) return
             shader.apply {
                 setFloatUniform("size", size.width, size.height)
                 setFloatUniform("offset", -padding, -padding)

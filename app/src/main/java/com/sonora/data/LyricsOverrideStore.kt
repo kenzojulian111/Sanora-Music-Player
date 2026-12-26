@@ -65,6 +65,7 @@ internal class LyricsOverrideStore(
 
     /** Called on IO. Commit the side file before advertising the selection to readers. */
     fun saveManualLyrics(trackId: String, rawLyrics: String, sourceLabel: String) {
+        require(LrcParser.accepts(rawLyrics) && rawLyrics.toByteArray().size <= LrcParser.MAX_BYTES)
         require(rawLyrics.isNotBlank() && (sourceLabel.startsWith("manual:") || sourceLabel.startsWith("local:")))
         val id = hashId(trackId)
         val dir = directory()
@@ -84,7 +85,15 @@ internal class LyricsOverrideStore(
     fun readManualLyrics(trackId: String): String? {
         val id = hashId(trackId)
         if (!prefs.getBoolean("${id}_manual", false) || prefs.getBoolean("${id}_none", false)) return null
-        return File(directory(), "$id.lrc").takeIf { it.isFile }?.readText()
+        val file = File(directory(), "$id.lrc")
+        if (!file.isFile) return null
+        return try {
+            file.inputStream().use(LrcParser::readFile)
+        } catch (_: IllegalArgumentException) {
+            null
+        } catch (_: java.io.IOException) {
+            null
+        }
     }
 
     fun setNone(trackId: String) {

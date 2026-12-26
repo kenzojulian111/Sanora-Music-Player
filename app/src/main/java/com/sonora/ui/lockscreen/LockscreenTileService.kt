@@ -20,6 +20,11 @@ class LockscreenTileService : TileService() {
         }
     }
 
+    // The PendingIntent overload is unavailable before Android 14.
+    @android.annotation.SuppressLint("StartActivityAndCollapseDeprecated")
+    @Suppress("DEPRECATION")
+    private fun openLegacy(intent: Intent) = startActivityAndCollapse(intent)
+
     override fun onClick() {
         super.onClick()
         val intent = Intent(this, LockscreenActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -30,8 +35,7 @@ class LockscreenTileService : TileService() {
             )
             startActivityAndCollapse(pending)
         } else {
-            @Suppress("DEPRECATION")
-            startActivityAndCollapse(intent)
+            openLegacy(intent)
         }
     }
 }

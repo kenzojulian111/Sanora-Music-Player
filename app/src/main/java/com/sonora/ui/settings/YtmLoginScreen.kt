@@ -3,6 +3,8 @@ package com.sonora.ui.settings
 import android.annotation.SuppressLint
 import android.webkit.CookieManager
 import android.webkit.WebView
+import android.graphics.Bitmap
+import android.webkit.WebResourceRequest
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -95,13 +97,23 @@ internal fun YtmLoginScreen(
                 }
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
 
                 webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
+                        !isYtmLoginUrl(request.url.toString())
+
+                    override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                        currentOnPageReady(false)
+                        if (!isYtmLoginUrl(url)) view.stopLoading()
+                    }
+
                     override fun onPageFinished(view: WebView?, url: String?) {
                         // Reaching the Music origin only enables confirmation.
                         // A multi-channel login can still be waiting for the
                         // listener to choose an identity on this very page.
-                        currentOnPageReady(url?.startsWith(MUSIC_ORIGIN) == true)
+                        currentOnPageReady(isYtmMusicUrl(url) && isYtmMusicUrl(view?.url))
                     }
                 }
 
@@ -127,6 +139,10 @@ private fun captureFrom(
     onCaptured: (CapturedYtmSession) -> Unit,
     onUnavailable: () -> Unit,
 ) {
+    if (!isYtmMusicUrl(view.url)) {
+        onUnavailable()
+        return
+    }
     val cookies = CookieManager.getInstance().getCookie(MUSIC_ORIGIN)
     if (cookies == null || !YtmAuthStore.hasApiSid(cookies)) {
         onUnavailable()
@@ -140,7 +156,7 @@ private fun captureFrom(
     view.evaluateJavascript(YTCFG_PROBE) { raw ->
         val config = runCatching { JsonParser.parseString(raw).asJsonObject }.getOrNull()
         val loggedIn = config?.get("loggedIn")?.let { !it.isJsonNull && it.asString == "true" } == true
-        if (config == null || !loggedIn) {
+        if (!isYtmMusicUrl(view.url) || config == null || !loggedIn) {
             onUnavailable()
             return@evaluateJavascript
         }

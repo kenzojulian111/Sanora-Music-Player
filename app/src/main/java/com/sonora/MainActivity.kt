@@ -1,5 +1,7 @@
 package com.sonora
 
+import androidx.compose.ui.res.stringResource
+import com.sonora.R
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -120,7 +122,8 @@ class MainActivity : ComponentActivity() {
             val backupStatus by model.backupStatus.collectAsStateWithLifecycle()
             val backupPreview by model.backupPreview.collectAsStateWithLifecycle()
             val query by model.searchQuery.collectAsStateWithLifecycle()
-            val searchResults by model.searchResults.collectAsStateWithLifecycle()
+            val localMatches by model.searchResults.collectAsStateWithLifecycle()
+            val searchResults = localMatches.tracks.takeIf { localMatches.query == query.trim() }.orEmpty()
             val folderPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {uri -> uri?.let(model::addFolder)}
             val backupExportPicker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {uri -> uri?.let(model::exportBackup)}
             val backupImportPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri -> uri?.let(model::importBackup)}
@@ -132,17 +135,20 @@ class MainActivity : ComponentActivity() {
                 renderProfile = appSettings.renderProfile,
             ) {
                 backupPreview?.let { backup ->
-                    val action = if (backup.legacy) "Import missing items" else "Replace data"
+                    val action = if (backup.legacy) stringResource(R.string.import_missing) else stringResource(R.string.replace_data)
                     AlertDialog(
                         onDismissRequest = model::cancelRestore,
-                        title = { Text("$action?") },
+                        title = { Text(stringResource(R.string.restore_title, action)) },
                         text = {
-                            val effects = if (backup.legacy) "This legacy backup only adds missing library and history entries. Existing settings are kept."
-                            else "This replaces local playlists, favorites, listening history, settings, EQ profiles and lyric overrides. Audio files and accounts stay on this device."
-                            Text("${backup.playlists.size} playlists · ${backup.favorites.size} favorites · ${backup.events.size} plays\n\n$effects")
+                            val effects = if (backup.legacy) stringResource(R.string.legacy_restore)
+                            else stringResource(R.string.restore_help)
+                            androidx.compose.foundation.layout.Column {
+                                Text(stringResource(R.string.restore_counts, backup.playlists.size, backup.favorites.size, backup.events.size))
+                                Text(effects)
+                            }
                         },
                         confirmButton = { TextButton(onClick = model::confirmRestore) { Text(action) } },
-                        dismissButton = { TextButton(onClick = model::cancelRestore) { Text("Cancel") } },
+                        dismissButton = { TextButton(onClick = model::cancelRestore) { Text(stringResource(R.string.cancel)) } },
                     )
                 }
                 SonoraAppScaffold(library,playback,signal,hasPermission,
@@ -151,12 +157,14 @@ class MainActivity : ComponentActivity() {
                     onRefresh={model.refresh(hasPermission)},onAddFolder={folderPicker.launch(null)},onRemoveFolder=model::removeFolder,onPlay=model::play,onPlaySelection=model::playSelection,onPlayGroup=model::playGroup,onEnqueue=model::enqueue,
                     replay=model.replay,onReplayRange=model::replayRange,
                     onToggle=model::toggle,onSeek=model::seek,onNext=model::next,onPrevious=model::previous,
-                    onFavorite=model::favorite,onCreatePlaylist=model::createPlaylist,onAddToPlaylist=model::addToPlaylist,onPinPlaylist=model::pinPlaylist,
+                    onFavorite=model::favorite,onCreatePlaylist=model::createPlaylist,onAddToPlaylist=model::addToPlaylist,onPinPlaylist=model::pinPlaylist,onDeletePlaylist=model::deletePlaylist,
                     onQueueSelect=model::selectQueue,onMoveQueue=model::moveQueueItem,onRepeat=model::repeat,onShuffle=model::shuffle,onBackend=model::selectBackend,
                     query=query,onQuery=model::search,searchResults=searchResults,
-                    appSettings=appSettings,backupStatus=backupStatus,onAppSettings=model::updateSettings,onFullRescan=model::fullRescan,
+                    appSettings=appSettings,backupStatus=backupStatus?.let {
+                        stringResource(it.id, *it.counts.toTypedArray())
+                    }.orEmpty(),onAppSettings=model::updateSettings,onFullRescan=model::fullRescan,
                     onExportBackup={backupExportPicker.launch("sonora-local-backup.json")},onImportBackup={backupImportPicker.launch(arrayOf("application/json","text/json","*/*"))},
-                    ytmSearch=model.ytmSearch,ytmHome=model.ytmHome,ytmBrowse=model.ytmBrowse,ytmLibrary=model.ytmLibrary,ytmExplore=model.ytmExplore,addonSearch=model.addonSearch,driveSearch=model.driveSearch,
+                    ytmSearch=model.ytmSearch,ytmHome=model.ytmHome,ytmBrowse=model.ytmBrowse,ytmLibrary=model.ytmLibrary,ytmExplore=model.ytmExplore,driveSearch=model.driveSearch,
                     onVisitYtmLibrary={model.refreshYtmLibrary()}, onRefreshYtmLibrary={model.refreshYtmLibrary(force=true)},
                     onRefreshYtmHome={model.refreshYtmHome()},onRefreshYtmExplore={model.refreshYtmExplore()},onLoadYtmBrowse=model::loadYtmBrowse,onEnqueueTrack=model::enqueueTrack,onFillSimilarQueue=model::fillQueueWithSimilar,
                     openNowPlayingRequest=openNowPlayingRequest)

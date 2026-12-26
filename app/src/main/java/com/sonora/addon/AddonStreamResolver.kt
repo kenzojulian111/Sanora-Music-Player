@@ -114,7 +114,7 @@ object AddonStreamResolver {
         val out = mutableListOf<AddonSong>()
         for (config in configs) {
             val tracks = clientFor(config).search(query, AddonStream.TIER_LOSSLESS).getOrElse { failure ->
-                Log.w(TAG, "${config.displayName}: search failed — ${failure.message}")
+                Log.w(TAG, "Addon search failed type=${failure::class.simpleName}")
                 emptyList()
             }
             tracks.filter { it.id.isNotBlank() && it.title.isNotBlank() }.forEach { track ->

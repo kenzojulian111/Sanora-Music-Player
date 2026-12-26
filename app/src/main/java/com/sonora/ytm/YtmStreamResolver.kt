@@ -3,7 +3,7 @@ package com.sonora.ytm
 import android.content.Context
 import android.util.Log
 import com.metrolist.innertubex.InnerTube
-import com.metrolist.innertubex.InnerTubeLogLevel
+import com.sonora.BuildConfig
 import com.metrolist.innertubex.InnerTubeLogger
 import com.metrolist.innertubex.cipher.PlayerConfigRepository
 import com.metrolist.innertubex.cipher.RemotePlayerConfigStore
@@ -101,9 +101,8 @@ object YtmStreamResolver {
     }
 
     private val logger = InnerTubeLogger { event ->
-        val details = if (event.details.isEmpty()) "" else event.details.entries.joinToString(prefix = " [", postfix = "]") { "${it.key}=${it.value}" }
-        val line = "ITX ${event.tag}: ${event.message}$details"
-        if (event.level == InnerTubeLogLevel.INFO || event.level == InnerTubeLogLevel.DEBUG) Log.d(TAG, line) else Log.w(TAG, line)
+        // Library messages and details can contain request data.
+        if (BuildConfig.DEBUG) Log.d(TAG, "InnerTubeX level=${event.level}")
     }
 
     private val repository = object : PlayerConfigRepository {
@@ -185,7 +184,7 @@ object YtmStreamResolver {
         scope.launch {
             cipherService.setPreprocessedPlayerCache(::readPlayer, ::writePlayer)
             runCatching { extractor.prewarm() }
-                .onFailure { Log.w(TAG, "InnerTubeX prewarm failed: ${it.message}") }
+                .onFailure { Log.w(TAG, "InnerTubeX prewarm failed: ${it::class.simpleName}") }
         }
     }
 
@@ -341,7 +340,7 @@ object YtmStreamResolver {
             }
             probeHttp.newCall(builder.build()).execute().use { it.code }
         } catch (e: java.io.IOException) {
-            Log.w(TAG, "stream probe failed: ${e.message}")
+            Log.w(TAG, "stream probe failed: ${e::class.simpleName}")
             null
         }
     }

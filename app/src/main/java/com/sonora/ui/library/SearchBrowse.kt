@@ -1,5 +1,7 @@
 package com.sonora.ui.library
 
+import androidx.compose.ui.res.stringResource
+import com.sonora.R
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -50,16 +52,18 @@ internal fun SearchBrowse(
     onRetry: () -> Unit,
     onYtmMood: (String, String?) -> Unit,
     modifier: Modifier = Modifier,
+    recent: (@Composable () -> Unit)? = null,
 ) {
     val padding = PaddingValues(start = 24.dp, end = 24.dp, top = 12.dp, bottom = LocalDockClearance.current + 16.dp)
     // Measuring a placeholder with the restored grid state would reset its scroll position.
     if (sections.isEmpty()) {
         Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(padding)) {
+            recent?.invoke()
             if (loading) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             } else {
                 Text(
-                    "Couldn’t load moods and genres. Check your connection and try again.",
+                    stringResource(R.string.browse_error),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -77,6 +81,7 @@ internal fun SearchBrowse(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (recent != null) item(key = "recent", span = { GridItemSpan(maxLineSpan) }) { recent() }
         sections.forEachIndexed { sectionIndex, section ->
             item(key = "heading:$sectionIndex", span = { GridItemSpan(maxLineSpan) }, contentType = "heading") {
                 Text(

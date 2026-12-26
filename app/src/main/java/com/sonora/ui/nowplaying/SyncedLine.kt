@@ -19,6 +19,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.ResolvedTextDirection
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -114,16 +115,21 @@ internal fun SyncedLine(
     seek: () -> Unit,
 ) {
     val reduced = com.sonora.ui.theme.LocalPersistentLyricsControls.current
+    val density = LocalDensity.current
     val focusMix = animateFloatAsState(if (focused) 1f else 0f,
         tween(if (reduced) 0 else 400, easing = lyricGlide), label = "lyric focus")
     val browseMix = animateFloatAsState(if (browsing) 1f else 0f,
         tween(if (reduced) 0 else 240, easing = lyricGlide), label = "lyric browsing")
+    // Quantized blur cache: a fresh BlurEffect per frame forces RenderEffect
+    // re-allocation on the render thread (the 200ms spikes measured on device).
+    val blurCache = remember { mutableMapOf<Int, BlurEffect>() }
     Column(Modifier.fillMaxWidth().clickable(enabled=synced, onClick=seek)
         .semantics { if (synced) selected = highlighted }
         .wrapContentWidth(androidx.compose.ui.Alignment.Start).graphicsLayer {
         clip = false
-        // Give distant lines less contrast without a per-row render target.
-        compositingStrategy = CompositingStrategy.ModulateAlpha
+        // Depth cue = distance blur + alpha + scale. The compositing
+        // strategy is picked below once the blur amount is known: rows with
+        // no visible blur skip the offscreen buffer entirely.
         transformOrigin = TransformOrigin(0f, .5f)
         translationY = if (reduced) 0f else lag()
         val info = listState.layoutInfo
@@ -139,22 +145,27 @@ internal fun SyncedLine(
         // The selected/active line itself is always solid white; the
         // 42% unsung dimming lives only inside the word sweep below.
         val selectedLine = active && highlighted
+        var targetBlur = 0f
         var targetAlpha = 1f
         var targetScale = 1f
         // Keep the incoming line's depth until its focus animation has actually settled.
         if (focus < 1f && row != null) {
             if (itemY >= focalY) {
                 val t = ((itemY - focalY) / (viewportHeight - focalY).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                targetBlur = 14f * t.pow(1.35f)
                 targetAlpha = .75f + (.14f - .75f) * t.pow(.8f)
                 targetScale = 1f + (.96f - 1f) * t
             } else {
                 val tUp = ((focalY - itemY) / focalY.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                targetBlur = 6f * tUp
                 targetAlpha = .42f + (.12f - .42f) * tUp
                 targetScale = .99f + (.98f - .99f) * tUp
             }
         }
         val browse = browseMix.value
         targetAlpha += (.75f - targetAlpha) * browse
+        if (browsing) targetBlur += (.5f - targetBlur) * .72f
+        val blurDp = targetBlur * (1f - focus)
         val visibleHeight = visibleHeightPx?.invoke() ?: 0
         val fade = if (visibleHeight > 0 && !selectedLine) {
             val y = itemY + translationY - (viewportHeight - visibleHeight) / 2f
@@ -165,6 +176,16 @@ internal fun SyncedLine(
         alpha = if (selectedLine) 1f else fade * (targetAlpha + (1f - targetAlpha) * focus)
         scaleX = targetScale + (1.02f - targetScale) * focus
         scaleY = targetScale + (1.02f - targetScale) * focus
+        // Sub-visible blur (<0.75dp) is skipped: a RenderEffect costs the same
+        // as a strong one but reads as sharp anyway. The selected line is
+        // always solid and sharp, so it never pays for an offscreen buffer.
+        val useBlur = !selectedLine && !reduced && android.os.Build.VERSION.SDK_INT >= 31 && blurDp > .75f
+        compositingStrategy = if (useBlur) CompositingStrategy.Offscreen else CompositingStrategy.ModulateAlpha
+        renderEffect = if (useBlur) {
+            val px = with(density) { blurDp.dp.toPx() }
+            val key = (px * 4f).toInt()
+            blurCache.getOrPut(key) { BlurEffect(px, px, TileMode.Decal) }
+        } else null
     }.padding(horizontal=24.dp, vertical=6.dp)) {
         if (line.text.isNotBlank()) {
             val style = com.sonora.ui.theme.SonoraTextStyles.lyricActive

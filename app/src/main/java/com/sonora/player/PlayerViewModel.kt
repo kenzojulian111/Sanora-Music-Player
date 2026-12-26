@@ -1,5 +1,6 @@
 package com.sonora.player
 
+import com.sonora.R
 import androidx.core.content.edit
 
 import android.app.Application
@@ -21,15 +22,15 @@ import kotlinx.coroutines.flow.*
 
 private const val SIMILAR_QUEUE_TARGET = 25
 
-data class LibraryState(val downloads: List<DownloadRecord> = emptyList(),val history: List<PlayHistoryEntity> = emptyList(),val favorites: Set<String> = emptySet(),val playlists: List<PlaylistEntity> = emptyList(),val playlistTracks: List<PlaylistTrackEntity> = emptyList(),val tracks: List<Track> = emptyList(),val folders: List<ScannedFolderEntity> = emptyList(),val loading: Boolean=false,val scanMessage: String="",val error: String?=null)
-data class ReplayState(val range: ReplayRange = ReplayRange.Yearly, val summary: ReplaySummary = ReplaySummary())
-data class YtmSearchUiState(val loading: Boolean=false,val songs: List<YtmSong> = emptyList(),val error: String?=null)
+data class LibraryState(val downloads: List<DownloadRecord> = emptyList(),val history: List<PlayHistoryEntity> = emptyList(),val favorites: Set<String> = emptySet(),val playlists: List<PlaylistEntity> = emptyList(),val playlistTracks: List<PlaylistTrackEntity> = emptyList(),val tracks: List<Track> = emptyList(),val folders: List<ScannedFolderEntity> = emptyList(),val loading: Boolean=false,val scanMessage: String="",val error: String?=null,val replayYears: List<Int> = emptyList())
+data class ReplayState(val range: ReplayRange = ReplayRange.Yearly, val summary: ReplaySummary = ReplaySummary(), val previous: ReplaySummary? = null, val ready: Boolean = false)
+data class YtmSearchUiState(val query: String="",val pending: Boolean=false,val loading: Boolean=false,val songs: List<YtmSong> = emptyList(),val error: String?=null,
+ val cards: List<YtmShelfItem> = emptyList())
 data class YtmHomeUiState(val sections: List<com.sonora.ytm.YtmHomeSection> = emptyList(),val loading: Boolean=false,val error: String?=null,val accountKey: String?=null)
 data class YtmBrowseUiState(val accountKey: String?=null,val browseId: String?=null,val title: String="",val songs: List<YtmSong> = emptyList(),val loading: Boolean=false,val error: String?=null)
 data class YtmLibraryUiState(val liked: List<YtmSong> = emptyList(),val playlists: List<com.sonora.ytm.YtmShelfItem> = emptyList(),val loading: Boolean=false,
  val accountKey: String?=null,val cachedPlaylists: List<YtmPlaylistCache> = emptyList(),val likedCount: Int?=null,val error: String?=null)
 data class YtmExploreUiState(val sections: List<com.sonora.ytm.YtmMoodSection> = emptyList(),val loading: Boolean=false)
-data class AddonSearchUiState(val loading: Boolean=false,val songs: List<com.sonora.addon.AddonSong> = emptyList(),val error: String?=null)
 data class DriveSearchUiState(val driveId: String?=null,val folderId: String?=null,val folderFiles: List<com.sonora.playback.DriveFile> = emptyList(),val folderLoading: Boolean=false,val folderError: String?=null)
 
 class PlayerViewModel(application: Application): AndroidViewModel(application) {
@@ -40,63 +41,46 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
  private val mutableLibrary=MutableStateFlow(LibraryState())
  val library=mutableLibrary.asStateFlow()
  val searchQuery=MutableStateFlow("")
+ data class LocalMatches(val query: String, val tracks: List<Track>)
  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
- val searchResults=searchQuery.flatMapLatest {query ->
-  if(query.isBlank()) flowOf(emptyList()) else dao.search(query.trim()).map {rows -> rows.map {it.track()}}
- }.stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyList())
+ val searchResults=searchQuery.map { it.trim() }.distinctUntilChanged().flatMapLatest { query ->
+  if(query.isBlank() || query.isDriveInput()) flowOf(LocalMatches(query, emptyList()))
+  else dao.search(query).map { rows -> LocalMatches(query, rows.map { it.track() }) }
+ }.stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),LocalMatches("", emptyList()))
  fun search(query: String) {searchQuery.value=query}
  private val ytmStore=YtmAuthStore(getApplication())
  private val ytmClient=YtmInnerTubeClient(ytmStore)
  private val ytmPlaylists=YtmPlaylistRepository(LibraryDatabase.get(application).cache(),ytmStore,ytmClient)
- // The same search box drives catalogue search: debounced, cancellable, and
- // a pasted watch link resolves to that one track first.
- @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
- val ytmSearch=searchQuery.debounce(400).flatMapLatest {query ->
-  val q=query.trim()
-  if(q.isBlank()) flowOf(YtmSearchUiState()) else flow {
-   emit(YtmSearchUiState(loading=true))
-   try {
-    val directId=Regex("https://(?:(?:music[.]|www[.])?youtube[.]com/watch[?]v=|youtu[.]be/)([a-zA-Z0-9_-]{11})(?:[?&].*)?").matchEntire(q)?.groupValues?.get(1)
-    val songs=mutableListOf<com.sonora.ytm.YtmSong>()
-    if(directId!=null) runCatching {YtmParser.parseWatchQueue(ytmClient.next(directId))}.getOrDefault(emptyList()).firstOrNull()?.let {songs+=it}
-    if(directId==null) {
-     songs+=YtmParser.songsDeep(ytmClient.search(q))
-     // The ALL response is one mixed page (top results, videos, albums...);
-     // the dedicated Songs filter returns a much longer song shelf. Merge
-     // both, ALL order first, deduped when emitted below.
-     try { songs+=YtmParser.songsDeep(ytmClient.search(q,com.sonora.ytm.YtmSearchFilter.SONG)) }
-     catch(e: CancellationException) {throw e}
-     catch(_: Exception) { /* keep the ALL results */ }
-     try { songs+=YtmParser.songsDeep(ytmClient.search(q,com.sonora.ytm.YtmSearchFilter.VIDEO)) }
-     catch(e: CancellationException) {throw e}
-     catch(_: Exception) { /* keep songs from ALL + SONG */ }
-    }
-    emit(YtmSearchUiState(songs=songs.distinctBy {it.videoId}))
-   } catch(e: CancellationException) {throw e}
-   catch(e: Exception) {emit(YtmSearchUiState(error="YouTube Music search unavailable. Check your connection."))}
+ val ytmSearch=searchQuery.youtubeCatalogue { q ->
+  val directId=Regex("https://(?:(?:music[.]|www[.])?youtube[.]com/watch[?]v=|youtu[.]be/)([a-zA-Z0-9_-]{11})(?:[?&].*)?").matchEntire(q)?.groupValues?.get(1)
+  val songs=mutableListOf<com.sonora.ytm.YtmSong>()
+  if(directId!=null) YtmParser.parseWatchQueue(ytmClient.next(directId)).firstOrNull()?.let {songs+=it}
+  var cards=emptyList<YtmShelfItem>()
+  if(directId==null) {
+   val mixed=ytmClient.search(q)
+   songs+=YtmParser.songsDeep(mixed)
+   cards=YtmParser.libraryCards(mixed).filter { it.browseId != null }
+   // The ALL response is one mixed page (top results, videos, albums...);
+   // the dedicated Songs filter returns a much longer song shelf. Merge
+   // both, ALL order first, deduped when emitted below.
+   try { songs+=YtmParser.songsDeep(ytmClient.search(q,com.sonora.ytm.YtmSearchFilter.SONG)) }
+   catch(e: CancellationException) {throw e}
+   catch(_: Exception) { /* keep the ALL results */ }
+   try { songs+=YtmParser.songsDeep(ytmClient.search(q,com.sonora.ytm.YtmSearchFilter.VIDEO)) }
+   catch(e: CancellationException) {throw e}
+   catch(_: Exception) { /* keep songs from ALL + SONG */ }
   }
- }.flowOn(Dispatchers.IO).stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),YtmSearchUiState())
- // Addon catalogues (FLAC/AAC from user-configured addon servers), searched
- // alongside YouTube Music on the same debounced query.
- @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
- val addonSearch=searchQuery.debounce(500).flatMapLatest {query ->
-  val q=query.trim()
-  if(q.isBlank()) flowOf(AddonSearchUiState()) else flow {
-   emit(AddonSearchUiState(loading=true))
-   try {
-    emit(AddonSearchUiState(songs=com.sonora.addon.AddonStreamResolver.searchAll(getApplication(),q)))
-   } catch(e: CancellationException) {throw e}
-   catch(e: Exception) {emit(AddonSearchUiState(error="Addon search unavailable."))}
-  }
- }.flowOn(Dispatchers.IO).stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),AddonSearchUiState())
+  YtmSearchUiState(q, songs=songs.distinctBy { it.videoId }, cards=cards)
+ }.flowOn(Dispatchers.IO).stateIn(viewModelScope,SharingStarted.Lazily,YtmSearchUiState())
  // A pasted Google Drive shared-file link surfaces as one playable row;
  // a folder link lists its audio files (best effort, no API key).
- val driveSearch=searchQuery.debounce(300).flatMapLatest {query ->
+ val driveSearch=searchQuery.flatMapLatest {query ->
   val text=query.trim()
   val folder=com.sonora.playback.DriveLink.parseFolderId(text)
   if(folder!=null) flow {
    emit(DriveSearchUiState(folderId=folder,folderLoading=true))
    try {
+    delay(300)
     val files=com.sonora.playback.DriveFolder.list(folder)
     indexDriveFiles(files)
     // A Drive file's cover is only extracted when it plays; reuse the cached
@@ -168,11 +152,14 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
  private val mutableYtmExplore=MutableStateFlow(YtmExploreUiState())
  val ytmExplore=mutableYtmExplore.asStateFlow()
  private var ytmExploreKey: String?=null
+ private var catalogueJob: Job? = null
  fun refreshYtmExplore() {
-  viewModelScope.launch(Dispatchers.IO) {
+  catalogueJob?.cancel()
+  catalogueJob=viewModelScope.launch(Dispatchers.IO) {
    // Keystore + encrypted-file read: never on the caller's (main) thread.
    val key=ytmStore.activeSession()?.let {"${it.accountId}:${it.activeProfileId}"}
-   if(mutableYtmExplore.value.sections.isNotEmpty() && key==ytmExploreKey) return@launch
+   ensureActive()
+   if(mutableYtmExplore.value.sections.isNotEmpty() && !mutableYtmExplore.value.loading && key==ytmExploreKey) return@launch
    // Explore browsing works signed-out too (the moods catalogue is public);
    // the key only separates caches per account.
    mutableYtmExplore.update {it.copy(loading=true)}
@@ -180,6 +167,8 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
     .onSuccess {sections ->
      // Tile artwork: the first shelf item's cover inside each mood category
      // (first section only, fetched in parallel; genres stay colour tiles).
+     ensureActive()
+     mutableYtmExplore.value=YtmExploreUiState(sections=sections, loading=true)
      val enriched=sections.mapIndexed {index,section ->
       if(index!=0) section else section.copy(items=coroutineScope {
        section.items.map {item -> async(Dispatchers.IO) {
@@ -191,6 +180,7 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
        }}.awaitAll()
       })
      }
+     ensureActive()
      mutableYtmExplore.value=YtmExploreUiState(sections=enriched);ytmExploreKey=key
     }
     .onFailure {if(it is CancellationException) throw it; mutableYtmExplore.value=YtmExploreUiState()}
@@ -315,17 +305,22 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
  private val replayRange=MutableStateFlow(ReplayRange.Yearly)
  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
  val replay=replayRange.flatMapLatest { range ->
-  LibraryDatabase.get(application).history().observeWindow(range.since(),range.until())
+  val previous = range.year?.let { ReplayRange(it - 1) }
+  val start = range.since()
+  LibraryDatabase.get(application).history().observeWindow(previous?.since() ?: start,range.until())
    .combine(library.map { it.tracks }.distinctUntilChanged()) { events, tracks ->
-    ReplayState(range, ReplayAnalytics.calculate(events, tracks))
+    val (current, prior) = events.partition { it.playedAtEpochMs >= start }
+    ReplayState(range, ReplayAnalytics.calculate(current, tracks, range.year ?: java.time.Year.now().value),
+     previous?.year?.let { ReplayAnalytics.calculate(prior, tracks, it) }?.takeIf { it.plays > 0 }, true)
    }
- }.flowOn(Dispatchers.Default).stateIn(viewModelScope,SharingStarted.WhileSubscribed(),ReplayState())
+ }.flowOn(Dispatchers.Default).stateIn(viewModelScope,SharingStarted.WhileSubscribed(replayExpirationMillis=0),ReplayState())
 
  val fallback=PlaybackRuntime.fallback.asStateFlow()
  private val preferenceStore=application.getSharedPreferences("sonora_playback_settings",Context.MODE_PRIVATE)
  private val mutableSettings=MutableStateFlow(loadSettings())
  val settings=mutableSettings.asStateFlow()
- private val mutableBackupStatus=MutableStateFlow("")
+ data class BackupMessage(@param:androidx.annotation.StringRes val id: Int, val counts: List<Int> = emptyList())
+ private val mutableBackupStatus = MutableStateFlow<BackupMessage?>(null)
  val backupStatus=mutableBackupStatus.asStateFlow()
  private var mediaPermission=false
  init {
@@ -375,6 +370,9 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
     }
   }
   viewModelScope.launch {dao.observeFolders().collect {rows -> mutableLibrary.value=mutableLibrary.value.copy(folders=rows)}}
+  viewModelScope.launch { LibraryDatabase.get(getApplication()).history().observeReplayYears().distinctUntilChanged().collect { years ->
+   mutableLibrary.update { it.copy(replayYears=years) }
+  } }
   viewModelScope.launch {dao.observeHistory().collect {rows -> mutableLibrary.update {it.copy(history=rows)}}}
   viewModelScope.launch {dao.observeFavorites().collect {rows -> mutableLibrary.update {it.copy(favorites=rows.toSet())}}}
   viewModelScope.launch {dao.observePlaylists().collect {rows -> mutableLibrary.update {it.copy(playlists=rows)}}}
@@ -426,6 +424,7 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
  fun enqueue(id: String,next: Boolean) {library.value.tracks.find {it.id==id}?.let {connection.enqueue(it,next)}}
  fun removeFolder(uri: String) {viewModelScope.launch {runCatching {scanner.removeFolder(uri)}.onFailure {e -> mutableLibrary.update {it.copy(error=e.message)}}}}
  fun pinPlaylist(id: String) {library.value.playlists.find {it.id==id}?.let {p -> viewModelScope.launch {dao.putPlaylist(p.copy(pinned=!p.pinned))}}}
+ fun deletePlaylist(id: String) {val p=library.value.playlists.find {it.id==id} ?: return; if(p.origin!=null) return; viewModelScope.launch {dao.deletePlaylist(id)}}
  fun replayRange(range: ReplayRange) {replayRange.value=range}
  fun favorite(id: String) {viewModelScope.launch {dao.toggleFavorite(id)}}
  fun createPlaylist(name: String) {if(name.isNotBlank()) viewModelScope.launch {dao.putPlaylist(PlaylistEntity(java.util.UUID.randomUUID().toString(),name.trim()))}}
@@ -486,38 +485,38 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
  internal val backupPreview = pendingBackup.asStateFlow()
  private var backupJob: Job? = null
 
- private fun backupOperation(start: String, error: String, operation: suspend () -> Unit) {
+ private fun backupOperation(@androidx.annotation.StringRes start: Int, @androidx.annotation.StringRes error: Int, operation: suspend () -> Unit) {
   if (backupJob?.isActive == true || pendingBackup.value != null) return
   backupJob = viewModelScope.launch {
-   mutableBackupStatus.value = start
+   mutableBackupStatus.value = BackupMessage(start)
    try { operation() }
    catch (e: CancellationException) { throw e }
-   catch (_: Exception) { mutableBackupStatus.value = error }
+   catch (_: Exception) { mutableBackupStatus.value = BackupMessage(error) }
   }
  }
 
- fun exportBackup(uri: Uri) = backupOperation("Saving backup…", "Could not write the backup. Check storage and the 16 MiB size limit.") {
+ fun exportBackup(uri: Uri) = backupOperation(R.string.backup_saving, R.string.backup_write_error) {
   withContext(Dispatchers.IO) { backups.export(uri) }
-  mutableBackupStatus.value = "Backup saved. Audio files and account credentials are excluded."
+  mutableBackupStatus.value = BackupMessage(R.string.backup_saved)
  }
 
- fun importBackup(uri: Uri) = backupOperation("Checking backup…", "Can't read this SONORA backup. Check the format and 16 MiB size limit.") {
+ fun importBackup(uri: Uri) = backupOperation(R.string.backup_check, R.string.backup_read_error) {
   pendingBackup.value = withContext(Dispatchers.IO) { backups.preview(uri) }
-  mutableBackupStatus.value = ""
+  mutableBackupStatus.value = null
  }
 
  internal fun cancelRestore() { pendingBackup.value = null }
 
  internal fun confirmRestore() {
   val snapshot = pendingBackup.getAndUpdate { null } ?: return
-  backupOperation("Restoring backup…", "Could not restore the backup. Check available storage.") {
+  backupOperation(R.string.backup_restoring, R.string.backup_restore_error) {
    withContext(Dispatchers.IO) { backups.restore(snapshot) }
    if (!snapshot.legacy) {
     updateSettings(loadSettings())
     PlaybackRuntime.coordinator?.bitPerfectModeChanged()
    }
-   mutableBackupStatus.value = if (snapshot.legacy) "Imported missing items from legacy backup."
-    else "Restored ${snapshot.playlists.size} playlists, ${snapshot.events.size} plays and ${snapshot.lyrics.size} lyric settings."
+   mutableBackupStatus.value = if (snapshot.legacy) BackupMessage(R.string.legacy_done)
+    else BackupMessage(R.string.restore_done, listOf(snapshot.playlists.size, snapshot.events.size, snapshot.lyrics.size))
   }
  }
  fun selectQueue(index: Int)=connection.selectQueue(index)

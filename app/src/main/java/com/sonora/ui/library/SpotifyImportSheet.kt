@@ -1,5 +1,8 @@
 package com.sonora.ui.library
 
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
+import com.sonora.R
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,6 +28,7 @@ import kotlinx.coroutines.*
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SpotifyImportSheet(dismiss: () -> Unit, saved: (String) -> Unit) {
+    val resources = LocalResources.current
     val context = LocalContext.current.applicationContext
     val importer = remember(context) { SpotifyPlaylistImport(context) }
     val scope = rememberCoroutineScope()
@@ -44,9 +48,9 @@ internal fun SpotifyImportSheet(dismiss: () -> Unit, saved: (String) -> Unit) {
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(.9f).imePadding().padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Import from Spotify link", style = MaterialTheme.typography.titleLarge, color = gold)
-            Text("Playlist metadata only. Audio plays from your local library or YouTube Music.", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(.7f))
+            Text(stringResource(R.string.spotify_help), style = MaterialTheme.typography.bodySmall, color = Color.White.copy(.7f))
             if (!ready) OutlinedTextField(url, { url = it; error = null }, Modifier.fillMaxWidth(),
-                label = { Text("Public Spotify playlist link") }, enabled = phase == null, singleLine = true, isError = error != null)
+                label = { Text(stringResource(R.string.spotify_hint)) }, enabled = phase == null, singleLine = true, isError = error != null)
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             preview?.notice?.let { Text(it, color = gold, style = MaterialTheme.typography.bodySmall) }
             if (phase != null) {
@@ -54,14 +58,14 @@ internal fun SpotifyImportSheet(dismiss: () -> Unit, saved: (String) -> Unit) {
                 if (preview == null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = gold)
                 else LinearProgressIndicator(progress = { progress.toFloat() / preview!!.tracks.size.coerceAtLeast(1) },
                     modifier = Modifier.fillMaxWidth(), color = gold)
-                if (!ready) TextButton({ cancel() }) { Text("Cancel", color = gold) }
+                if (!ready) TextButton({ cancel() }) { Text(stringResource(R.string.cancel), color = gold) }
             }
             if (ready) {
-                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Playlist name") }, enabled = phase == null)
+                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(R.string.playlist_name)) }, enabled = phase == null)
                 val local = matches.count { it.track != null && it.local }
                 val ytm = matches.count { it.track != null && !it.local }
                 Text("${local + ytm} matched ($local local · $ytm YTM) · ${matches.size - local - ytm} not found", style = MaterialTheme.typography.bodyMedium)
-                if (matches.any { it.unavailable }) Text("Some YTM searches were unavailable. You can retry before saving.", color = gold, style = MaterialTheme.typography.bodySmall)
+                if (matches.any { it.unavailable }) Text(stringResource(R.string.spotify_retry), color = gold, style = MaterialTheme.typography.bodySmall)
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     itemsIndexed(matches) { index, match ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -82,15 +86,15 @@ internal fun SpotifyImportSheet(dismiss: () -> Unit, saved: (String) -> Unit) {
                     }
                 }
                 Row(Modifier.fillMaxWidth().padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TextButton({ ready = false; matches = emptyList(); selected = emptySet() }, enabled = phase == null) { Text("Try another link") }
+                    TextButton({ ready = false; matches = emptyList(); selected = emptySet() }, enabled = phase == null) { Text(stringResource(R.string.another_link)) }
                     Button({
-                        phase = "Saving playlist…"; error = null
+                        phase = resources.getString(R.string.saving_playlist); error = null
                         job = scope.launch {
                             try {
                                 val id = withContext(Dispatchers.IO) { importer.save(name, preview?.playlist?.coverUrl, matches.filterIndexed { i, _ -> i in selected }) }
                                 saved(id)
                             } catch (cancel: CancellationException) { throw cancel }
-                            catch (e: Exception) { error = e.message ?: "Could not save playlist." }
+                            catch (e: Exception) { error = resources.getString(R.string.playlist_failed) }
                             finally { phase = null; job = null }
                         }
                     }, enabled = selected.isNotEmpty() && name.isNotBlank() && phase == null) { Text("Save (${selected.size})") }
@@ -98,8 +102,8 @@ internal fun SpotifyImportSheet(dismiss: () -> Unit, saved: (String) -> Unit) {
             } else if (phase == null) {
                 Button({
                     val validation = runCatching { SpotifyPublicPlaylistParser.normalize(url) }
-                    if (validation.isFailure) { error = validation.exceptionOrNull()?.message; return@Button }
-                    error = null; phase = "Reading public playlist…"; preview = null; progress = 0; matches = emptyList()
+                    if (validation.isFailure) { error = resources.getString(R.string.spotify_hint); return@Button }
+                    error = null; phase = resources.getString(R.string.reading_playlist); preview = null; progress = 0; matches = emptyList()
                     job = scope.launch {
                         try {
                             val loaded = withContext(Dispatchers.IO) { SpotifyPublicPlaylistParser.fetchPreview(url) }
@@ -112,10 +116,10 @@ internal fun SpotifyImportSheet(dismiss: () -> Unit, saved: (String) -> Unit) {
                             }
                             matches = result; selected = result.indices.filter { result[it].track != null }.toSet(); ready = true
                         } catch (cancel: CancellationException) { throw cancel }
-                        catch (e: Exception) { error = e.message ?: "Could not read this playlist. Check your connection." }
+                        catch (e: Exception) { error = resources.getString(R.string.playlist_error) }
                         finally { phase = null; job = null }
                     }
-                }, modifier = Modifier.fillMaxWidth()) { Text("Read playlist & preview matches") }
+                }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.preview_matches)) }
                 Spacer(Modifier.weight(1f))
             }
         }
@@ -128,9 +132,9 @@ internal fun PlaylistActionSheet(signedIn: Boolean, dismiss: () -> Unit, create:
     ModalBottomSheet(onDismissRequest = dismiss, containerColor = Color(0xFF08080B)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Make it yours", style = MaterialTheme.typography.titleLarge, color = Color(0xFFE3C57E))
-            PlaylistAction(Symbol.Plus, "Create new playlist", "A local playlist, made by you") { dismiss(); create() }
-            PlaylistAction(Symbol.Library, "Import from Spotify link", "Preview local and YTM matches before saving") { dismiss(); importSpotify() }
-            if (signedIn) PlaylistAction(Symbol.Refresh, "Refresh YTM playlists", "Update this account’s saved playlists") { dismiss(); refresh() }
+            PlaylistAction(Symbol.Plus, "Create new playlist", stringResource(R.string.local_playlist)) { dismiss(); create() }
+            PlaylistAction(Symbol.Library, "Import from Spotify link", stringResource(R.string.preview_help)) { dismiss(); importSpotify() }
+            if (signedIn) PlaylistAction(Symbol.Refresh, "Refresh YTM playlists", stringResource(R.string.refresh_account)) { dismiss(); refresh() }
         }
     }
 }

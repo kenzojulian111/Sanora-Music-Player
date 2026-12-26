@@ -1,5 +1,9 @@
 package com.sonora.ui.home
 
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.pluralStringResource
+import com.sonora.R
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -54,7 +58,7 @@ import com.sonora.ui.theme.SonoraMotion
 import com.sonora.ui.theme.SonoraTokens
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.lazy.rememberLazyListState
-import java.time.Year
+import com.sonora.data.history.ReplayYear
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
@@ -77,6 +81,7 @@ fun HomeScreen(
     fun albumOf(track: Track?) = track?.let { albumGroups[albumKey(it)] }.orEmpty()
     val release = remember(library.tracks) { recentRelease(library.tracks) }
     val hires = remember(library.tracks) { spotlight(library.tracks, release) }
+    val resources = LocalResources.current
     var moodMessage by remember { mutableStateOf<String?>(null) }
     var homeFilter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("All") }
     // Pull-to-reveal filter bar (spec §5.6 refinement): hidden by default,
@@ -153,7 +158,7 @@ fun HomeScreen(
                     ).border(1.dp, com.sonora.ui.theme.SonoraTokens.AccentBorder, CircleShape),
                 ) {
                     Row(Modifier.padding(horizontal = 12.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("REPLAY'${Year.now().value.toString().takeLast(2)}", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontFamily = androidx.compose.ui.text.font.FontFamily.Serif), color = Color.White)
+                        Text(ReplayYear.latest(library.replayYears).pill, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontFamily = androidx.compose.ui.text.font.FontFamily.Serif), color = Color.White)
                         Glyph(Symbol.Play, Modifier.padding(start = 4.dp).size(12.dp))
                     }
                 }
@@ -186,13 +191,13 @@ fun HomeScreen(
             val picks = rememberLazyListState()
             LazyRow(state = picks, flingBehavior = rememberSnapFlingBehavior(picks, SnapPosition.Start),
                 contentPadding = PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                item { FeatureCard("NEW IN YOUR LIBRARY", release?.album ?: "Your collection starts here",
-                    release?.let { listOfNotNull(it.year?.take(4), it.bitDepth?.let { b -> "$b-bit" }, it.artist).joinToString(" · ") } ?: "Add music from your device",
+                item { FeatureCard("NEW IN YOUR LIBRARY", release?.album ?: stringResource(R.string.start_here),
+                    release?.let { listOfNotNull(it.year?.take(4), it.bitDepth?.let { b -> "$b-bit" }, it.artist).joinToString(" · ") } ?: stringResource(R.string.add_device),
                     albumOf(release), Color(0xFF3B3323)) { if (release == null) onAddFolder() else onAlbum(albumKey(release)) } }
                 item { FeatureCard("HI-RES SPOTLIGHT", hires?.album ?: "Every detail matters",
-                    hires?.let { "${it.formatLabel()} · ${it.artist}" } ?: "Add a 24-bit / 96 kHz album", albumOf(hires), Color(0xFF25443F)) { if (hires == null) onAddFolder() else onAlbum(albumKey(hires)) } }
-                item { FeatureCard("MOST PLAYED MIX", "On repeat.\nFor a reason.", if (mostPlayed.isEmpty()) "Your favorites will find a home here" else "${mostPlayed.size} tracks you keep coming back to",
-                    mostPlayed, Color(0xFF39302A)) { if (mostPlayed.isNotEmpty()) onPlay(mostPlayed) else moodMessage = "Listen to a local track for at least 15 seconds to start your mix." } }
+                    hires?.let { "${it.formatLabel()} · ${it.artist}" } ?: stringResource(R.string.add_hires), albumOf(hires), Color(0xFF25443F)) { if (hires == null) onAddFolder() else onAlbum(albumKey(hires)) } }
+                item { FeatureCard("MOST PLAYED MIX", "On repeat.\nFor a reason.", if (mostPlayed.isEmpty()) stringResource(R.string.favorites_here) else pluralStringResource(R.plurals.repeat_tracks, mostPlayed.size, mostPlayed.size),
+                    mostPlayed, Color(0xFF39302A)) { if (mostPlayed.isNotEmpty()) onPlay(mostPlayed) else moodMessage = resources.getString(R.string.mix_help) } }
             }
         }
         // YouTube Music home feed (signed-in only; sections simply do not
@@ -292,7 +297,7 @@ fun HomeScreen(
                                 }
                             }
                             Text("Liked songs", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${ytmLibrary.liked.size} tracks", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(pluralStringResource(R.plurals.tracks, ytmLibrary.liked.size, ytmLibrary.liked.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                     items(ytmLibrary.playlists, key = { "ytm-playlist:" + (it.browseId ?: it.title) }) { playlist ->
@@ -305,7 +310,7 @@ fun HomeScreen(
         }
         item {
             SectionTitle("Recents")
-            if (recent.isEmpty()) Text("Tracks you listen to appear here.", Modifier.padding(horizontal = 24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            if (recent.isEmpty()) Text(stringResource(R.string.history_empty), Modifier.padding(horizontal = 24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             else {
                 // Two tracks per row, like the reference home's Recents: the
                 // next page peeks in from the right edge.
@@ -344,7 +349,7 @@ fun HomeScreen(
                             rowMoods.forEach { mood ->
                                 val matches = remember(library.tracks, library.playlists, library.playlistTracks, library.favorites, library.history, mood) { moodTracks(library, mood) }
                                 MoodTile(mood, matches.size) {
-                                    if (matches.isEmpty()) moodMessage = "Add local music to build your " + mood.name.lowercase() + " mix." else onPlay(matches)
+                                    if (matches.isEmpty()) moodMessage = resources.getString(R.string.mood_help, mood.name) else onPlay(matches)
                                 }
                             }
                         }
@@ -355,7 +360,7 @@ fun HomeScreen(
                     items(LocalMoods, key = { it.name }) { mood ->
                         val matches = remember(library.tracks, library.playlists, library.playlistTracks, library.favorites, library.history, mood) { moodTracks(library, mood) }
                         MoodTile(mood, matches.size) {
-                            if (matches.isEmpty()) moodMessage = "Add local music to build your " + mood.name.lowercase() + " mix." else onPlay(matches)
+                            if (matches.isEmpty()) moodMessage = resources.getString(R.string.mood_help, mood.name) else onPlay(matches)
                         }
                     }
                 }
@@ -366,7 +371,7 @@ fun HomeScreen(
                 Text("Albums & singles", Modifier.weight(1f).padding(start = 24.dp), style = MaterialTheme.typography.titleLarge)
                 TextButton(onAlbums) { Text("Show all") }
             }
-            if (albums.isEmpty()) TextButton(onAddFolder, Modifier.padding(horizontal = 16.dp)) { Text("Add your first music folder") }
+            if (albums.isEmpty()) TextButton(onAddFolder, Modifier.padding(horizontal = 16.dp)) { Text(stringResource(R.string.first_folder)) }
             LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 items(albums, key = { albumKey(it.first()) }) { album ->
                     AlbumCard(album, Modifier.width(156.dp)) { onAlbum(albumKey(album.first())) }
@@ -608,7 +613,7 @@ private fun YtmShelfItem.coverTrack(): Track =
         Column {
             Text(mood.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                if (matchCount > 0) "$matchCount tracks" else mood.description,
+                if (matchCount > 0) pluralStringResource(R.plurals.tracks, matchCount, matchCount) else mood.description,
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2, overflow = TextOverflow.Ellipsis,
             )

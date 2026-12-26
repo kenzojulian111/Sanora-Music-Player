@@ -1,5 +1,7 @@
 ﻿package com.sonora.ui.nowplaying
 
+import androidx.compose.ui.res.stringResource
+import com.sonora.R
 import android.content.Context
 import com.sonora.player.PlayerTheme
 import com.sonora.player.OfflineShuffleMode
@@ -333,7 +335,7 @@ internal fun QueueCanvas(
     val nextFrom = if (shuffled && currentIsLocal) "Next from: Local · " +
         if (offlineShuffleMode == OfflineShuffleMode.BY_GENRE) "Genre shuffle" else "Random shuffle"
         else "Next from: " + p.album.ifBlank {"Local queue"}
-    Text(if (selecting) "Choose a track to play next" else nextFrom,
+    Text(if (selecting) stringResource(R.string.choose_next) else nextFrom,
         style=MaterialTheme.typography.bodySmall,color=muted,maxLines=1,overflow=TextOverflow.Ellipsis)
    }
    if (upcoming.size > 1) {
@@ -346,7 +348,7 @@ internal fun QueueCanvas(
   if (lyrics != null && lyrics.isEmpty()) {
    Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement=Arrangement.Center,
     horizontalAlignment=Alignment.CenterHorizontally) {
-    Text("Lyrics not found",style=MaterialTheme.typography.titleMedium,color=white)
+    Text(stringResource(R.string.not_found_lyrics),style=MaterialTheme.typography.titleMedium,color=white)
     TextButton(onClick=onProviders) { Text("Search manually", color=white) }
    }
   } else if (lyrics != null) BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds()
@@ -401,7 +403,7 @@ internal fun QueueCanvas(
     // active line near the top instead of the middle.
     contentPadding=PaddingValues(top=anchor,bottom=if(data.synced) anchor else 84.dp),
     verticalArrangement=Arrangement.spacedBy(10.dp)) {
-    if(showReadings) item(key="readings", contentType="hint") { Text("$mode · Suggested readings. Hold a word to edit.",color=muted,style=MaterialTheme.typography.labelSmall) }
+    if(showReadings) item(key="readings", contentType="hint") { Text(stringResource(R.string.readings_help, mode),color=muted,style=MaterialTheme.typography.labelSmall) }
      itemsIndexed(lyrics, key={ index, _ -> index }, contentType={ _, _ -> "lyric" }) { index, line ->
      val itemIndex = firstLyricItem + index
      if(showReadings && index==activeLine) {
@@ -441,7 +443,7 @@ internal fun QueueCanvas(
     }
    }
   } else if(upcoming.isEmpty()) {
-   Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {Text("Your queue is empty.",style=MaterialTheme.typography.bodyMedium,color=muted)}
+   Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {Text(stringResource(R.string.empty_queue),style=MaterialTheme.typography.bodyMedium,color=muted)}
    } else LazyColumn(state=listState,modifier=Modifier.weight(1f).fillMaxWidth().nestedScroll(scrollControl).queueEdgeFade(showTop = listState.canScrollBackward),contentPadding=PaddingValues(vertical=12.dp)) {
    itemsIndexed(queueEntries,key={_,entry -> entry.key}) {index,entry ->
     val item=entry.track

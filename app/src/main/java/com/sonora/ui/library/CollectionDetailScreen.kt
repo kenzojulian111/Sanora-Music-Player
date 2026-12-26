@@ -1,5 +1,7 @@
 package com.sonora.ui.library
 
+import androidx.compose.ui.res.stringResource
+import com.sonora.R
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.draw.drawWithCache
@@ -28,6 +30,8 @@ import com.sonora.data.Track
 import com.sonora.data.history.durationLabel
 import com.sonora.player.LibraryState
 import com.sonora.ui.*
+import com.sonora.ui.nowplaying.AmbientArtworkWash
+import com.sonora.ui.nowplaying.rememberAmbientArtwork
 
 @Composable
 fun CollectionDetailScreen(
@@ -80,6 +84,9 @@ fun CollectionDetailScreen(
     val bitmap = rememberCoverBitmap(cover)
     val seed = albumTint(bitmap)
     val tint by animateColorAsState(seed, tween(600), label = "collection tint")
+    val ambient = rememberAmbientArtwork(bitmap)
+    val ambientScrim = remember { Brush.verticalGradient(
+        0f to Color.Black.copy(alpha = .28f), .45f to Color.Black.copy(alpha = .52f), 1f to Color.Black) }
     val listState = rememberLazyListState()
     val collapseDistance = with(androidx.compose.ui.platform.LocalDensity.current) { 108.dp.toPx() }
     val collapse = remember(listState, collapseDistance) { derivedStateOf {
@@ -100,6 +107,15 @@ fun CollectionDetailScreen(
             val gradient = Brush.verticalGradient(0f to tint, .35f to tint.copy(alpha = .55f), .65f to tint.copy(alpha = .18f), 1f to Color.Black)
             onDrawBehind { drawRect(gradient) }
         })
+        // Pre-blurred artwork wash over the tint, fading out with the hero.
+        Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().fillMaxHeight(.62f).graphicsLayer {
+            val off = if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset.toFloat() else collapseDistance * 4f
+            translationY = off * .3f
+            alpha = 1f - collapse.value
+        }) {
+            AmbientArtworkWash(ambient, Modifier.fillMaxSize(), alpha = .42f)
+            Box(Modifier.matchParentSize().background(ambientScrim))
+        }
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().padding(top = if (searchOpen) 122.dp else 0.dp),
@@ -134,7 +150,7 @@ fun CollectionDetailScreen(
                     }, createPlaylist = destination == "liked")
             }
             item { Text("Tracks", Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 2.dp, bottom = 10.dp), style = MaterialTheme.typography.titleLarge) }
-            if (filtered.isEmpty()) item { Text(if (query.isBlank()) "This collection is empty." else "No matching tracks.", Modifier.padding(horizontal = 24.dp, vertical = 20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            if (filtered.isEmpty()) item { Text(if (query.isBlank()) stringResource(R.string.collection_empty) else stringResource(R.string.no_tracks), Modifier.padding(horizontal = 24.dp, vertical = 20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
             itemsIndexed(filtered, key = { _, track -> track.id }) { _, track ->
                 CollectionTrackRow(track, track.id == currentId, { onPlay(filtered, track.id) }, onEnqueue, { onInfo(track) })
             }
@@ -172,7 +188,7 @@ fun CollectionDetailScreen(
         }
         if (searchOpen) {
             OutlinedTextField(query, { query = it }, Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 18.dp).padding(top = 58.dp),
-                colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Color.Black, unfocusedContainerColor = Color.Black), placeholder = { Text("Search this collection") }, singleLine = true, shape = RoundedCornerShape(20.dp),
+                colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Color.Black, unfocusedContainerColor = Color.Black), placeholder = { Text(stringResource(R.string.search_collection)) }, singleLine = true, shape = RoundedCornerShape(20.dp),
                 trailingIcon = { SymbolButton(Symbol.Close, "Close search", { searchOpen = false; query = "" }) })
         }
     }

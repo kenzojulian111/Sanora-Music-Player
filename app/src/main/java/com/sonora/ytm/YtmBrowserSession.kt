@@ -37,7 +37,7 @@ object YtmBrowserSession {
     fun installGoogleCookies(cookieHeader: String) {
         clearGoogleCookies()
         val manager = runCatching { CookieManager.getInstance() }.getOrElse {
-            Log.w(TAG, "no cookie manager to restore: ${it.message}")
+            Log.w(TAG, "no cookie manager to restore: ${it::class.simpleName}")
             return
         }
         val entries = cookieHeader.split(';').mapNotNull { entry ->
@@ -63,7 +63,7 @@ object YtmBrowserSession {
         // there is none, signing out must not crash — the next sign-in is just
         // less convenient.
         val manager = runCatching { CookieManager.getInstance() }.getOrElse {
-            Log.w(TAG, "no cookie manager to clear: ${it.message}")
+            Log.w(TAG, "no cookie manager to clear: ${it::class.simpleName}")
             return
         }
         var cleared = 0

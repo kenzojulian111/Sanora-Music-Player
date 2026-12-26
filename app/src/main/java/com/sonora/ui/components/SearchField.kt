@@ -1,5 +1,7 @@
 package com.sonora.ui.components
 
+import androidx.compose.ui.res.stringResource
+import com.sonora.R
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,7 +43,7 @@ fun SearchField(
     onQueryChange: (String) -> Unit,
     focusRequester: FocusRequester,
     modifier: Modifier = Modifier,
-    placeholder: String = "Search songs, albums, artists",
+    placeholder: String = stringResource(R.string.search_hint),
     onFocusChange: (Boolean) -> Unit = {},
 ) {
     val focusManager = LocalFocusManager.current

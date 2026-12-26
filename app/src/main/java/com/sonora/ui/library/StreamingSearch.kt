@@ -1,5 +1,7 @@
 package com.sonora.ui.library
 
+import androidx.compose.ui.res.stringResource
+import com.sonora.R
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
@@ -15,41 +17,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import com.sonora.addon.AddonSong
-import com.sonora.player.AddonSearchUiState
 import com.sonora.ui.GlassSurface
 import com.sonora.ui.Glyph
 import com.sonora.ui.Symbol
 import com.sonora.playback.DriveLink
 import com.sonora.playback.DriveSources
 import com.sonora.player.YtmSearchUiState
+import androidx.compose.animation.core.tween
 import com.sonora.ui.time
 import com.sonora.ytm.YtmSong
 
-/** Which source the Search page is showing; switched by the toggle on that page. */
-internal enum class SearchScope { Local, YoutubeMusic, Addons }
-
-/** Individual streaming sections, selected by the active [SearchScope]. */
-internal enum class SearchSection { Drive, YoutubeMusic, Addons }
-
-/**
- * Streaming catalogue sections for the search page, emitted into its
- * LazyColumn. Every song the selected providers returned is listed —
- * no preview cap.
- */
-internal fun LazyListScope.streamingSearchItems(
-    query: String,
-    pauseLocal: () -> Unit,
-    ytmState: YtmSearchUiState,
-    onPlayYtmSong: (YtmSong) -> Unit,
-    addonState: AddonSearchUiState,
-    onPlayAddonSong: (AddonSong) -> Unit,
-    driveState: com.sonora.player.DriveSearchUiState = com.sonora.player.DriveSearchUiState(),
-    onPlayDrive: (String, String?) -> Unit = { _, _ -> },
-    sections: Set<SearchSection> = SearchSection.entries.toSet(),
+internal fun LazyListScope.driveItems(
+    query: String, driveState: com.sonora.player.DriveSearchUiState,
+    pauseLocal: () -> Unit, onPlayDrive: (String, String?) -> Unit,
 ) {
-    if (query.isBlank()) return
-    if (SearchSection.Drive in sections) driveState.folderId?.let {
+    driveState.folderId?.takeIf { it == DriveLink.parseFolderId(query) }?.let {
         item(key = "drive-folder-heading") {
             Text(
                 "Google Drive folder",
@@ -62,11 +44,11 @@ internal fun LazyListScope.streamingSearchItems(
                 LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp))
             }
             driveState.folderError != null -> item(key = "drive-folder-error") {
-                Text(driveState.folderError, Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.bodySmall)
+                Text(stringResource(R.string.drive_error), Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.bodySmall)
             }
             driveState.folderFiles.isEmpty() -> item(key = "drive-folder-empty") {
                 Text(
-                    "No audio files found in this folder.",
+                    stringResource(R.string.no_audio),
                     Modifier.padding(horizontal = 24.dp),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -102,7 +84,7 @@ internal fun LazyListScope.streamingSearchItems(
             }
         }
     }
-    if (SearchSection.Drive in sections) driveState.driveId?.let { driveId ->
+    driveState.driveId?.takeIf { it == DriveLink.parseId(query) }?.let { driveId ->
         item(key = "drive-heading") {
             Text(
                 "Google Drive",
@@ -124,7 +106,7 @@ internal fun LazyListScope.streamingSearchItems(
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text("Google Drive audio", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Shared link · anyone with the link can play",
+                        stringResource(R.string.shared_link),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodySmall,
@@ -135,30 +117,48 @@ internal fun LazyListScope.streamingSearchItems(
             }
         }
     }
-    if (SearchSection.YoutubeMusic in sections) {
+}
+
+internal fun LazyListScope.youtubeItems(
+    state: ResultSections, active: Boolean, onPlayYtmSong: (YtmSong) -> Unit,
+    onCard: (com.sonora.data.RecentSearch) -> Unit, showAll: Boolean, toggleAll: () -> Unit,
+) {
+    val ytmState = state.youtube
+    val waiting = ytmState.pending || state.isYtmLoading
+    val cards = if (waiting) emptyList() else ytmState.cards.mapNotNull { it.searchItem() }.distinctBy { it.stableId }
+    val preview = 5
+    val cardLimit = if (showAll) cards.size else minOf(cards.size, if (ytmState.songs.isEmpty()) preview else 2)
+    val songs = if (showAll) ytmState.songs else ytmState.songs.take(preview - cardLimit)
     item(key = "ytm-heading") {
-        Text(
-            "YouTube Music",
-            Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 6.dp),
-            style = MaterialTheme.typography.titleMedium,
-        )
+        Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("YouTube Music", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            if (cards.size + ytmState.songs.size > preview || cards.size > cardLimit || showAll) {
+                TextButton(toggleAll) { Text(if (showAll) "Show less" else "See all") }
+            }
+        }
+    }
+    items(cards.take(cardLimit), key = { "card:" + it.stableId }) { card ->
+        Box(Modifier.animateItem(placementSpec = null).padding(horizontal = 24.dp)) { SearchItemRow(card, { onCard(card) }) }
     }
     when {
-        ytmState.loading -> item(key = "ytm-loading") {
-            LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp))
+        state.isYtmLoading -> item(key = "ytm-loading") {
+            Box(Modifier.animateItem(fadeOutSpec = tween(130), placementSpec = null)) {
+                SearchSkeleton(active)
+            }
         }
+        waiting -> Unit
         ytmState.error != null -> item(key = "ytm-error") {
-            Text(ytmState.error, Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(R.string.search_error), Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.bodySmall)
         }
-        ytmState.songs.isNotEmpty() -> items(ytmState.songs, key = { "ytm:" + it.videoId }) { song ->
+        songs.isNotEmpty() -> items(songs, key = { "ytm:" + it.videoId }) { song ->
             val track = song.toTrack()
             val context = LocalContext.current
             Row(
-                Modifier.fillMaxWidth().clickable { pauseLocal(); onPlayYtmSong(song) }
-                    .padding(horizontal = 24.dp, vertical = 6.dp),
+                Modifier.animateItem(fadeInSpec = tween(150), placementSpec = null).fillMaxWidth().clickable { onPlayYtmSong(song) }
+                    .padding(horizontal = 24.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CompactCover(track, false)
+                com.sonora.ui.CoverArt(track, Modifier.size(48.dp), cornerRadius = 10.dp, pixels = 160)
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                     Text(
@@ -169,7 +169,6 @@ internal fun LazyListScope.streamingSearchItems(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                SourcePill("YTM")
                 IconButton(onClick = {
                     com.sonora.data.YtmDownloadWorker.enqueue(context, track)
                     android.widget.Toast.makeText(context, "Download queued", android.widget.Toast.LENGTH_SHORT).show()
@@ -182,60 +181,18 @@ internal fun LazyListScope.streamingSearchItems(
                 }
             }
         }
-        else -> item(key = "ytm-empty") {
+        cards.isEmpty() -> item(key = "ytm-empty") {
             Text(
-                "No YouTube Music matches",
+                stringResource(R.string.no_ytm),
                 Modifier.padding(horizontal = 24.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
-    }
-    if (SearchSection.Addons in sections && (addonState.loading || addonState.songs.isNotEmpty() || addonState.error != null)) {
-        item(key = "addon-heading") {
-            Text(
-                "Addons",
-                Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 6.dp),
-                style = MaterialTheme.typography.titleMedium,
-            )
-        }
-        when {
-            addonState.loading -> item(key = "addon-loading") {
-                LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp))
-            }
-            addonState.error != null -> item(key = "addon-error") {
-                Text(addonState.error, Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.bodySmall)
-            }
-            else -> items(addonState.songs, key = { "addon:" + it.configId + ":" + it.trackId }) { song ->
-                Row(
-                    Modifier.fillMaxWidth().clickable { pauseLocal(); onPlayAddonSong(song) }
-                        .padding(horizontal = 24.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CompactCover(song.toTrack(), false)
-                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                        Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            song.artist + " · " + song.formatLabel,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    SourcePill("ADDON")
-                    if (song.durationMs > 0) {
-                        Spacer(Modifier.width(6.dp))
-                        Text(time(song.durationMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-        }
-    }
 }
 
-/** Card at the top of Search that opens the Drive link import dialog. */
+/** Saved folders and link import in the Google Drive sheet. */
 @androidx.compose.runtime.Composable
 internal fun DriveImportSection(onPlayDrive: (String, String?) -> Unit, onOpenFolder: (String) -> Unit = {}) {
     var open by rememberSaveable { mutableStateOf(false) }
@@ -245,11 +202,11 @@ internal fun DriveImportSection(onPlayDrive: (String, String?) -> Unit, onOpenFo
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Google Drive", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Paste a shared Drive link and stream it like a local track.",
+                stringResource(R.string.paste_drive),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            OutlinedButton({ open = true }, Modifier.fillMaxWidth()) { Text("Import Drive link") }
+            OutlinedButton({ open = true }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.import_drive)) }
             if (saved.isNotEmpty()) {
                 Text("Saved folders", style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -268,7 +225,7 @@ internal fun DriveImportSection(onPlayDrive: (String, String?) -> Unit, onOpenFo
                         TextButton({
                             DriveSources.remove(context, folderId)
                             saved = DriveSources.all(context)
-                        }) { Text("Remove") }
+                        }) { Text(stringResource(R.string.remove)) }
                     }
                 }
             }
@@ -285,27 +242,27 @@ internal fun DriveImportSection(onPlayDrive: (String, String?) -> Unit, onOpenFo
 @androidx.compose.runtime.Composable
 internal fun DriveImportDialog(onDismiss: () -> Unit, onPlayDrive: (String, String?) -> Unit, onOpenFolder: (String) -> Unit = {}) {
     var link by rememberSaveable { mutableStateOf("") }
-    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    var error by rememberSaveable { mutableStateOf<Int?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Import Drive link") },
+        title = { Text(stringResource(R.string.import_drive)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     link, { link = it; error = null },
-                    label = { Text("Google Drive shared-file link") },
+                    label = { Text(stringResource(R.string.drive_hint)) },
                     placeholder = { Text("https://drive.google.com/file/d/...") },
                     isError = error != null,
                 )
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 Text(
-                    "The file must be shared as anyone with the link. It streams like a local track.",
+                    stringResource(R.string.drive_help),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         },
-        dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.cancel)) } },
         confirmButton = {
             TextButton({
                 val folder = DriveLink.parseFolderId(link)
@@ -313,9 +270,9 @@ internal fun DriveImportDialog(onDismiss: () -> Unit, onPlayDrive: (String, Stri
                 when {
                     folder != null -> { onOpenFolder(folder); onDismiss() }
                     id != null -> { onPlayDrive(id, null); onDismiss() }
-                    else -> error = "That does not look like a Google Drive shared-file or folder link."
+                    else -> error = R.string.bad_drive
                 }
-            }) { Text("Import") }
+            }) { Text(stringResource(R.string.import_link)) }
         },
     )
 }

@@ -1,5 +1,7 @@
 package com.sonora.ui.settings
 
+import androidx.compose.ui.res.stringResource
+import com.sonora.R
 import android.content.Context
 import android.content.SharedPreferences
 import android.hardware.display.DisplayManager
@@ -91,12 +93,12 @@ internal fun DisplayPreferenceControls() {
     val panel = rememberPanel(prefs)
     val requested = panel.requested
     if (requested == null || panel.modes.size < 2) {
-        Text(if (requested == null) "Refresh rate unavailable" else
-            "Refresh rate · "+requested.refreshRate.roundToInt()+" Hz is the only mode at this resolution.",
+        Text(if (requested == null) stringResource(R.string.rate_missing) else
+            stringResource(R.string.only_rate, requested.refreshRate.roundToInt()),
             style = MaterialTheme.typography.bodySmall)
         return
     }
-    SettingToggle("High performance mode", "Request a display rate for SONORA while it’s in the foreground.", panel.enabled) {
+    SettingToggle("High performance mode", stringResource(R.string.request_rate), panel.enabled) {
         prefs.edit().putBoolean(ENABLED, it).apply()
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -106,8 +108,8 @@ internal fun DisplayPreferenceControls() {
         SettingChoices(labels, if (panel.enabled) index else -1) { selected ->
             prefs.edit().putBoolean(ENABLED, true).putInt(RATE, panel.modes[selected].refreshRate.roundToInt()).apply()
         }
-        Text(if (panel.enabled) labels[index] + " requested. Android may lower it when needed."
-            else "Android chooses the refresh rate. Selecting a rate turns high performance mode on.",
+        Text(if (panel.enabled) stringResource(R.string.rate_requested, labels[index])
+            else stringResource(R.string.auto_rate),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

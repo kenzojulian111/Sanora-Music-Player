@@ -1,5 +1,8 @@
 package com.sonora.ui.library
 
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
+import com.sonora.R
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -25,6 +28,7 @@ import kotlinx.coroutines.withContext
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DownloadStorageCard(folders: List<ScannedFolderEntity>, modifier: Modifier = Modifier) {
+    val resources = LocalResources.current
     val context = LocalContext.current.applicationContext
     val storage = remember(context) { DownloadStorage(context) }
     val changes = remember(storage) { storage.changes }
@@ -47,13 +51,13 @@ fun DownloadStorageCard(folders: List<ScannedFolderEntity>, modifier: Modifier =
                 note = withContext(Dispatchers.IO) {
                     storage.select(uri)
                     if (storage.overlaps(uri.toString(), folders))
-                        "This overlaps a local music folder. A dedicated subfolder keeps downloads tidy; existing songs are never counted as downloads."
+                        resources.getString(R.string.overlap_help)
                     else null
                 }
                 chooser = false
             } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-            catch (_: SecurityException) { error = "Folder permission was denied. Choose a writable folder; your previous location is unchanged." }
-            catch (e: Exception) { error = (e.message ?: "Cannot use this folder.") + " Your previous location is unchanged." }
+            catch (_: SecurityException) { error = resources.getString(R.string.folder_denied) }
+            catch (e: Exception) { error = resources.getString(R.string.folder_failed) }
             finally { busy = false }
         }
     }
@@ -69,7 +73,7 @@ fun DownloadStorageCard(folders: List<ScannedFolderEntity>, modifier: Modifier =
         Text(if (tree == null) "Internal storage" else "SD card / Custom folder", color = Color.White)
         Text(label, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(.7f))
         free?.let { Text(android.text.format.Formatter.formatFileSize(context, it) + " available", style = MaterialTheme.typography.bodySmall) }
-        Text("Applies to new downloads. Existing songs stay in their current folder.", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(.6f))
+        Text(stringResource(R.string.storage_help), style = MaterialTheme.typography.bodySmall, color = Color.White.copy(.6f))
         note?.let { Text(it, color = gold, style = MaterialTheme.typography.bodySmall) }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = gold)
@@ -84,7 +88,7 @@ fun DownloadStorageCard(folders: List<ScannedFolderEntity>, modifier: Modifier =
                 Text("SD Card / Choose custom folder", color = gold)
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            if (busy) Text("Checking folder access…", color = gold)
+            if (busy) Text(stringResource(R.string.checking_folder), color = gold)
         }
     }
 }

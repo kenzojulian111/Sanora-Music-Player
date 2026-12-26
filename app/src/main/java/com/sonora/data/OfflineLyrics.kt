@@ -107,8 +107,11 @@ private val OfflineLyrics.matchRank: Int
         else -> 0
     }
 
-internal fun lyricLines(raw: String) = LrcParser.parse(raw).ifEmpty {
-    raw.lineSequence().map(String::trim).filter { it.isNotEmpty() && it.length <= 16_384 }
+internal fun lyricLines(raw: String): List<LyricLine> {
+    if (!LrcParser.accepts(raw)) return emptyList()
+    val synced = LrcParser.parse(raw)
+    if (synced.isNotEmpty()) return synced
+    return raw.lineSequence().map(String::trim).filter { it.isNotEmpty() && it.length <= 16_384 }
         .take(10_000).map { LyricLine(-1, it) }.toList()
 }
 

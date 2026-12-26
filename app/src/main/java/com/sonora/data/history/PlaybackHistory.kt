@@ -2,6 +2,7 @@ package com.sonora.data.history
 
 import androidx.room.*
 import com.sonora.data.Track
+import com.sonora.ui.library.hasCover
 import kotlinx.coroutines.flow.Flow
 import java.time.*
 
@@ -13,11 +14,16 @@ data class PlaybackHistoryEntity(@PrimaryKey val eventId: String,val trackId: St
  val title: String="",val artist: String="",val album: String="",val artworkUri: String?=null,
  @ColumnInfo(defaultValue="''") val genre: String="")
 @Dao interface PlaybackHistoryDao {
+ @Query("""SELECT DISTINCT CAST(strftime('%Y', e.playedAtEpochMs / 1000, 'unixepoch', 'localtime') AS INTEGER) AS y
+ FROM playback_events e LEFT JOIN tracks t ON t.id=e.trackId
+ WHERE e.listenedDurationMs > 0 AND (ifnull(t.durationMs,0)<=0 OR
+ e.listenedDurationMs >= min(30000,(t.durationMs+1)/2)) ORDER BY y DESC""")
+ fun observeReplayYears(): Flow<List<Int>>
  @Query("SELECT MIN(playedAtEpochMs) FROM playback_events WHERE listenedDurationMs > 0")
  fun observeFirstPlay(): Flow<Long?>
  @Query("SELECT * FROM playback_events WHERE playedAtEpochMs >= :since ORDER BY playedAtEpochMs DESC")
  fun observe(since: Long): Flow<List<PlaybackHistoryEntity>>
- @Query("SELECT * FROM playback_events WHERE playedAtEpochMs >= :since AND playedAtEpochMs < :until ORDER BY playedAtEpochMs DESC")
+ @Query("SELECT * FROM playback_events WHERE playedAtEpochMs >= :since AND playedAtEpochMs < :until ORDER BY playedAtEpochMs DESC, eventId")
  fun observeWindow(since: Long, until: Long): Flow<List<PlaybackHistoryEntity>>
  @Query("SELECT * FROM playback_events ORDER BY playedAtEpochMs DESC") suspend fun allEvents(): List<PlaybackHistoryEntity>
  @Query("DELETE FROM playback_events") suspend fun clearEvents()
@@ -64,25 +70,26 @@ data class ReplaySummary(val listenedMs: Long=0,val plays: Int=0,val songs: List
  val distinctSongs: Int=0,val distinctArtists: Int=0,val distinctAlbums: Int=0,val peakHour: Int?=null,
  val peakDay: String?=null,val peakDayMs: Long=0,
  val classifiedPlays: Int=0,val streamedPlays: Int=0,val localFlacPlays: Int=0,val hiResPlays: Int=0,val topCodec: String?=null,
- val longestStreakDays: Int=0,val hourlyListeningMs: List<Long> = emptyList(),val firstPlayedAt: Long?=null)
+ val longestStreakDays: Int=0,val hourlyListeningMs: List<Long> = emptyList(),val firstPlayedAt: Long?=null, val profile: ReplayProfile = ReplayProfile())
 
 object ReplayAnalytics {
- private class Total(val name: String, val subtitle: String, val track: Track?) {
+ private class Total(val name: String, val subtitle: String, var track: Track?) {
   var ms = 0L
   var plays = 0
   fun add(amount: Long) { ms += amount; plays++ }
   fun rank() = ReplayRank(name, subtitle, ms, plays, track)
  }
  private fun Map<*, Total>.top() = values.sortedWith(compareByDescending<Total> { it.plays }
-  .thenByDescending { it.ms }.thenBy { it.name }).take(5).map { it.rank() }
+  .thenByDescending { it.ms }.thenBy { it.name }.thenBy { it.track?.id }).take(5).map { it.rank() }
 
- fun calculate(events: List<PlaybackHistoryEntity>,tracks: List<Track>): ReplaySummary {
+ fun calculate(events: List<PlaybackHistoryEntity>,tracks: List<Track>, year: Int = Year.now().value): ReplaySummary {
   if (events.isEmpty()) return ReplaySummary()
   val byId = tracks.associateBy { it.id }
   val songs = mutableMapOf<String,Total>()
   val artists = mutableMapOf<String,Total>()
   val albums = mutableMapOf<Pair<String,String>,Total>()
   val genres = mutableMapOf<String,Total>()
+  val profile = ProfileCounter(year)
   val hours = LongArray(24)
   val days = mutableMapOf<String,Long>()
   val codecs = mutableMapOf<String,Int>()
@@ -99,6 +106,7 @@ object ReplayAnalytics {
    // New events already passed the recorder gate. Old snapshots without track length
    // can be valid short songs, so only apply the duration gate when length is known.
    if (ms <= 0 || (local != null && local.durationMs > 0 && ms < playThreshold(local.durationMs))) continue
+   profile.add(event, local)
    listened += ms
    plays++
    first = minOf(first ?: Long.MAX_VALUE, event.playedAtEpochMs)
@@ -110,15 +118,26 @@ object ReplayAnalytics {
    if (streamedTrack) streamed++ else if (t.mimeType?.contains("flac", true) == true) flac++
    if ((t.bitDepth ?: 0) >= 24) hiRes++
    t.mimeType?.substringAfter('/')?.uppercase()?.let { codecs[it] = (codecs[it] ?: 0) + 1 }
-   val artist = t.artist.trim()
-   val album = t.album.trim()
+   val artist = t.artist.tag()
+   val album = t.album.tag()
    val albumArtist = t.albumArtist.trim().ifBlank { artist }
-   val genre = event.genre.trim().ifBlank { t.genre.trim() }
-   songs.getOrPut(t.id) { Total(t.title.ifBlank { "Unknown title" }, artist.ifBlank { "Unknown artist" }, t) }.add(ms)
-   if (artist.isNotBlank() && !artist.equals("Unknown artist",true))
-    artists.getOrPut(artist.lowercase()) { Total(artist,"",t) }.add(ms)
-   if (album.isNotBlank() && !album.equals("Unknown album",true))
-    albums.getOrPut(album.lowercase() to albumArtist.lowercase()) { Total(album,albumArtist,t) }.add(ms)
+   val genre = event.genre.tag().ifBlank { t.genre.tag() }
+    // Keep the first covered track seen for a group: the first play's snapshot
+    // may lack artwork while a later play of the same artist/album has it.
+    fun Total.upgrade(candidate: Track) {
+     val current = track
+     if ((current == null || !current.hasCover()) && candidate.hasCover()) track = candidate
+    }
+    val songTotal = songs.getOrPut(t.id) { Total(t.title.tag().ifBlank { "Unknown title" }, artist.ifBlank { "Unknown artist" }, t) }
+    songTotal.upgrade(t); songTotal.add(ms)
+    if (artist.isNotBlank() && !artist.equals("Unknown artist",true)) {
+     val artistTotal = artists.getOrPut(artist.lowercase()) { Total(artist,"",t) }
+     artistTotal.upgrade(t); artistTotal.add(ms)
+    }
+    if (album.isNotBlank() && !album.equals("Unknown album",true)) {
+     val albumTotal = albums.getOrPut(album.lowercase() to albumArtist.lowercase()) { Total(album,albumArtist,t) }
+     albumTotal.upgrade(t); albumTotal.add(ms)
+    }
    if (genre.isNotBlank() && !genre.equals("Unknown genre",true))
     genres.getOrPut(genre.lowercase()) { Total(genre,"",t) }.add(ms)
   }
@@ -135,7 +154,7 @@ object ReplayAnalytics {
    distinctAlbums=albums.size, peakHour=hours.indices.maxByOrNull { hours[it] }?.takeIf { hours[it]>0 },
    peakDay=peak?.key, peakDayMs=peak?.value ?: 0, classifiedPlays=classified, streamedPlays=streamed,
    localFlacPlays=flac, hiResPlays=hiRes, topCodec=codecs.maxByOrNull {it.value}?.key,
-   longestStreakDays=longest, hourlyListeningMs=hours.toList(), firstPlayedAt=first)
+   longestStreakDays=longest, hourlyListeningMs=hours.toList(), firstPlayedAt=first, profile=profile.finish(plays))
  }
 }
 /** Rebuilds the played track from the event snapshot when it is not in the local library. */

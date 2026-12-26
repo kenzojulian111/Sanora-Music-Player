@@ -1,5 +1,7 @@
 package com.sonora.ui.library
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -13,7 +15,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -28,10 +32,24 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun SourcePill(source: String) {
     val colors = MaterialTheme.colorScheme
+    if (source == "YTM") {
+        Box(
+            Modifier.size(24.dp).background(Color.Black.copy(alpha = .65f), CircleShape)
+                .border(.75.dp, Color.White.copy(alpha = .14f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painterResource(com.sonora.R.drawable.ic_brand_youtube_music),
+                contentDescription = "YouTube Music",
+                Modifier.size(15.dp),
+                tint = Color.Unspecified,
+            )
+        }
+        return
+    }
     Surface(shape = CircleShape, color = when (source) {
         "LOCAL" -> colors.primaryContainer
         "QOBUZ" -> colors.secondaryContainer
-        "YTM" -> colors.tertiaryContainer
         else -> colors.surfaceVariant
     }) {
         Text(source, Modifier.padding(horizontal = 8.dp, vertical = 3.dp), style = MaterialTheme.typography.labelSmall)
@@ -40,7 +58,8 @@ internal fun SourcePill(source: String) {
 
 @Composable
 internal fun ImportedPlaylists(
-    query: String = "", songs: Boolean = true, playlists: Boolean = true, initialPlaylistId: String? = null, onPlay: (Track) -> Unit,
+    query: String = "", songs: Boolean = true, playlists: Boolean = true, initialPlaylistId: String? = null,
+    emptyMessage: String? = null, onSearchSelect: ((RecentSearch) -> Unit)? = null, onPlay: (Track) -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
     val dao = remember(context) { LibraryDatabase.get(context).imports() }
@@ -69,12 +88,23 @@ internal fun ImportedPlaylists(
     var failed by remember { mutableStateOf<Long?>(null) }
     fun play(row: ImportedPlaylistTrackEntity) {
         if (busy != null) return
+        // A known local match must never fall through to the network resolver, even when stale.
+        if (onSearchSelect != null && row.resolvedOrigin == "LOCAL_FLAC") {
+            onSearchSelect(RecentSearch(SearchSource.LOCAL, SearchItemType.TRACK,
+                row.resolvedTargetId.orEmpty(), row.title, row.artist, null))
+            return
+        }
         busy = row.id
         failed = null
         scope.launch {
             try {
                 val track = withContext(Dispatchers.IO) { importer.resolve(row) }
-                if (track != null) onPlay(track) else failed = row.id
+                val item = track?.searchItem()
+                when {
+                    track == null -> failed = row.id
+                    item != null && onSearchSelect != null -> onSearchSelect(item)
+                    else -> onPlay(track)
+                }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
@@ -104,6 +134,9 @@ internal fun ImportedPlaylists(
             }
         }
     }
+    if (searching && choices.isEmpty() && matches.isEmpty() && emptyMessage != null) {
+        Text(emptyMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
     if (!searching || choices.isNotEmpty() || matches.isNotEmpty()) {
         Column(Modifier.fillMaxWidth().padding(horizontal = if (searching) 0.dp else 24.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -113,8 +146,11 @@ internal fun ImportedPlaylists(
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(choices, key = { it.playlistId }) { playlist ->
                     FilterChip(!searching && playlist == current, {
-                        selected = playlist.playlistId
-                        expanded = true
+                        if (onSearchSelect != null) onSearchSelect(playlist.searchItem())
+                        else {
+                            selected = playlist.playlistId
+                            expanded = true
+                        }
                     }, { Text(playlist.title, maxLines = 1) })
                 }
             }

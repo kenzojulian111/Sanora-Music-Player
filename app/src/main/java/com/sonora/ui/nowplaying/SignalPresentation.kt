@@ -1,5 +1,7 @@
 package com.sonora.ui.nowplaying
 
+import androidx.compose.ui.platform.LocalResources
+import com.sonora.R
 import com.sonora.audio.RouteConfidence
 import com.sonora.playback.openBackend
 import com.sonora.core.audio.AudioSignalPathDiagnostics
@@ -98,7 +100,12 @@ private fun encodingTag(code: Int) = when (code) {
 }
 
 /** Empty capability sets are unknown. Only compare a profile belonging to this stream's route. */
-fun AudioSignalPathDiagnostics.capabilityWarning(): String? {
+fun AudioSignalPathDiagnostics.capabilityWarning(): String? = capabilityWarning(null)
+
+@androidx.compose.runtime.Composable
+internal fun AudioSignalPathDiagnostics.displayWarning(): String? = capabilityWarning(LocalResources.current)
+
+private fun AudioSignalPathDiagnostics.capabilityWarning(resources: android.content.res.Resources?): String? {
     val client = clientStream
     if (openBackend() == null || client.backend == "USB isochronous") return null
     val rate = client.actualRate ?: return null
@@ -123,8 +130,13 @@ fun AudioSignalPathDiagnostics.capabilityWarning(): String? {
             if (encodingMismatch) append(pcmEncodings.distinct().joinToString(limit = 6, transform = ::encodingTag))
         }
         if (reportedMismatch) append(". Hardware format reported: "+encodingTag(checkNotNull(hardwareEncoding)))
-        append(if (rateMismatch) ". Android may resample" else ". Android may convert the format")
-        append(". DAC output is unverified.")
+        if (resources == null) {
+            append(if (rateMismatch) ". Android may resample" else ". Android may convert the format")
+            append(". DAC output is unverified.")
+        } else {
+            appendLine()
+            append(resources.getString(if (rateMismatch) R.string.mismatch_rate else R.string.mismatch_format))
+        }
     }
 }
 
