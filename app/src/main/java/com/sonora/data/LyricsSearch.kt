@@ -110,7 +110,10 @@ private fun artistKey(value: String): String = normalizeLyricsKey(value.split(gu
 
 internal fun artistsMatch(candidateArtist: String, lookup: LyricsLookup): Boolean {
     val candidate = artistKey(candidateArtist)
-    return candidate.isNotEmpty() && candidate == artistKey(lookup.artist)
+    if (candidate.isEmpty()) return false
+    if (candidate == artistKey(lookup.artist)) return true
+    // Multi-credit lookup artists ("Aiobahn +81, DEMONDICE") match on any segment.
+    return lookup.artist.split(",").any { artistKey(it) == candidate }
 }
 
 /** Only a detected cover can fall back to a bare title, always with a duration gate. */
@@ -119,10 +122,14 @@ internal data class LyricsQuery(val title: String, val artist: String, val album
 }
 
 internal fun LyricsLookup.queries(includeAlbum: Boolean): List<LyricsQuery> = buildList {
-    if (title.isBlank() || durationMs <= 0) return@buildList
+    // Duration is a scoring signal, not a prerequisite: streamed tracks often
+    // have no known duration yet still match by title+artist.
+    if (title.isBlank()) return@buildList
     if (artist.isNotBlank()) {
         if (includeAlbum && album.isNotBlank()) add(LyricsQuery(title, artist, album))
         add(LyricsQuery(title, artist, ""))
+        val firstSegment = artist.split(",").firstOrNull()?.trim()?.takeIf { it.isNotBlank() && it != artist }
+        if (firstSegment != null) add(LyricsQuery(title, firstSegment, ""))
     }
     if (isCover) {
         extractedOriginalArtist?.takeIf { it.isNotBlank() && !artistsMatch(it, this@queries) }
@@ -145,7 +152,8 @@ internal fun evaluateLyricsCandidate(
         abs(candidateDurationMs - lookup.durationMs)
     } else null
     val tolerance = if (strong || lookup.isCover) 8_000L else 4_000L
-    if (title.isEmpty() || title != normalizeLyricsKey(lookup.title) || diff == null || diff > tolerance) {
+    // Unknown duration on either side is a scoring penalty, not a rejection.
+    if (title.isEmpty() || title != normalizeLyricsKey(lookup.title) || (diff != null && diff > tolerance)) {
         return LyricsCandidateEvaluation(false, -1, !strong, diff, strong)
     }
     // Each tier outweighs both the duration penalty and the sync preference.
@@ -156,8 +164,8 @@ internal fun evaluateLyricsCandidate(
             artistKey(candidateArtist) == artistKey(lookup.extractedOriginalArtist) -> 2
         else -> 1
     }
-    val score = tier * 100_000 - diff.toInt() + if (synced && strong) 1_000 else 0
-    return LyricsCandidateEvaluation(true, score, !strong, diff, strong)
+    val score = tier * 100_000 - (diff ?: 5_000L).toInt() + if (synced && strong) 1_000 else 0
+    return LyricsCandidateEvaluation(true, score, !strong || diff == null, diff, strong)
 }
 
 internal data class LyricsCandidate<T>(
@@ -176,12 +184,14 @@ internal fun <T> LyricsLookup.bestMatch(candidates: List<LyricsCandidate<T>>): L
     }.sortedByDescending { it.evaluation.score }
     val first = ranked.firstOrNull() ?: return null
     if (!isCover && first.evaluation.lowConfidence) {
-        // Include runners just outside the 4 s gate (e.g. 3.9 s vs 4.1 s is still ambiguous).
-        val cutoff = requireNotNull(first.evaluation.durationDiffMs) + 2_000L
+        // Reject a weak winner only when another title-matching recording is
+        // strictly closer in duration (a genuinely closer alternative exists).
+        // Unknown-duration winners have no measurable closer rival and stand.
+        val firstDiff = first.evaluation.durationDiffMs
         val target = normalizeLyricsKey(title)
-        if (candidates.any { other ->
+        if (firstDiff != null && candidates.any { other ->
             other !== first.candidate && other.durationMs != null && other.durationMs > 0 &&
-                abs(other.durationMs - durationMs) < cutoff &&
+                abs(other.durationMs - durationMs) <= firstDiff &&
                 normalizeLyricsKey(lyricsTitle(other.title, other.artist)) == target
         }) return null
     }

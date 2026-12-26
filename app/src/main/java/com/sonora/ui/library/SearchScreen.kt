@@ -87,7 +87,6 @@ internal fun SearchScreen(
     var showDrive by rememberSaveable { mutableStateOf(false) }
     val matches = remember(searchResults) { searchResults.localTracks() }
     var showAll by rememberSaveable(query) { mutableStateOf(false) }
-    var searchFilter by rememberSaveable(query) { mutableStateOf(LocalFilter.All) }
     fun changeQuery(value: String) {
         if (query != value) {
             resultsState.requestScrollToItem(0)
@@ -131,12 +130,11 @@ internal fun SearchScreen(
                         onYtmMood = { id, params -> focusManager.clearFocus(); onYtmMood(id, params) },
                     )
                     is SearchContent.Results -> {
-                        val searchAlbumGroups = remember(local.tracks) { local.tracks.groupBy(::albumKey) }
                         LazyColumn(
                             Modifier.fillMaxSize(), state = resultsState,
                             contentPadding = PaddingValues(bottom = bottom + 16.dp),
                         ) {
-                            val state = resultSections(page.query, ytmSearchState, matches.isNotEmpty() || local.playlists.any { it.name.contains(page.query, true) })
+                            val state = resultSections(page.query, ytmSearchState, matches.isNotEmpty())
                             if (state.sections.isEmpty()) {
                                 item(key = "imports") {
                                     Box(Modifier.padding(24.dp)) {
@@ -157,13 +155,8 @@ internal fun SearchScreen(
                                         Text("Local", Modifier.padding(horizontal = 24.dp, vertical = 12.dp), style = MaterialTheme.typography.titleMedium)
                                     }
                                     searchResultsItems(
-                                        page.query, matches, local, searchAlbumGroups, currentId, playing,
-                                        { destination, id ->
-                                            select(id?.let { local.localItem(SearchItemType.valueOf(destination.uppercase()), it) }, null)
-                                        },
+                                        matches, currentId, playing,
                                         { tracks, id -> select(tracks.find { it.id == id }?.searchItem(), tracks) },
-                                        searchFilter, { searchFilter = it }, { onPlay(listOf(it), it.id) },
-                                        onSearchSelect = { select(it, null) },
                                     )
                                 }
                             }
@@ -200,7 +193,7 @@ internal fun resultSections(query: String, yt: YtmSearchUiState, hasLocal: Boole
     return ResultSections(buildList {
         if (!empty) {
             if (eligible) add(ResultSection.YouTubeMusic)
-            add(ResultSection.Local)
+            if (hasLocal) add(ResultSection.Local)
         }
     }, current)
 }

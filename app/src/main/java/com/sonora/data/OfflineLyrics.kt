@@ -1,6 +1,11 @@
 package com.sonora.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -82,22 +87,28 @@ internal suspend fun LibraryDao.loadLyricsAuto(
         val local = loadLyrics(track, LyricsSource.Local, romaji = romaji, furigana = furigana, lookup = lookup, store = store)
         if (local.lines.any { it.text.isNotBlank() }) return local
     }
-    var lastError: Exception? = null
-    var fallback: OfflineLyrics? = null
-    for (source in autoLyricsOrder) {
-        try {
-            val loaded = loadLyrics(track, source, fetch = true, romaji = romaji, refresh = refresh, furigana = furigana, lookup = lookup, store = store)
-            if (loaded.lines.any { it.text.isNotBlank() }) {
-                if (!loaded.lowConfidence && loaded.hasTrueWordSync) return loaded
-                if (fallback == null || loaded.matchRank > fallback.matchRank) fallback = loaded
+    // Providers race in parallel with a per-provider timeout: one slow or
+    // dead source must not starve the rest of the queue (LRCLIB sits last).
+    val outcomes = coroutineScope {
+        autoLyricsOrder.map { source ->
+            async {
+                try {
+                    withTimeoutOrNull(6_000L) {
+                        loadLyrics(track, source, fetch = true, romaji = romaji, refresh = refresh, furigana = furigana, lookup = lookup, store = store)
+                    } to null
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    null to failure
+                }
             }
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            lastError = failure
-        }
+        }.awaitAll()
     }
-    return fallback ?: throw (lastError ?: error("No lyrics found"))
+    val loaded = outcomes.mapNotNull { it.first }.filter { it.lines.any { l -> l.text.isNotBlank() } }
+    val lastError = outcomes.firstNotNullOfOrNull { it.second }
+    return loaded.firstOrNull { !it.lowConfidence && it.hasTrueWordSync }
+        ?: loaded.maxByOrNull { it.matchRank }
+        ?: throw (lastError ?: error("No lyrics found"))
 }
 
 private val OfflineLyrics.matchRank: Int

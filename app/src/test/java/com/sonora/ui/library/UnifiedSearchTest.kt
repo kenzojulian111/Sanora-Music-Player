@@ -68,4 +68,10 @@ class UnifiedSearchTest {
         assertNotNull(state.error)
         assertEquals(order, resultSections("blue", state, true).sections)
     }
+
+    @Test fun localSectionHiddenWhenNoLocalMatches() {
+        val yt = YtmSearchUiState("blue", songs = listOf(YtmSong("v1", "Blue", "Artist")))
+        assertEquals(listOf(ResultSection.YouTubeMusic), resultSections("blue", yt, false).sections)
+        assertEquals(order, resultSections("blue", yt, true).sections)
+    }
 }

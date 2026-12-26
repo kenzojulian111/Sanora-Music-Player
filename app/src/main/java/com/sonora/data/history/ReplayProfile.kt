@@ -5,12 +5,22 @@ import java.time.Year
 import java.util.Locale
 import kotlin.math.roundToInt
 
+fun formatReplayPillLabel(year: Int): String = "REPLAY'${(year % 100).toString().padStart(2, '0')}"
+
+/**
+ * The pill shows the current year once it has listening data; right after a
+ * year rollover (no data yet for the new year) it stays on the latest year
+ * that does have data, and falls back to the current year on an empty DB.
+ */
+fun resolveHomeReplayYear(currentYear: Int, availableYears: List<Int>): Int =
+    if (currentYear in availableYears) currentYear else availableYears.maxOrNull() ?: currentYear
+
 data class ReplayYear(val year: Int) {
     val short = (year % 100).toString().padStart(2, '0')
-    val pill = "REPLAY'$short"
+    val pill = formatReplayPillLabel(year)
     val signature = "SONORA · REPLAY '$short"
     companion object {
-        fun latest(years: List<Int>, now: Int = Year.now().value) = ReplayYear(years.maxOrNull() ?: now)
+        fun latest(years: List<Int>, now: Int = Year.now().value) = ReplayYear(resolveHomeReplayYear(now, years))
     }
 }
 

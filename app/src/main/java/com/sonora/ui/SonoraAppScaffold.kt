@@ -486,7 +486,7 @@ fun SonoraAppScaffold(
                                     playing = playback.playing && !now, showBack = route.destination != null,
                                     ytmBrowseState = ytmBrowseState,
                                 )
-                                route.root == BottomTab.Home.rootId -> HomeScreen(library, { openWrapped() }, { profile = true }, { onPlayGroup(it, false) }, onPlay, { open("album", it) }, onEnqueue, { signalInfo = it },
+                                route.root == BottomTab.Home.rootId -> HomeScreen(library, { year -> openWrapped(ReplayRange(year)) }, { profile = true }, { onPlayGroup(it, false) }, onPlay, { open("album", it) }, onEnqueue, { signalInfo = it },
                                     onAddFolder, profileAvatarUri, playback.currentId, playback.playing && !now, { selectTab(BottomTab.Albums) },
                                     ytmSections = ytmHomeState.sections.takeIf { ytmHomeState.accountKey == currentYtmKey }.orEmpty(), ytmLibrary = ytmLibraryState,
                                     onPlayYtmSong = { playYtmSong(it) }, onEnqueueYtm = onEnqueueTrack,

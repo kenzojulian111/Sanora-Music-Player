@@ -29,7 +29,8 @@ class LyricsMatcherTest {
         val studio = LyricsLookup.fromTrack(song.copy(title = "Title"))
         assertEquals(listOf("Title Singer"), studio.queries(false).map { it.terms })
         assertTrue(studio.copy(artist = "").queries(true).isEmpty())
-        assertTrue(studio.copy(durationMs = 0).queries(true).isEmpty())
+        // Unknown duration still queries by title+artist (duration is a score signal, not a gate).
+        assertEquals(listOf("Title Singer Album", "Title Singer"), studio.copy(durationMs = 0).queries(true).map { it.terms })
     }
 
     @Test fun albumAndArtistTakePrecedenceOverTimingAndSynchronization() {
@@ -39,7 +40,9 @@ class LyricsMatcherTest {
         val otherArtist = LyricsCandidate("Title", "Another Artist", "Album", 180_000L, "other", synced = true)
         assertEquals("album", lookup.bestMatch(listOf(sameArtist, otherArtist, exact))?.candidate?.payload)
         assertEquals("artist", lookup.bestMatch(listOf(otherArtist, sameArtist))?.candidate?.payload)
-        assertNull(lookup.bestMatch(listOf(exact.copy(durationMs = null))))
+        // Strong artist+album match with unknown candidate duration is accepted
+        // (duration becomes a score penalty instead of a hard rejection).
+        assertEquals("album", lookup.bestMatch(listOf(exact.copy(durationMs = null)))?.candidate?.payload)
     }
 
     @Test fun ghostRejectsWrongArtistCandidate() {
@@ -58,7 +61,8 @@ class LyricsMatcherTest {
         assertFalse(closeWrong.accepted)
         val lead = LyricsCandidate("GHOST", "Another", "", 285_900L, "a", synced = true)
         val runner = LyricsCandidate("GHOST", "Unrelated", "", 286_100L, "b")
-        assertNull(lookup.bestMatch(listOf(lead, runner))) // includes runner outside ±4s
+        // Runner is outside the ±4s gate while lead is inside it: clear margin, lead stands.
+        assertEquals("a", lookup.bestMatch(listOf(lead, runner))?.candidate?.payload)
         assertNull(lookup.bestMatch(listOf(lead, runner.copy(durationMs = 285_900))))
         assertNull(lookup.bestMatch(listOf(runner)))
         val winner = lookup.bestMatch(listOf(lead.copy(durationMs = 286_000L), runner.copy(durationMs = 288_000L)))

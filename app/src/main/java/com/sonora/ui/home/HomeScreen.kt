@@ -61,10 +61,35 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import com.sonora.data.history.ReplayYear
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import com.sonora.BuildConfig
+import com.sonora.data.history.formatReplayPillLabel
+import com.sonora.data.history.resolveHomeReplayYear
+import com.sonora.ui.replay.ReplayThemeSpec
 
 @Composable
 fun HomeScreen(
-    library: LibraryState, onWrapped: () -> Unit, onProfile: () -> Unit,
+    library: LibraryState, onWrapped: (Int) -> Unit, onProfile: () -> Unit,
     onPlay: (List<Track>) -> Unit, onTrack: (String) -> Unit, onAlbum: (String) -> Unit,
     onEnqueue: (String, Boolean) -> Unit, onInfo: (Track) -> Unit, onAddFolder: () -> Unit,
     profileAvatar: String?, currentId: String?, playing: Boolean, onAlbums: () -> Unit,
@@ -92,6 +117,59 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val reducedNow by rememberUpdatedState(LocalReducedEffects.current)
+    // Header life: year rollover refresh on ON_RESUME (the app may survive
+    // midnight), and lifecycle-gated calm animations that fully stop in
+    // background / reduced-motion (static, sharp rendering then).
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val lifeState by lifecycle.currentStateAsState()
+    val isResumed = lifeState.isAtLeast(Lifecycle.State.RESUMED)
+    var resumeTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) resumeTick++ }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    // DEBUG-only: long-press the pill to simulate next year and verify the
+    // '26 -> '27 rollover without changing the device clock.
+    var debugNextYear by remember { mutableStateOf(false) }
+    val systemYear = remember(resumeTick) { java.time.Year.now().value }
+    val currentYear = if (debugNextYear) systemYear + 1 else systemYear
+    val pillYear = resolveHomeReplayYear(currentYear, library.replayYears)
+    val pillTheme = remember(pillYear) { ReplayThemeSpec(pillYear) }
+    val wordmarkReveal = remember { Animatable(0f) }
+    val wordmarkSweep = remember { Animatable(0f) }
+    val borderAngle = remember { Animatable(0f) }
+    val arrowNudge = remember { Animatable(0f) }
+    val pillPresses = remember { MutableInteractionSource() }
+    val pillPressed by pillPresses.collectIsPressedAsState()
+    val pillScale by animateFloatAsState(if (pillPressed) .95f else 1f, spring(.55f, 550f), label = "replay pill press")
+    LaunchedEffect(Unit) {
+        if (reducedNow) wordmarkReveal.snapTo(1f) else wordmarkReveal.animateTo(1f, tween(350))
+    }
+    LaunchedEffect(isResumed, reducedNow) {
+        if (!isResumed || reducedNow) return@LaunchedEffect
+        while (isActive) {
+            wordmarkSweep.snapTo(-.35f)
+            wordmarkSweep.animateTo(1.35f, tween(1250))
+            delay(7500)
+        }
+    }
+    LaunchedEffect(isResumed, reducedNow) {
+        if (!isResumed || reducedNow) return@LaunchedEffect
+        while (isActive) {
+            borderAngle.snapTo(0f)
+            borderAngle.animateTo(360f, tween(7000, easing = LinearEasing))
+        }
+    }
+    LaunchedEffect(isResumed, reducedNow) {
+        if (!isResumed || reducedNow) return@LaunchedEffect
+        delay(4000)
+        while (isActive) {
+            arrowNudge.animateTo(1f, tween(350))
+            arrowNudge.animateTo(0f, tween(350))
+            delay(6500)
+        }
+    }
     val revealFullPx = with(androidx.compose.ui.platform.LocalDensity.current) { 72.dp.toPx() }
     val filterHidden by remember { derivedStateOf { reveal.value <= 0.001f } }
     val filterScroll = remember {
@@ -131,7 +209,29 @@ fun HomeScreen(
                 val activeFilter = homeFilter != "All" && filterHidden
                 Image(androidx.compose.ui.res.painterResource(com.sonora.R.drawable.sonora_logo), null, Modifier.size(34.dp))
                 if (!activeFilter && (updates.release == null || !compact))
-                    Text("SONORA", Modifier.padding(start = 7.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("SONORA", Modifier.padding(start = 7.dp)
+                        .graphicsLayer {
+                            val p = wordmarkReveal.value
+                            alpha = p; scaleX = .96f + .04f * p; scaleY = scaleX
+                            translationY = (1f - p) * 4.dp.toPx()
+                        }
+                        .drawWithCache {
+                            val sweepBrush = Brush.linearGradient(listOf(
+                                Color.Transparent, Color(0xFFE9D9B0).copy(alpha = .55f), Color.Transparent))
+                            onDrawWithContent {
+                                drawContent()
+                                if (!reducedNow) {
+                                    val p = wordmarkSweep.value
+                                    if (p in -.3f..1.3f) withTransform({
+                                        translate(left = p * size.width)
+                                        rotate(18f, Offset(p * size.width, size.height / 2f))
+                                    }) {
+                                        drawRect(sweepBrush, Offset(-28.dp.toPx(), -size.height),
+                                            Size(56.dp.toPx(), size.height * 3), blendMode = BlendMode.SrcAtop)
+                                    }
+                                }
+                            }
+                        }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 if (activeFilter) {
                     // Active-filter safety indicator: the hidden bar must never
                     // hide a non-default filter. Label reopens, × resets.
@@ -148,18 +248,47 @@ fun HomeScreen(
                 }
                 if (!activeFilter) Spacer(Modifier.weight(1f))
                 Surface(
-                    onClick = onWrapped,
+                    onClick = { onWrapped(pillYear) },
+                    interactionSource = pillPresses,
                     shape = CircleShape,
                     color = Color.Transparent,
                     contentColor = Color.White,
-                    modifier = Modifier.background(
-                        com.sonora.ui.theme.SonoraTokens.SurfaceGlassLight.copy(alpha = .52f),
-                        CircleShape,
-                    ).border(1.dp, com.sonora.ui.theme.SonoraTokens.AccentBorder, CircleShape),
+                    modifier = Modifier.graphicsLayer { scaleX = pillScale; scaleY = pillScale }
+                        .background(
+                            com.sonora.ui.theme.SonoraTokens.SurfaceGlassLight.copy(alpha = .52f),
+                            CircleShape,
+                        )
+                        .drawWithCache {
+                            val accent = Color(pillTheme.palette[2])
+                            val sweepBrush = Brush.sweepGradient(
+                                listOf(Color(0xFFE3C57E), Color.Transparent, accent, Color.Transparent, Color(0xFFE3C57E)),
+                                center = Offset(size.width / 2, size.height / 2),
+                            )
+                            onDrawWithContent {
+                                drawContent()
+                                val inset = .5.dp.toPx()
+                                val rectSize = Size(size.width - 2 * inset, size.height - 2 * inset)
+                                if (reducedNow) {
+                                    drawRoundRect(Color(0xFFE3C57E), topLeft = Offset(inset, inset), size = rectSize, style = Stroke(1.dp.toPx()))
+                                } else withTransform({ rotate(borderAngle.value, Offset(size.width / 2, size.height / 2)) }) {
+                                    drawRoundRect(sweepBrush, topLeft = Offset(inset, inset), size = rectSize, style = Stroke(1.dp.toPx()))
+                                }
+                            }
+                        }
+                        .then(if (BuildConfig.DEBUG) Modifier.pointerInput(Unit) {
+                            detectTapGestures(onLongPress = { debugNextYear = !debugNextYear })
+                        } else Modifier),
                 ) {
                     Row(Modifier.padding(horizontal = 12.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(ReplayYear.latest(library.replayYears).pill, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontFamily = androidx.compose.ui.text.font.FontFamily.Serif), color = Color.White)
-                        Glyph(Symbol.Play, Modifier.padding(start = 4.dp).size(12.dp))
+                        AnimatedContent(pillYear, transitionSpec = {
+                            (fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 2 }) togetherWith
+                                (fadeOut(tween(160)) + slideOutVertically(tween(160)) { -it / 2 })
+                        }, label = "replay pill year") { y ->
+                            Text(formatReplayPillLabel(y), style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontFamily = androidx.compose.ui.text.font.FontFamily.Serif), color = Color.White)
+                        }
+                        Glyph(Symbol.Play, Modifier.padding(start = 4.dp).size(12.dp).graphicsLayer {
+                            translationX = arrowNudge.value * 2.dp.toPx()
+                        })
                     }
                 }
                 Spacer(Modifier.width(8.dp))

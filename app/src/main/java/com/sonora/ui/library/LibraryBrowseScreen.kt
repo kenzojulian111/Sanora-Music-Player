@@ -346,81 +346,16 @@ private fun EmptyCollection(title: String, detail: String, action: (() -> Unit)?
     }
 }
 
-internal enum class LocalFilter { All, Songs, Albums, Artists, Playlists }
-
-/** Local search sections, emitted into the search page's single LazyColumn. */
+/** Local search results: one flat song list under the Local heading.
+ * No filter chips and no Albums/Artists/Playlists subgroups in Search. */
 internal fun androidx.compose.foundation.lazy.LazyListScope.searchResultsItems(
-    query: String, songs: List<Track>, library: LibraryState, albumGroups: Map<String, List<Track>>,
-    currentId: String?, playing: Boolean,
-    onOpen: (String, String?) -> Unit, onPlay: (List<Track>, String) -> Unit,
-    filter: LocalFilter, onFilterChange: (LocalFilter) -> Unit,
-    onImported: (Track) -> Unit = { onPlay(listOf(it), it.id) },
-    onSearchSelect: ((com.sonora.data.RecentSearch) -> Unit)? = null,
+    songs: List<Track>, currentId: String?, playing: Boolean,
+    onPlay: (List<Track>, String) -> Unit,
 ) {
-    item(key = "local-filter") {
-        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(LocalFilter.entries) { category ->
-                FilterChip(selected = category == filter, onClick = { onFilterChange(category) }, label = { Text(category.name, style = MaterialTheme.typography.labelMedium) },
-                    shape = RoundedCornerShape(50), border = null, colors = FilterChipDefaults.filterChipColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant, selectedContainerColor = Color.White,
-                        selectedLabelColor = Color.Black, labelColor = MaterialTheme.colorScheme.onSurface))
-            }
-        }
-    }
-    val albums = songs.filter { it.album.contains(query, true) }.distinctBy(::albumKey)
-    val artists = songs.filter { it.artist.contains(query, true) }.distinctBy { it.artist }
-    val playlists = library.playlists.filter { it.name.contains(query, true) }
-    val all = filter == LocalFilter.All
-    val limit = if (all) 3 else Int.MAX_VALUE
-    if ((all || filter == LocalFilter.Albums) && albums.isNotEmpty()) {
-        if (all) item(key = "local-albums-heading") { Box(Modifier.padding(horizontal = 24.dp)) { SearchHeading("Albums") { onFilterChange(LocalFilter.Albums) } } }
-        items(albums.take(limit), key = { "album:" + albumKey(it) }) { track ->
-            val key = albumKey(track)
-            val album = albumGroups[key]
-            Box(Modifier.padding(horizontal = 24.dp)) {
-                CollectionRow(track.album, track.albumArtist.ifBlank { track.artist }, album?.albumCover() ?: track, Symbol.Album, album) { onOpen("album", key) }
-            }
-        }
-    }
-    if ((all || filter == LocalFilter.Artists) && artists.isNotEmpty()) {
-        if (all) item(key = "local-artists-heading") { Box(Modifier.padding(horizontal = 24.dp)) { SearchHeading("Artists") { onFilterChange(LocalFilter.Artists) } } }
-        items(artists.take(limit), key = { "artist:" + it.artist }) { track ->
-            Box(Modifier.padding(horizontal = 24.dp)) {
-                CollectionRow(track.artist, "Artist", track, Symbol.Person) { onOpen("artist", track.artist) }
-            }
-        }
-    }
-    if ((all || filter == LocalFilter.Playlists) && playlists.isNotEmpty()) {
-        if (all) item(key = "local-playlists-heading") { Box(Modifier.padding(horizontal = 24.dp)) { SearchHeading("Playlists") { onFilterChange(LocalFilter.Playlists) } } }
-        items(playlists.take(limit), key = { "playlist:" + it.id }) { playlist ->
-            val tracks = library.playlistSongs(playlist.id)
-            Box(Modifier.padding(horizontal = 24.dp)) {
-                CollectionRow(playlist.name, "${tracks.size} tracks", tracks.firstOrNull(), Symbol.Library) { onOpen("playlist", playlist.id) }
-            }
-        }
-    }
-    if ((all || filter == LocalFilter.Songs) && songs.isNotEmpty()) {
-        if (all) item(key = "local-songs-heading") { Box(Modifier.padding(horizontal = 24.dp)) { SearchHeading("Songs") { onFilterChange(LocalFilter.Songs) } } }
-        items(songs, key = { "song:" + it.id }) { track ->
-            Box(Modifier.padding(horizontal = 24.dp)) {
-                LocalTrackRow(track, track.id == currentId, playing) { onPlay(songs, track.id) }
-            }
-        }
-    }
-    val empty = when (filter) {
-        LocalFilter.All -> songs.isEmpty() && playlists.isEmpty()
-        LocalFilter.Albums -> albums.isEmpty()
-        LocalFilter.Artists -> artists.isEmpty()
-        LocalFilter.Playlists -> playlists.isEmpty()
-        LocalFilter.Songs -> songs.isEmpty()
-    }
-    if (all || filter == LocalFilter.Songs || filter == LocalFilter.Playlists) item(key = "imports") {
+    items(songs, key = { "song:" + it.id }) { track ->
         Box(Modifier.padding(horizontal = 24.dp)) {
-            ImportedPlaylists(query, songs = all || filter == LocalFilter.Songs, playlists = all || filter == LocalFilter.Playlists,
-                emptyMessage = if (empty) stringResource(R.string.no_local) else null, onSearchSelect = onSearchSelect, onPlay = onImported)
+            LocalTrackRow(track, track.id == currentId, playing) { onPlay(songs, track.id) }
         }
-    } else if (empty) item {
-        Text(stringResource(R.string.no_local), Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -435,9 +370,3 @@ internal fun DeletePlaylistDialog(name: String, onDismiss: () -> Unit, onConfirm
     )
 }
 
-@Composable private fun SearchHeading(label: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-        Glyph(Symbol.Chevron, Modifier.size(16.dp))
-    }
-}
