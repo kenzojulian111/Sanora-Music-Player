@@ -42,6 +42,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.semantics.clearAndSetSemantics
 
@@ -621,39 +622,44 @@ fun MiniPlayerBar(
     val presses = remember { MutableInteractionSource() }
     val pressed by presses.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) .98f else 1f, com.sonora.ui.theme.SonoraMotion.springMicro(), label = "mini-player press")
-    Box(modifier.fillMaxWidth().padding(horizontal = 14.dp).height(60.dp)
+    val miniPlayerShape = RoundedCornerShape(50)
+    val pillHeight = 64.dp
+    val artSize = 48.dp
+    val inset = (pillHeight - artSize) / 2
+    Box(modifier.fillMaxWidth().padding(horizontal = 14.dp).height(pillHeight)
         .miniPlayerGestures(pull, onNext, onPrevious)
         .semantics { customActions = listOf(CustomAccessibilityAction("Previous track") { onPrevious(); true }) }
         .graphicsLayer {
             scaleX = scale; scaleY = scale
             alpha = 1f - playerFade(expandProgress(), 0f, .18f)
         }
-        // Concentric corners: 10dp thumbnail + 8dp padding = 18dp outer radius.
-        .dockGlass(RoundedCornerShape(999.dp), backdrop, allowRefraction = false)
-        .background(Color(0xFF141416).copy(alpha = .92f))
+        .dockGlass(miniPlayerShape, backdrop, allowRefraction = false)
+        .clip(miniPlayerShape)
+        .background(Color(0xFF141416).copy(alpha = .94f))
         .clickable(interactionSource = presses, indication = null, onClickLabel = "Open Now Playing", onClick = onOpen)) {
-        Row(Modifier.fillMaxSize().padding(start = 8.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-            CoverBitmap(thumbnail, Modifier.size(44.dp).then(coverModifier).graphicsLayer {
+        // Center the 48 dp cover and controls in the 64 dp pill, leaving the full height for scaled text.
+        Row(Modifier.fillMaxSize().padding(horizontal = inset), verticalAlignment = Alignment.CenterVertically) {
+            CoverBitmap(thumbnail, Modifier.size(artSize).clip(CircleShape).then(coverModifier).graphicsLayer {
                 alpha = 1f - playerFade(expandProgress(), 0f, .08f)
-            }, cornerRadius = 10.dp)
+            }, cornerRadius = 0.dp)
             Column(Modifier.weight(1f).padding(start = 9.dp, end = 12.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 MiniPlayerLine(playback.title, MaterialTheme.typography.titleSmall.copy(
                     fontSize = 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold), Color.White)
                 MiniPlayerLine(playback.artist, MaterialTheme.typography.bodySmall.copy(
                     fontSize = 12.sp, lineHeight = 14.sp), Color.White.copy(alpha = .9f))
             }
-            IconButton(onToggle, Modifier.semantics {
+            IconButton(onToggle, Modifier.size(48.dp).semantics {
                 contentDescription = if (playback.playing) "Pause playback" else "Start playback"
             }) {
                 if (playback.buffering) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp,
                     color = com.sonora.ui.theme.SonoraTokens.Accent, trackColor = Color.White.copy(alpha = .12f))
                 else Glyph(if (playback.playing) Symbol.Pause else Symbol.Play)
             }
-            SymbolButton(Symbol.Next, "Next track", onNext, playback.queue.size > 1)
+            SkipButton(Symbol.Next, onNext, 24.dp, Modifier.size(48.dp), enabled = playback.queue.size > 1)
         }
         LinearProgressIndicator(
             progress = { if (playback.durationMs > 0) (positionMs().toFloat() / playback.durationMs).coerceIn(0f, 1f) else 0f },
-            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(1.5.dp),
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = pillHeight / 2).height(1.5.dp),
             color = com.sonora.ui.theme.SonoraTokens.Accent, trackColor = Color.White.copy(alpha = .06f),
             gapSize = 0.dp, drawStopIndicator = {},
         )

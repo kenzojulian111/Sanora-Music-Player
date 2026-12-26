@@ -50,6 +50,7 @@ import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -58,7 +59,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.toRect
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -999,7 +1004,12 @@ private fun Modifier.dockedCover(motion: PlayerSheetMotion, scroll: ScrollState?
  translationY = if (t == 1f) 0f else (motion.miniInset + (scroll?.value ?: 0)) * (1f - t)
  scaleX = lerp(mini.width / size.width.coerceAtLeast(1f), 1f, t)
  scaleY = lerp(mini.height / size.height.coerceAtLeast(1f), 1f, t)
- shape = RoundedCornerShape((10f * (1f - t) / minOf(scaleX, scaleY).coerceAtLeast(.001f)).dp)
+ // Undo the hero's unequal scales so its corners meet the circular thumbnail.
+ shape = if (t == 1f) RectangleShape else {
+  val radius = mini.width * .5f * (1f - t)
+  val corner = CornerRadius(radius / scaleX, radius / scaleY)
+  GenericShape { bounds, _ -> addRoundRect(RoundRect(bounds.toRect(), corner)) }
+ }
  clip = true
  if (masked) compositingStrategy = CompositingStrategy.Offscreen
 }
