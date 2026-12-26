@@ -5,14 +5,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.sp
@@ -31,40 +26,31 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sonora.data.Track
 import com.sonora.player.LibraryState
-import com.sonora.player.AddonSearchUiState
 import com.sonora.player.YtmBrowseUiState
-import com.sonora.player.YtmSearchUiState
 import com.sonora.ui.*
-import com.sonora.ytm.YtmSong
 
 @Composable
 fun LibraryBrowseScreen(
-    destination: String, selection: String?, library: LibraryState, currentId: String?, query: String,
-    onQuery: (String) -> Unit, searchResults: List<Track>, onBack: () -> Unit, onOpen: (String, String?) -> Unit,
+    destination: String, selection: String?, library: LibraryState, currentId: String?,
+    onBack: () -> Unit, onOpen: (String, String?) -> Unit,
     onPlay: (List<Track>, String) -> Unit, onPlayGroup: (List<Track>, Boolean) -> Unit,
     onRefresh: () -> Unit, onAddFolder: () -> Unit, onRemoveFolder: (String) -> Unit,
     onCreate: () -> Unit, onPin: (String) -> Unit, hasPermission: Boolean,
-    onPermission: () -> Unit, onSettings: () -> Unit, showBack: Boolean = true, playing: Boolean, pauseLocal: () -> Unit,
-    ytmSearchState: YtmSearchUiState = YtmSearchUiState(),
+    onPermission: () -> Unit, onSettings: () -> Unit, showBack: Boolean = true, playing: Boolean,
     ytmBrowseState: YtmBrowseUiState = YtmBrowseUiState(),
-    onPlayYtmSong: (YtmSong) -> Unit = {},
-    addonSearchState: AddonSearchUiState = AddonSearchUiState(),
-    onPlayAddonSong: (com.sonora.addon.AddonSong) -> Unit = {},
-    driveSearchState: com.sonora.player.DriveSearchUiState = com.sonora.player.DriveSearchUiState(),
-    onPlayDrive: (String, String?) -> Unit = { _, _ -> },
 ) {
     val title = when (destination) {
         "tracks" -> "All tracks"; "albums" -> "Albums"; "artists" -> "Artists"
         "folders" -> "Local folders"; "cue" -> "CUE albums"; "liked" -> "Liked Music"; "downloads" -> "Downloads"
-        "playlists" -> "Playlists"; "search" -> "Search"
+        "playlists" -> "Playlists"
         "album", "cueAlbum" -> library.tracks.find { albumKey(it) == selection }?.album ?: "Album"
         "playlist" -> library.playlists.find { it.id == selection }?.name ?: "Playlist"
         "folder" -> library.folders.find { it.uri == selection }?.name ?: selection.orEmpty()
         "ytm" -> ytmBrowseState.title.ifBlank { "YouTube Music" }
         else -> selection.orEmpty()
     }
-    val displayed = remember(destination, selection, query, searchResults, library.tracks, library.favorites, library.playlistTracks, library.downloads, ytmBrowseState.songs) {
-        val tracks = when (destination) {
+    val displayed = remember(destination, selection, library.tracks, library.favorites, library.playlistTracks, library.downloads, ytmBrowseState.songs) {
+        when (destination) {
             "ytm" -> ytmBrowseState.songs.map { it.toTrack() }
             "liked" -> library.tracks.filter { it.id in library.favorites }
             "playlist" -> {
@@ -81,9 +67,6 @@ fun LibraryBrowseScreen(
             // browse lists (tracks/albums/artists/cue share this branch).
             else -> library.tracks.filter { it.folder != "Streamed" }
         }
-        if (destination == "search") {
-            searchResults
-        } else tracks
     }
     var albumSort by rememberSaveable(destination) { mutableStateOf("A-Z") }
     val groups = remember(destination, displayed, albumSort) {
@@ -99,29 +82,11 @@ fun LibraryBrowseScreen(
         else emptyList()
     }
     val hiResAlbums = remember(groups) { groups.filter { album -> album.value.any { it.isHiRes } } }
-    val searchAlbumGroups = remember(destination, library.tracks) {
-        if (destination == "search") library.tracks.groupBy(::albumKey) else emptyMap()
-    }
     var hiResOnly by rememberSaveable(destination) { mutableStateOf(false) }
-    var smartHiRes by rememberSaveable { mutableStateOf(false) }
-    var smartRecent by rememberSaveable { mutableStateOf(false) }
-    var smartUnplayed by rememberSaveable { mutableStateOf(false) }
-    var smartCue by rememberSaveable { mutableStateOf(false) }
-    val playedIds = remember(library.history) { library.history.map { it.trackId }.toSet() }
-    val smartDisplayed = remember(displayed, smartHiRes, smartRecent, smartUnplayed, smartCue, playedIds) {
-        var r = displayed
-        if (smartHiRes) r = r.filter { it.isHiRes }
-        if (smartCue) r = r.filter { it.endFrame != null }
-        if (smartUnplayed) r = r.filter { it.id !in playedIds }
-        if (smartRecent) r = r.sortedByDescending { it.addedAt }
-        r
-    }
-    var searchFilter by rememberSaveable { mutableStateOf(LocalFilter.All) }
-    var searchScope by rememberSaveable { mutableStateOf(SearchScope.Local) }
     val filtered = hiResOnly && hiResAlbums.isNotEmpty()
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 16.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (showBack) SymbolButton(Symbol.Back, "Back to Library", onBack) else Spacer(Modifier.width(12.dp))
+            if (showBack) SymbolButton(Symbol.Back, "Back", onBack) else Spacer(Modifier.width(12.dp))
             Text(title, Modifier.weight(1f), style = if (showBack) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (hiResAlbums.isNotEmpty()) FilterChip(
                 selected = filtered, onClick = { hiResOnly = !filtered },
@@ -139,13 +104,6 @@ fun LibraryBrowseScreen(
                 SymbolButton(Symbol.Pin, if (pinned) "Unpin playlist" else "Pin playlist", { selection?.let(onPin) })
             } else SymbolButton(Symbol.Refresh, "Rescan local library", onRefresh)
         }
-        if (destination == "search") com.sonora.ui.components.SearchField(
-            query = query,
-            onQueryChange = onQuery,
-            onSubmit = {},
-            placeholder = "Search library or paste a track link",
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
-        )
         if (destination == "ytm" && ytmBrowseState.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (destination == "ytm" && ytmBrowseState.error != null) Text(ytmBrowseState.error!!, Modifier.padding(start = 24.dp, top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (destination in listOf("tracks", "liked", "album", "cueAlbum", "artist", "folder", "playlist", "ytm", "downloads")) {
@@ -276,70 +234,6 @@ fun LibraryBrowseScreen(
                     PlaylistCard(playlist.name, library.playlistSongs(playlist.id), { onOpen("playlist", playlist.id) }, pinned = playlist.pinned)
                 }
             }
-            "search" -> run {
-                LazyColumn(Modifier.fillMaxSize()) {
-                    item(key = "search-scope-toggle") {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SearchScope.entries.forEach { option ->
-                                FilterChip(
-                                    selected = searchScope == option,
-                                    onClick = { searchScope = option },
-                                    label = {
-                                        Text(
-                                            when (option) {
-                                                SearchScope.Local -> "Local"
-                                                SearchScope.YoutubeMusic -> "YouTube Music"
-                                                SearchScope.Addons -> "Addons"
-                                            },
-                                            style = MaterialTheme.typography.labelMedium, maxLines = 1,
-                                        )
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(50), border = null,
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceVariant, selectedContainerColor = Color.White,
-                                        selectedLabelColor = Color.Black, labelColor = MaterialTheme.colorScheme.onSurface,
-                                    ),
-                                )
-                            }
-                        }
-                    }
-                    if (searchScope == SearchScope.Local) {
-                        item(key = "smart-chips") {
-                            LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 24.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                item {
-                                    FilterChip(smartHiRes, { smartHiRes = !smartHiRes }, label = { Text("24-bit Hi-Res", style = MaterialTheme.typography.labelMedium) }, shape = RoundedCornerShape(50))
-                                }
-                                item {
-                                    FilterChip(smartRecent, { smartRecent = !smartRecent }, label = { Text("Recently Added", style = MaterialTheme.typography.labelMedium) }, shape = RoundedCornerShape(50))
-                                }
-                                item {
-                                    FilterChip(smartUnplayed, { smartUnplayed = !smartUnplayed }, label = { Text("Unplayed", style = MaterialTheme.typography.labelMedium) }, shape = RoundedCornerShape(50))
-                                }
-                                item {
-                                    FilterChip(smartCue, { smartCue = !smartCue }, label = { Text("CUE", style = MaterialTheme.typography.labelMedium) }, shape = RoundedCornerShape(50))
-                                }
-                            }
-                        }
-                        item(key = "drive-import") {
-                            DriveImportSection(onPlayDrive) { folderId -> onQuery("https://drive.google.com/drive/folders/$folderId") }
-                        }
-                        searchResultsItems(
-                            query.trim(), smartDisplayed, library, searchAlbumGroups, currentId, playing, onOpen, onPlay,
-                            searchFilter, { searchFilter = it },
-                        )
-                    }
-                    streamingSearchItems(
-                        query, pauseLocal, ytmSearchState, onPlayYtmSong, addonSearchState, onPlayAddonSong, driveSearchState, onPlayDrive,
-                        sections = when (searchScope) {
-                            SearchScope.Local -> setOf(SearchSection.Drive)
-                            SearchScope.YoutubeMusic -> setOf(SearchSection.YoutubeMusic)
-                            SearchScope.Addons -> setOf(SearchSection.Addons)
-                        },
-                    )
-                    item(key = "search-bottom-spacer") { Spacer(Modifier.height(LocalDockClearance.current)) }
-                }
-            }
             else -> if (displayed.isEmpty()) {
                 EmptyCollection(if (destination == "liked") "Keep your favorites close" else "Nothing here yet", if (destination == "liked") "Tap the star in Now Playing to save a track." else "Add music from your device or choose tracks for this playlist.", if (destination in listOf("tracks", "folder")) onAddFolder else null)
             } else LazyColumn(contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = LocalDockClearance.current)) {
@@ -415,12 +309,6 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.searchResultsItems(
                         selectedLabelColor = Color.Black, labelColor = MaterialTheme.colorScheme.onSurface))
             }
         }
-    }
-    if (query.isBlank()) {
-        item(key = "local-empty-query") {
-            EmptyCollection("Find your next listen", "Search your library and imported playlists.")
-        }
-        return
     }
     val albums = songs.filter { it.album.contains(query, true) }.distinctBy(::albumKey)
     val artists = songs.filter { it.artist.contains(query, true) }.distinctBy { it.artist }

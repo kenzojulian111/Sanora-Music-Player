@@ -60,10 +60,16 @@ object SonoraTokens {
         listOf((if (pureAmoled) CanvasAmoled else Canvas).copy(alpha = 0.78f), Color.Transparent),
     )
 
-    /** Bottom dock separation: transparent to a light canvas tint. */
-    fun scrimBottomBrush(pureAmoled: Boolean = false): Brush = Brush.verticalGradient(
-        listOf(Color.Transparent, (if (pureAmoled) CanvasAmoled else Canvas).copy(alpha = 0.24f)),
-    )
+    /** Fade into the measured dock, keeping the space between glass surfaces dark. */
+    fun scrimBottomBrush(pureAmoled: Boolean = false): Brush {
+        val canvas = if (pureAmoled) CanvasAmoled else Canvas
+        return Brush.verticalGradient(
+            0f to canvas.copy(alpha = 0f),
+            .22f to canvas.copy(alpha = .86f),
+            .55f to canvas.copy(alpha = .96f),
+            1f to canvas,
+        )
+    }
 
     /** Concentric corner contract: R_outer = R_inner + padding. */
     fun concentricCorner(inner: Dp, padding: Dp): Dp = inner + padding

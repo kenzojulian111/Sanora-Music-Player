@@ -30,6 +30,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -37,6 +39,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,6 +86,7 @@ import com.sonora.ui.profile.ProfilePopoverSheet
 import com.sonora.ui.settings.SettingsScreen
 import com.sonora.ui.theme.GlassTokens
 import com.sonora.ui.theme.LocalReducedEffects
+import com.sonora.ui.theme.SonoraTokens
 import com.sonora.ui.components.dockGlass
 import com.sonora.ui.components.topChromeInsets
 import com.sonora.ui.home.HomeScreen
@@ -110,6 +115,7 @@ internal val panelEasing = CubicBezierEasing(.215f, .61f, .355f, 1f)
 internal val sheetSpring = spring<Float>(dampingRatio = GlassTokens.damping, stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow)
 
 internal val LocalDockClearance = compositionLocalOf { 148.dp }
+private val dockTint = SonoraTokens.SurfaceGlassLight.copy(alpha = .72f)
 
 private data class SonoraRoute(val root: Int, val destination: String?, val selection: String?, val wrapped: Boolean) : java.io.Serializable
 
@@ -156,9 +162,23 @@ fun SonoraAppScaffold(
     ) }
     var profileAvatar by rememberSaveable { mutableStateOf(profilePrefs.getString("avatarUri", null)) }
     val pageState = rememberSaveableStateHolder()
-    var root by rememberSaveable { mutableIntStateOf(0) }
+    var savedRoot by rememberSaveable { mutableIntStateOf(BottomTab.Home.rootId) }
     var pages by rememberSaveable { mutableStateOf(emptyList<SonoraRoute>()) }
-    val current = pages.lastOrNull() ?: SonoraRoute(root, null, null, false)
+    // A restored Explore detail should pop to the catalogue even with a stale search query.
+    val searchPage = pages.indexOfLast { isSearchDestination(it.destination) }
+    val restoredTab = resolveTab(savedRoot, pages.getOrNull(searchPage)?.destination)
+    val root = restoredTab.tab
+    val migrate = restoredTab.clearQuery || searchPage >= 0
+    val stack = if (migrate) pages.drop(searchPage + 1).map { it.copy(root = root.rootId) } else pages
+    val current = stack.lastOrNull() ?: SonoraRoute(root.rootId, null, null, false)
+    val searchQuery = if (restoredTab.clearQuery) "" else query
+    if (migrate) LaunchedEffect(Unit) {
+        if (restoredTab.clearQuery) onQuery("")
+        savedRoot = root.rootId
+        pages = stack
+    }
+    val searchFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
     var now by rememberSaveable { mutableStateOf(false) }
     var autoplay by rememberSaveable { mutableStateOf(false) }
     var autoplayQueuedFor by rememberSaveable { mutableStateOf<String?>(null) }
@@ -184,6 +204,8 @@ fun SonoraAppScaffold(
     val density = LocalDensity.current
     val forward = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
     var dockHeight by remember { mutableIntStateOf(0) }
+    var rootDockHeight by rememberSaveable { mutableIntStateOf(0) }
+    val showNavigation = current.destination == null && !current.wrapped
     LaunchedEffect(autoplay, playback.currentId, playback.queueIndex, playback.queue, library.tracks.size) {
         val upcomingCount = playback.queue.size - playback.firstUpcoming
         val currentId = playback.currentId
@@ -195,16 +217,26 @@ fun SonoraAppScaffold(
             autoplayQueuedFor = currentId
         }
     }
+    fun selectTab(tab: BottomTab) {
+        savedRoot = tab.rootId
+        pages = emptyList()
+    }
     fun open(page: String, id: String? = null) {
-        val route = SonoraRoute(root, page, id, page == "replay")
+        if (isSearchDestination(page)) {
+            val destination = resolveTab(savedRoot, page)
+            if (destination.clearQuery) onQuery("")
+            selectTab(destination.tab)
+            return
+        }
+        val route = SonoraRoute(root.rootId, page, id, page == "replay")
         val previous = pages.indexOf(route)
         pages = if (previous < 0) pages + route else pages.take(previous + 1)
     }
     fun openWrapped(range: ReplayRange = ReplayRange.Yearly) { onReplayRange(range); open("replay") }
     fun back() {
-        if (pages.isEmpty()) root = 0 else pages = pages.dropLast(1)
+        if (pages.isEmpty()) selectTab(BottomTab.Home) else pages = pages.dropLast(1)
     }
-    BackHandler(pages.isNotEmpty() || root != 0) { back() }
+    BackHandler(pages.isNotEmpty() || root != BottomTab.Home) { back() }
     var playlistActions by remember { mutableStateOf(false) }
     var spotifyImport by remember { mutableStateOf(false) }
     val ytmSearchState by ytmSearch.collectAsStateWithLifecycle()
@@ -217,7 +249,7 @@ fun SonoraAppScaffold(
     val pendingUpdate by updateInfo.collectAsStateWithLifecycle()
     // Sign-in and account switches already trigger a library sync in the model.
     LaunchedEffect(current.root, current.destination) {
-        if ((current.destination == null && current.root == 2) || current.destination == "playlists") onVisitYtmLibrary()
+        if ((current.destination == null && root == BottomTab.Library) || current.destination == "playlists") onVisitYtmLibrary()
     }
     val ytmStore = remember(context) { YtmAuthStore(context) }
     val scaffoldScope = rememberCoroutineScope()
@@ -231,8 +263,16 @@ fun SonoraAppScaffold(
         }
     }
     LaunchedEffect(current.root, current.destination, authRevision) {
-        if (current.destination == null && current.root == 0) onRefreshYtmHome()
-        if (current.destination == null && current.root == 1) onRefreshYtmExplore()
+        if (current.destination == null && root == BottomTab.Home) onRefreshYtmHome()
+    }
+    // Keep one request per account revision across details, tab switches and query edits.
+    var browseRequested by remember(authRevision) { mutableStateOf(false) }
+    val browsing = current.destination == null && root == BottomTab.Search && searchQuery.isBlank()
+    LaunchedEffect(browsing, authRevision, ytmExploreState.loading) {
+        if (browsing && !browseRequested && !ytmExploreState.loading) {
+            browseRequested = true
+            onRefreshYtmExplore()
+        }
     }
     val ytmSignedIn = remember(activeProfile) {
         activeProfile?.first?.cookie?.let { YtmAuthStore.hasApiSid(it) } == true
@@ -431,22 +471,26 @@ fun SonoraAppScaffold(
                                     onPlayGroup = onPlayGroup,
                                     onAddFolder = onAddFolder,
                                 )
-                                route.destination != null || route.root in 3..4 -> LibraryBrowseScreen(
-                                    route.destination ?: if (route.root == 3) "albums" else "search", route.selection, library, playback.currentId, query, onQuery, searchResults,
-                                    { back() }, { page, id -> open(page, id) }, onPlaySelection, onPlayGroup, onRefresh, onAddFolder,
-                                    { removeFolder = it }, { playlistActions = true }, onPinPlaylist, hasPermission, onPermission, onSettings,
+                                route.destination == null && route.root == BottomTab.Search.rootId -> SearchScreen(
+                                    query = searchQuery, onQuery = onQuery, focusRequester = searchFocus, onRefresh = onRefresh,
+                                    active = route == current && !now,
+                                    catalogue = ytmExploreState, onRetry = onRefreshYtmExplore, onYtmMood = ::openYtmBrowse,
+                                    library = library, searchResults = searchResults, currentId = playback.currentId,
+                                    onOpen = ::open, onPlay = onPlaySelection,
                                     playing = playback.playing && !now, pauseLocal = { if (playback.playing) onToggle() },
-                                    showBack = !(route.destination == null && route.root in 3..4),
-                                    ytmSearchState = ytmSearchState, ytmBrowseState = ytmBrowseState,
-                                    onPlayYtmSong = { playYtmSong(it) },
+                                    ytmSearchState = ytmSearchState, onPlayYtmSong = { playYtmSong(it) },
                                     addonSearchState = addonSearchState, onPlayAddonSong = { playAddonSong(it) },
                                     driveSearchState = driveSearchState, onPlayDrive = { id, name -> playDrive(id, name) },
                                 )
-                                route.root == 1 -> ExploreScreen(
-                                    ytmExplore = ytmExploreState,
-                                    onYtmMood = { id, params -> openYtmBrowse(id, params) },
+                                route.destination != null || route.root == BottomTab.Albums.rootId -> LibraryBrowseScreen(
+                                    route.destination ?: "albums", route.selection, library, playback.currentId,
+                                    { back() }, { page, id -> open(page, id) }, onPlaySelection, onPlayGroup, onRefresh, onAddFolder,
+                                    { removeFolder = it }, { playlistActions = true }, onPinPlaylist, hasPermission, onPermission, onSettings,
+                                    playing = playback.playing && !now, showBack = route.destination != null,
+                                    ytmBrowseState = ytmBrowseState,
                                 )
-                                route.root == 0 -> HomeScreen(library, { openWrapped() }, { profile = true }, { onPlayGroup(it, false) }, onPlay, { open("album", it) }, onEnqueue, { signalInfo = it },                                 onAddFolder, profileAvatarUri, playback.currentId, playback.playing && !now, { root = 3 },
+                                route.root == BottomTab.Home.rootId -> HomeScreen(library, { openWrapped() }, { profile = true }, { onPlayGroup(it, false) }, onPlay, { open("album", it) }, onEnqueue, { signalInfo = it },
+                                    onAddFolder, profileAvatarUri, playback.currentId, playback.playing && !now, { selectTab(BottomTab.Albums) },
                                     ytmSections = ytmHomeState.sections.takeIf { ytmHomeState.accountKey == currentYtmKey }.orEmpty(), ytmLibrary = ytmLibraryState,
                                     onPlayYtmSong = { playYtmSong(it) }, onEnqueueYtm = onEnqueueTrack,
                                     onYtmBrowse = { openYtmBrowse(it) })
@@ -456,8 +500,13 @@ fun SonoraAppScaffold(
                                     profileHandle = ytmAccountHandle, ytm = ytmLibraryState, onYtm = { openYtmBrowse(it) }, onRefreshYtm = onRefreshYtmLibrary, onLegacy = { open("legacyPlaylist", it) })
                             }
                         }
-                        if (route.destination == null && !route.wrapped) pageState.SaveableStateProvider(route.root, content)
-                        else content()
+                        if (route.destination == null && !route.wrapped) {
+                            // The outgoing grid still measures while the navigation hides on details.
+                            // Keep its full padding until the scroll position has been saved.
+                            CompositionLocalProvider(LocalDockClearance provides with(density) { rootDockHeight.toDp() }) {
+                                pageState.SaveableStateProvider(route.root, content)
+                            }
+                        } else content()
                         }
                     }
                     }
@@ -466,11 +515,15 @@ fun SonoraAppScaffold(
             // Window z-order layer 2: scrims above content, below the dock.
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().height(28.dp)
                 .background(com.sonora.ui.theme.SonoraTokens.scrimTopBrush(com.sonora.ui.theme.LocalPureAmoled.current)))
-            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(112.dp)
-                .background(com.sonora.ui.theme.SonoraTokens.scrimBottomBrush(com.sonora.ui.theme.LocalPureAmoled.current)))
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(with(density) { dockHeight.toDp() } + 32.dp)
+                .background(SonoraTokens.scrimBottomBrush(com.sonora.ui.theme.LocalPureAmoled.current)))
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                    .onSizeChanged { dockHeight = it.height }
+                    // Measure the complete stack including the system navigation inset exactly once.
+                    .onSizeChanged {
+                        dockHeight = it.height
+                        if (showNavigation) rootDockHeight = it.height
+                    }
                     .navigationBarsPadding().padding(top = 12.dp, bottom = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -486,8 +539,13 @@ fun SonoraAppScaffold(
                     expandProgress = { motion.progress },
                 )
                 // Bottom nav + detached search pill hide on sub-routes (spec §5.1).
-                if (current.destination == null && !current.wrapped) {
-                    FloatingNavigation(root, backdrop, collapsed = navCollapsed, onExpand = { navCollapsed = false }) { root = it; pages = emptyList() }
+                if (showNavigation) {
+                    FloatingNavigation(root, backdrop, collapsed = navCollapsed && root != BottomTab.Search, onExpand = { navCollapsed = false }) {
+                        if (it == BottomTab.Search && root == it) {
+                            searchFocus.requestFocus()
+                            keyboard?.show()
+                        } else selectTab(it)
+                    }
                 }
             }
             Box(Modifier.fillMaxSize().graphicsLayer { alpha = motion.progress * .32f }
@@ -588,6 +646,7 @@ fun MiniPlayerBar(
         }
         // Concentric corners: 10dp thumbnail + 8dp padding = 18dp outer radius.
         .dockGlass(RoundedCornerShape(999.dp), backdrop, allowRefraction = false)
+        .background(Color(0xFF141416).copy(alpha = .92f))
         .clickable(interactionSource = presses, indication = null, onClickLabel = "Open Now Playing", onClick = onOpen)) {
         Row(Modifier.fillMaxSize().padding(start = 8.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             CoverBitmap(thumbnail, Modifier.size(44.dp).then(coverModifier).graphicsLayer {
@@ -624,90 +683,92 @@ private fun MiniPlayerLine(text: String, style: TextStyle, color: Color) {
 }
 
 @Composable
-internal fun FloatingNavigation(selected: Int, backdrop: LayerBackdrop, collapsed: Boolean = false, onExpand: () -> Unit = {}, onSelect: (Int) -> Unit) {
+internal fun FloatingNavigation(selected: BottomTab, backdrop: LayerBackdrop, collapsed: Boolean = false, onExpand: () -> Unit = {}, onSelect: (BottomTab) -> Unit) {
     val scope = rememberCoroutineScope()
-    val pill = remember { GlassPillMotion(scope, selected) }
+    val pillTabs = BottomTab.pillTabs
+    val searchActive = selected == BottomTab.Search
+    val targetIndex = pillTabs.indexOf(selected).coerceAtLeast(0)
+    val pill = remember { GlassPillMotion(scope, targetIndex) }
     val bar = rememberLayerBackdrop()
     val tabs = rememberLayerBackdrop()
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val haptic = LocalHapticFeedback.current
     val choose by rememberUpdatedState(onSelect)
     val fill = Color.White.copy(alpha = .16f)
-    val lifted = !LocalReducedEffects.current && com.sonora.ui.theme.LocalRenderingProfile.current == com.sonora.ui.theme.SonoraRenderProfile.Ultra && android.os.Build.VERSION.SDK_INT >= 33 && !pill.isFlat
+    val lifted = !searchActive && !collapsed && !LocalReducedEffects.current &&
+        com.sonora.ui.theme.LocalRenderingProfile.current == com.sonora.ui.theme.SonoraRenderProfile.Ultra &&
+        android.os.Build.VERSION.SDK_INT >= 33 && !pill.isFlat
     val reduceMotion = LocalReducedEffects.current || scope.coroutineContext[MotionDurationScale]?.scaleFactor == 0f
     LaunchedEffect(selected, reduceMotion) {
         pill.reduceMotion = reduceMotion
-        // Search (4) lives in the detached circle; the capsule pill only
-        // spans tabs 0..3 and hides while Search is selected.
-        val target = selected.coerceAtMost(3)
-        if (reduceMotion) pill.snapTo(target) else pill.animateTo(target)
+        if (reduceMotion || searchActive) pill.snapTo(targetIndex) else pill.animateTo(targetIndex)
     }
 
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(60.dp)) {
-        // Detached layout (spec §5.1): capsule with Home/Explore/Library/
-        // Albums plus a standalone 52dp search circle. Collapsed shrinks the
-        // capsule to the active-tab circle.
         val searchSize = 60.dp
         val capsuleWidth by androidx.compose.animation.core.animateDpAsState(
             if (collapsed) searchSize else maxWidth - searchSize - 8.dp,
             com.sonora.ui.theme.SonoraMotion.springSpatial(), label = "nav capsule width")
-        val step = (capsuleWidth - 10.dp) / 4
+        val step = (capsuleWidth - 10.dp) / pillTabs.size
         SideEffect { pill.stepDp = step.value }
         val rest = with(LocalDensity.current) { Size(step.toPx(), GlassTokens.touch.toPx()) }
         val raised = rest * (67f / 48f)
         val placement = Modifier.matchParentSize().padding(5.dp).pillPlacement(
             center = {
-                val index = if (rtl) 3f - pill.position else pill.position
+                val index = if (rtl) pillTabs.lastIndex - pill.position else pill.position
                 Offset((index + .5f) * rest.width, rest.height / 2)
             },
             size = { pill.liveSize(rest, raised) },
         )
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.width(capsuleWidth).fillMaxHeight().dockGlass(CircleShape, backdrop, if (lifted) bar else null)) {
-            if (!lifted) Box(placement.graphicsLayer { alpha = if (collapsed || selected == 4) 0f else 1f }
-                .background(fill, CircleShape)
-                .border(.75.dp, Brush.verticalGradient(listOf(Color.White.copy(.35f),Color.White.copy(.10f),Color.White.copy(.22f))), CircleShape))
-            if (collapsed) {
-                val activeTab = listOf("Home" to Symbol.Home, "Explore" to Symbol.Grid, "Library" to Symbol.Library, "Albums" to Symbol.Album)[selected.coerceAtMost(3)]
-                val collapsedSelected = selected != 4
-                Surface(onClick = onExpand, shape = CircleShape, color = Color.Transparent,
-                    contentColor = if (selected == 4) GlassTokens.inactive else GlassTokens.selected,
-                    modifier = Modifier.fillMaxSize().semantics { role = Role.Tab; this.selected = collapsedSelected; contentDescription = activeTab.first }) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Glyph(activeTab.second, Modifier.size(21.dp))
-                    }
-                }
-            } else Row(Modifier.fillMaxSize().padding(5.dp).selectableGroup()
-                .then(if (lifted) Modifier.layerBackdrop(tabs) else Modifier)
-                .pointerInput(rtl, haptic) {
-                    var position = 0f
-                    var target = 0
-                    detectHorizontalDragGestures(
-                        onDragStart = {
-                            position = pill.position.coerceIn(0f, 3f)
-                            target = position.roundToInt()
-                            pill.startDrag()
-                        },
-                        onDragCancel = { pill.release(pill.index) },
-                        onDragEnd = {
-                            val changed = target != pill.index
-                            pill.release(target)
-                            if (changed) choose(target)
-                        },
-                    ) { change, dx ->
-                        change.consume()
-                        position += dx * (if (rtl) -4f else 4f) / size.width
-                        val bounded = position.coerceIn(0f, 3f)
-                        pill.dragTo(bounded)
-                        if (target != bounded.roundToInt()) {
-                            target = bounded.roundToInt()
-                            haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+            Box(Modifier.width(capsuleWidth).fillMaxHeight().dockGlass(CircleShape, backdrop, if (lifted) bar else null).background(dockTint)) {
+                if (!lifted && !collapsed && !searchActive) Box(placement
+                    .background(fill, CircleShape)
+                    .border(.75.dp, Brush.verticalGradient(listOf(Color.White.copy(.35f),Color.White.copy(.10f),Color.White.copy(.22f))), CircleShape))
+                if (collapsed) {
+                    Surface(onClick = onExpand, shape = CircleShape, color = Color.Transparent,
+                        contentColor = GlassTokens.selected,
+                        modifier = Modifier.fillMaxSize().semantics { role = Role.Tab; this.selected = true; contentDescription = selected.label }) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Glyph(selected.icon, Modifier.size(21.dp))
                         }
                     }
-                }) {
-                listOf("Home" to Symbol.Home, "Explore" to Symbol.Grid, "Library" to Symbol.Library, "Albums" to Symbol.Album)
-                    .forEachIndexed { index, (label, icon) ->
-                        val active = selected == index
+                } else Row(Modifier.fillMaxSize().padding(5.dp).selectableGroup()
+                    .then(if (lifted) Modifier.layerBackdrop(tabs) else Modifier)
+                    .pointerInput(rtl, haptic, searchActive) {
+                        var position = 0f
+                        var target = 0
+                        val last = pillTabs.lastIndex.toFloat()
+                        detectHorizontalDragGestures(
+                            onDragStart = { start ->
+                                val index = start.x * pillTabs.size / size.width - .5f
+                                position = when {
+                                    !searchActive -> pill.position
+                                    rtl -> last - index
+                                    else -> index
+                                }.coerceIn(0f, last)
+                                target = position.roundToInt()
+                                pill.startDrag()
+                            },
+                            onDragCancel = { pill.release(pill.index) },
+                            onDragEnd = {
+                                val changed = searchActive || target != pill.index
+                                pill.release(target)
+                                if (changed) choose(pillTabs[target])
+                            },
+                        ) { change, dx ->
+                            change.consume()
+                            position += (if (rtl) -dx else dx) * pillTabs.size / size.width
+                            val bounded = position.coerceIn(0f, last)
+                            pill.dragTo(bounded)
+                            if (target != bounded.roundToInt()) {
+                                target = bounded.roundToInt()
+                                haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            }
+                        }
+                    }) {
+                    pillTabs.forEach { tab ->
+                        val active = selected == tab
                         val presses = remember { MutableInteractionSource() }
                         val pressed by presses.collectIsPressedAsState()
                         val scale by animateFloatAsState(when {
@@ -715,40 +776,47 @@ internal fun FloatingNavigation(selected: Int, backdrop: LayerBackdrop, collapse
                             active -> 1.04f
                             else -> 1f
                         }, spring(.82f, 900f), label = "tab icon")
-                        Surface(onClick = { if (collapsed) onExpand() else onSelect(index) }, selected = active, interactionSource = presses,
+                        Surface(onClick = { onSelect(tab) }, selected = active, interactionSource = presses,
                             modifier = Modifier.weight(1f).fillMaxHeight()
-                                .graphicsLayer { alpha = if (collapsed && !active) 0f else 1f }
                                 .semantics { role = Role.Tab; this.selected = active }, shape = CircleShape,
                             color = Color.Transparent, contentColor = if (active) GlassTokens.selected else GlassTokens.inactive) {
                             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)) {
-                                Glyph(icon, Modifier.size(19.dp).graphicsLayer { scaleX = scale; scaleY = scale })
-                                if (!collapsed) Text(label, Modifier.graphicsLayer { alpha = ((capsuleWidth - searchSize) / 24.dp).coerceIn(0f, 1f) }, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp), maxLines = 1)
+                                Glyph(tab.icon, Modifier.size(19.dp).graphicsLayer { scaleX = scale; scaleY = scale })
+                                Text(
+                                    tab.label,
+                                    Modifier.graphicsLayer { alpha = ((capsuleWidth - searchSize) / 24.dp).coerceIn(0f, 1f) },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
+                                    maxLines = 1,
+                                )
                             }
                         }
                     }
+                }
             }
-            }
-        // Detached search pill (spec §5.1): standalone 52dp circle.
-        val searchActive = selected == 4
-        val searchPresses = remember { MutableInteractionSource() }
-        val searchPressed by searchPresses.collectIsPressedAsState()
-        val searchScale by animateFloatAsState(if(searchPressed) 1.03f else 1f, com.sonora.ui.theme.SonoraMotion.springMicro(), label="search glass press")
-        Surface(
-            onClick = { choose(4) },
-            interactionSource = searchPresses,
-            shape = CircleShape, color = Color.Transparent,
-            contentColor = if (searchActive) com.sonora.ui.theme.SonoraTokens.Accent else GlassTokens.inactive,
-            modifier = Modifier.size(searchSize)
-                .dockGlass(CircleShape, backdrop, if (lifted) bar else null)
-                .graphicsLayer { scaleX=searchScale;scaleY=searchScale }
-                .semantics { role = Role.Tab; this.selected = searchActive; contentDescription = "Search" },
-        ) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Glyph(Symbol.Search, Modifier.size(21.dp))
+            val searchPresses = remember { MutableInteractionSource() }
+            val searchPressed by searchPresses.collectIsPressedAsState()
+            val searchScale by animateFloatAsState(if(searchPressed) 1.03f else 1f, com.sonora.ui.theme.SonoraMotion.springMicro(), label="search glass press")
+            Surface(
+                onClick = { choose(BottomTab.Search) },
+                interactionSource = searchPresses,
+                shape = CircleShape, color = Color.Transparent,
+                contentColor = if (searchActive) com.sonora.ui.theme.SonoraTokens.Accent else GlassTokens.inactive,
+                modifier = Modifier.size(searchSize)
+                    .dockGlass(CircleShape, backdrop).background(dockTint)
+                    .graphicsLayer { scaleX=searchScale;scaleY=searchScale }
+                    .semantics {
+                        role = Role.Tab
+                        this.selected = searchActive
+                        text = AnnotatedString(BottomTab.Search.label)
+                        contentDescription = BottomTab.Search.label
+                    },
+            ) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Glyph(BottomTab.Search.icon, Modifier.size(21.dp))
+                }
             }
         }
-        }
-        if (lifted && !collapsed && selected != 4) GlassSelectionPill(pill, fill, backdrop, bar, tabs, placement)
+        if (lifted) GlassSelectionPill(pill, fill, backdrop, bar, tabs, placement)
     }
 }
