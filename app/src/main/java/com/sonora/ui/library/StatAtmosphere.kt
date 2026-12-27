@@ -10,11 +10,11 @@ import com.sonora.ui.nowplaying.PlayerArtwork
 import com.sonora.ui.nowplaying.blurredArtworkPixels
 import kotlin.math.pow
 
-internal const val WASH_ALPHA = .44f
+internal const val WASH_ALPHA = .60f
 internal const val GLOW_ALPHA = .40f
-internal const val SCRIM_LIGHT = .58f
-internal const val SCRIM_DARK = .82f
-internal val ObsidianBase = Color(0xff141416)
+internal const val SCRIM_LIGHT = .14f
+internal const val SCRIM_DARK = .60f
+internal val ObsidianBase = Color(0xff141418)
 
 // WCAG relative luminance. Table lookup keeps the per-pixel pass inexpensive.
 private val linear = FloatArray(256) {
