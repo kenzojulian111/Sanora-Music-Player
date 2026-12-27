@@ -17,7 +17,8 @@ val legacyIndonesianResources = tasks.register<Sync>("legacyIndonesianResources"
     into(layout.buildDirectory.dir("generated/legacyIndonesian/res"))
 }
 android {
- sourceSets.getByName("main").res.srcDir(legacyIndonesianResources)
+ sourceSets.getByName("main").res.srcDir(layout.buildDirectory.dir("generated/legacyIndonesian/res"))
+ tasks.named("preBuild").configure { dependsOn(legacyIndonesianResources) }
  sourceSets.getByName("androidTest").assets.srcDir("$projectDir/schemas")
  androidResources { localeFilters += listOf("en", "id", "in", "ja", "ko", "zh-rCN") }
  namespace = "com.sonora"
