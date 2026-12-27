@@ -74,11 +74,8 @@ internal data class PlayerArtwork(
             // passes (off the main thread via the caller's dispatcher), cached
             // per track by generationId above. Upscaled 1.25x at draw time so
             // edges never clamp to a flat colour.
-            val washSize = 96
-            val washPixels = IntArray(washSize * washSize)
-            cover.scale(washSize, washSize).getPixels(washPixels, 0, washSize, 0, 0, washSize, washSize)
-            boxBlur(washPixels, washSize, washSize, 6)
-            boxBlur(washPixels, washSize, washSize, 6)
+            val washSize = ARTWORK_WASH_SIZE
+            val washPixels = blurredArtworkPixels(cover)
             val wash = Bitmap.createBitmap(washPixels, washSize, washSize, android.graphics.Bitmap.Config.ARGB_8888)
             var lumSum = 0.0; var lumCount = 0
             for (y in washSize * 2 / 3 until washSize) for (x in 0 until washSize) {
@@ -97,6 +94,17 @@ internal data class PlayerArtwork(
             return PlayerArtwork(palette, wash, bottomLuminance, topLuminance)
         }
     }
+}
+
+internal const val ARTWORK_WASH_SIZE = 96
+internal const val ARTWORK_BLUR_RADIUS = 6
+
+internal fun blurredArtworkPixels(cover: Bitmap): IntArray {
+    val size = ARTWORK_WASH_SIZE
+    val pixels = IntArray(size * size)
+    cover.scale(size, size).getPixels(pixels, 0, size, 0, 0, size, size)
+    repeat(2) { boxBlur(pixels, size, size, ARTWORK_BLUR_RADIUS) }
+    return pixels
 }
 
 /** Separable box blur, two passes handled by the caller. O(w*h) per pass. */

@@ -105,7 +105,7 @@ fun LibraryHome(
             }
         }
         item(key = "replay-carousel", contentType = "replay") {
-            ListeningCarousel(insights, firstPlay, profileName, profileHandle, onHistory, heroArt)
+            ListeningCarousel(insights, firstPlay, profileName, profileHandle, onHistory, heroCover.takeIf { insights.song != null })
         }
         item {
             Column(Modifier.padding(horizontal = 24.dp)) {

@@ -26,8 +26,10 @@ class ReplayDeviceTest {
         val stats = listeningInsights(listOf(song), listOf(PlayHistoryEntity(song.id, 2, 160_000, 1)))
         var opens = 0
         ui.setContent { SonoraTheme { ListeningCarousel(stats, 1_000_000_000_000L, "Listener", null, { opens++ }) } }
-        ui.onNodeWithText("SINCE 09/01").assertIsDisplayed()
-        listOf("2m", song.title, song.artist, song.album).forEachIndexed { index, title ->
+        ui.onNodeWithText("MEMBER SINCE").assertIsDisplayed()
+        ui.onNodeWithText("09/01").assertIsDisplayed()
+        ui.onNodeWithText("MINUTES LISTENED").assertIsDisplayed()
+        listOf("2", song.title, song.artist, song.album).forEachIndexed { index, title ->
             ui.onNodeWithTag("replay-carousel").performScrollToIndex(index)
             val heading = listOf("TIME LISTENED", "TOP SONG", "TOP ARTIST", "TOP ALBUM")[index]
             ui.onNode(hasText(heading) and hasText(title)).assertIsDisplayed().performClick()
