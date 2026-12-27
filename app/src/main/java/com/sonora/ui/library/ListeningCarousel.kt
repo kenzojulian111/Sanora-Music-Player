@@ -61,7 +61,7 @@ internal fun memberSince(firstPlay: Long?, zone: ZoneId = ZoneId.systemDefault()
     firstPlay?.let { Instant.ofEpochMilli(it).atZone(zone).format(DateTimeFormatter.ofPattern("MM/yy", Locale.ROOT)) }
 
 private val cardShape = RoundedCornerShape(24.dp)
-private val glassRim = Brush.verticalGradient(listOf(Color.White.copy(.20f), Color.White.copy(.07f)))
+private val glassRim = Brush.verticalGradient(listOf(Color.White.copy(.12f), Color.White.copy(.10f)))
 
 @Composable
 private fun Atmosphere(source: StatArtKey?, cover: Bitmap?, reduced: Boolean, modifier: Modifier) {
@@ -73,23 +73,23 @@ private fun Atmosphere(source: StatArtKey?, cover: Bitmap?, reduced: Boolean, mo
     Crossfade(art, modifier.background(ObsidianBase), tween(if (reduced) 0 else 300), label = "Card artwork") { layer ->
         val base = layer?.base ?: ObsidianBase
         Box(Modifier.fillMaxSize().background(base).drawWithCache {
-            val accent = layer?.accent ?: Color(0xffedcd97)
+            if (layer == null) return@drawWithCache onDrawWithContent { drawContent() }
             val glow = Brush.radialGradient(
-                listOf(accent.copy(if (layer == null) .08f else GLOW_ALPHA), accent.copy(0f)),
+                listOf(layer.accent.copy(GLOW_ALPHA), layer.accent.copy(0f)),
                 Offset(size.width * .81f, size.height * .16f), size.width * .84f,
             )
-            val shade = Brush.linearGradient(
-                listOf(base.copy(SCRIM_LIGHT), base.copy(.39f), base.copy(SCRIM_DARK)),
-                Offset(size.width, 0f), Offset(size.width * .48f, size.height),
-            )
+            val obsidian = Color(0xFF0D0D11)
+            val shade = Brush.horizontalGradient(listOf(obsidian.copy(SCRIM_DARK), obsidian.copy(SCRIM_LIGHT)))
+            val vignette = Brush.verticalGradient(listOf(Color.Black.copy(.06f), Color.Transparent, Color.Black.copy(.14f)))
             onDrawWithContent {
                 drawContent()
                 drawRect(glow)
-                if (layer != null) drawRect(shade)
+                drawRect(shade)
+                drawRect(vignette)
             }
         }) {
             if (layer != null) Image(layer.wash, null,
-                Modifier.matchParentSize().graphicsLayer { scaleX = 1.20f; scaleY = 1.20f },
+                Modifier.matchParentSize().graphicsLayer { scaleX = 1.14f; scaleY = 1.14f },
                 contentScale = ContentScale.Crop, alpha = WASH_ALPHA)
         }
     }

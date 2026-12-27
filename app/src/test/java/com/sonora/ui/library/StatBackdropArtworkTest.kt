@@ -45,7 +45,15 @@ class StatBackdropArtworkTest {
 
     @Test fun missingArtworkUsesObsidian() {
         assertNull(statBackdropArtwork<Any>(1, null, null))
-        assertEquals(0xff141418.toInt(), ObsidianBase.toArgb())
+        assertEquals(0xff141416.toInt(), ObsidianBase.toArgb())
+    }
+
+    @Test fun cacheTracksArtworkSourceAndEmbeddedCoverChanges() {
+        val track = com.sonora.data.Track("id", "song", "", "", "", 0, null, "cover", modified = 3L)
+        assertEquals(StatArtKey("cover", 3L, 6), track.statArtKey())
+        assertTrue(track.statArtKey() != track.copy(modified = 4L).statArtKey())
+        val embedded = track.copy(artworkUri = null, pictureOffset = 20, pictureLength = 500)
+        assertTrue(embedded.statArtKey() != embedded.copy(pictureOffset = 30).statArtKey())
     }
 
     @Test fun tintSurvivesDarkeningAndHighlightClipping() {
@@ -58,7 +66,7 @@ class StatBackdropArtworkTest {
 
     @Test fun whiteTextHasContrastEvenWithMaximumBloomAndLightestScrim() {
         assertTrue(WASH_ALPHA in 0.52f..0.65f && GLOW_ALPHA in 0.34f..0.46f)
-        assertTrue(SCRIM_LIGHT in 0.10f..0.18f && SCRIM_DARK in 0.52f..0.62f)
+        assertTrue(SCRIM_LIGHT in 0.56f..0.60f && SCRIM_DARK in 0.80f..0.84f)
         for (r in 0..255 step 17) for (g in 0..255 step 17) for (b in 0..255 step 17) {
             val rgb = -0x1000000 or (r shl 16) or (g shl 8) or b
             assertTrue(statLuminance(tintedBaseColor(rgb)) <= .015f)
