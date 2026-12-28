@@ -28,11 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
-import dev.chrisbanes.haze.ExperimentalHazeApi
-import dev.chrisbanes.haze.HazeState
 import com.sonora.ui.theme.GlassTokens
-import com.sonora.ui.components.liquidGlass
-import com.sonora.ui.components.liquidPress
 import com.sonora.ui.nowplaying.OutputBackendSelector
 import com.sonora.ui.nowplaying.transportLabel
 import com.sonora.ui.nowplaying.displayWarning
@@ -41,9 +37,11 @@ import com.sonora.data.Track
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal fun Track.coverKey() = "$uri:$modified:$pictureOffset:$pictureLength:$artworkUri"
+
 @Composable fun rememberCoverBitmap(track: Track?, size:Int=600): Bitmap? {
  if (track == null || (track.pictureOffset == null && track.artworkUri == null)) return null
- val id = remember(track) { "${track.uri}:${track.modified}:${track.pictureOffset}:${track.pictureLength}:${track.artworkUri}" }
+ val id = remember(track) { track.coverKey() }
  return rememberArtwork(track, id, size)
 }
 
@@ -106,7 +104,7 @@ internal val Track.isHiRes get() = isHiResFlac(mimeType, bitDepth, sampleRate)
     }
 }
 
-enum class Symbol { Edit,Download,Share,Home,Wave,Star,Pin,Album,Chevron,More,Queue,Lyrics,Globe,Route,Library,Search,History,Person,SpeakerLow,SpeakerHigh, Play,Pause,Previous,Next,Close,Plus,Down,Back,Refresh,Info,Shuffle,Repeat,Folder,Sun,Sort,Grid,Lock,Palette }
+enum class Symbol { Edit,Download,Share,Home,Radio,Wave,Star,Pin,Album,Chevron,More,Queue,Lyrics,Globe,Route,Library,Search,History,Person,SpeakerLow,SpeakerHigh, Play,Pause,Previous,Next,Close,Plus,Down,Back,Refresh,Info,Shuffle,Repeat,Folder,Sun,Sort,Grid,Lock,Palette }
 @Composable fun Glyph(symbol: Symbol,modifier: Modifier=Modifier) {
  if (symbol == Symbol.Play || symbol == Symbol.Pause || symbol == Symbol.Next || symbol == Symbol.Previous) {
   TransportGlyph(symbol, modifier)
@@ -117,6 +115,13 @@ enum class Symbol { Edit,Download,Share,Home,Wave,Star,Pin,Album,Chevron,More,Qu
   val w=size.width;val h=size.height;val stroke=2.dp.toPx()
   fun line(x1: Float,y1: Float,x2: Float,y2: Float)=drawLine(color,Offset(w*x1,h*y1),Offset(w*x2,h*y2),stroke)
   when(symbol) {
+   Symbol.Radio -> {
+    drawCircle(color, w*.09f)
+    for (radius in listOf(.25f, .43f)) for (angle in listOf(-48f,132f)) {
+     drawArc(color,angle,96f,false,Offset(w*(.5f-radius),h*(.5f-radius)),
+      androidx.compose.ui.geometry.Size(w*2*radius,h*2*radius),style=Stroke(stroke*.8f,cap=androidx.compose.ui.graphics.StrokeCap.Round))
+    }
+   }
    Symbol.Home -> {drawPath(Path().apply {moveTo(w*.14f,h*.45f);lineTo(w*.5f,h*.16f);lineTo(w*.86f,h*.45f);lineTo(w*.78f,h*.45f);lineTo(w*.78f,h*.84f);lineTo(w*.57f,h*.84f);lineTo(w*.57f,h*.61f);lineTo(w*.43f,h*.61f);lineTo(w*.43f,h*.84f);lineTo(w*.22f,h*.84f);lineTo(w*.22f,h*.45f);close()},color,style=Stroke(stroke))}
    Symbol.Wave -> {listOf(.28f,.6f,.9f,.55f,.3f).forEachIndexed {i,v -> line(.15f+i*.17f,.5f-v*.4f,.15f+i*.17f,.5f+v*.4f)}}
    Symbol.Star -> {drawPath(Path().apply {repeat(10) {i -> val a=-Math.PI/2+i*Math.PI/5;val r=if(i%2==0) .41f else .19f;val x=w*(.5f+r*kotlin.math.cos(a).toFloat());val y=h*(.5f+r*kotlin.math.sin(a).toFloat());if(i==0) moveTo(x,y) else lineTo(x,y)};close()},color)}
@@ -182,14 +187,12 @@ fun Track.formatLabel(): String = buildList {
  add(if(mimeType?.contains("flac")==true) "FLAC" else mimeType?.substringAfter('/')?.uppercase() ?: "AUDIO")
  bitDepth?.let {add("$it-bit")};if(sampleRate>0) add("${rateLabel(sampleRate)} kHz")
 }.joinToString(" · ")
-@OptIn(ExperimentalHazeApi::class)
-@Composable fun GlassSurface(modifier: Modifier=Modifier,onClick: (() -> Unit)?=null,shape: RoundedCornerShape=GlassTokens.panel,hazeState: HazeState?=null,content: @Composable ()->Unit) {
- val interactionSource = remember { MutableInteractionSource() }
- val base = if (onClick != null) modifier.liquidPress(interactionSource) else modifier
- val glass = base.liquidGlass(shape, GlassTokens.fill, hazeState)
- val color = MaterialTheme.colorScheme.onSurface
- if (onClick == null) Surface(glass, shape, Color.Transparent, contentColor = color, content = content)
- else Surface(onClick, glass, shape = shape, color = Color.Transparent, contentColor = color, interactionSource = interactionSource, content = content)
+// Catalog cards retain their flat fill. Only floating controls request an optical surface.
+@Composable internal fun GlassSurface(
+    modifier: Modifier = Modifier, shape: RoundedCornerShape = GlassTokens.panel,
+    content: @Composable () -> Unit,
+) {
+    Surface(modifier, shape, GlassTokens.fill, content = content)
 }
 fun rateLabel(rate: Int): String=if(rate%1000==0) "${rate/1000}" else java.math.BigDecimal(rate).divide(java.math.BigDecimal(1000)).stripTrailingZeros().toPlainString()
 fun time(ms: Long): String = java.lang.String.format(java.util.Locale.ROOT,"%d:%02d",ms.coerceAtLeast(0)/60000,ms.coerceAtLeast(0)/1000%60)

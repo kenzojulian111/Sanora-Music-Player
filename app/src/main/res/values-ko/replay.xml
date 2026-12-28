@@ -1,0 +1,18 @@
+<resources>
+    <string name="replay_minutes_listened">총 감상 시간(분)</string>
+    <string name="replay_top_genre">가장 많이 들은 장르</string>
+    <string name="replay_top_artist">가장 많이 들은 아티스트</string>
+    <string name="replay_top_artists">많이 들은 아티스트 TOP 5</string>
+    <string name="replay_top_songs">많이 들은 곡 TOP 5</string>
+    <string name="replay_sound_status">나의 감상 유형</string>
+    <string name="replay_listening_age">나의 음악 나이</string>
+    <string name="replay_listening_hour">가장 많이 들은 시간대</string>
+    <string name="replay_peak_hour">"감상 피크 시간   /   %1$02d:00"</string>
+    <string name="replay_genre_plays">"%1$s   ·   %2$d회 재생"</string>
+    <string name="replay_intro_stats">"%1$d회 재생   /   태그가 있는 곡 %2$d곡"</string>
+    <string name="replay_top_album">"최다 감상 앨범   /   %1$s"</string>
+    <string name="replay_untagged">태그 없음</string>
+    <string name="replay_missing_genre">재생한 곡에 장르 태그가 없어요</string>
+    <string name="replay_missing_artist">올해 들은 곡에 아티스트 태그가 없어요</string>
+    <string name="replay_missing_tags">일치하는 태그가 없어요</string>
+</resources>

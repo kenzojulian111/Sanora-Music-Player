@@ -41,6 +41,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.sonora.ui.Symbol
 import com.sonora.ui.SymbolButton
+import com.sonora.ui.profile.accountTitle
+import com.sonora.ui.profile.publicProfileHandle
 import com.sonora.ytm.YtmAccountSession
 import com.sonora.ytm.YtmAuthStore
 import com.sonora.ytm.YtmChannel
@@ -73,9 +75,6 @@ internal fun YtmAccountSettings(
     var sessions by remember { mutableStateOf<List<YtmAccountSession>>(emptyList()) }
     var activeId by remember { mutableStateOf<String?>(null) }
     var loginMode by remember { mutableStateOf<YtmWebSessionMode?>(null) }
-    var captureRequest by remember { mutableIntStateOf(0) }
-    var pageReady by remember { mutableStateOf(false) }
-    var loginMessage by remember { mutableStateOf<String?>(null) }
     var channels by remember { mutableStateOf<List<YtmChannel>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -114,16 +113,17 @@ internal fun YtmAccountSettings(
 
     val current = sessions.firstOrNull { it.accountId == activeId }
     val channel = current?.activeProfile
-    val handle = channel?.handle?.takeIf { it.isNotBlank() } ?: profileHandle
+    val service = resources.getString(R.string.profile_ytm)
+    val accountTitle = if (current != null) channel.accountTitle(current.name, service) else profileName
+    val handle = channel?.handle.publicProfileHandle() ?: profileHandle.publicProfileHandle()
     if (current != null || profileName.isNotBlank()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ProfileAvatar(channel?.avatarUrl ?: profileAvatar, Modifier.size(48.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(channel?.name?.takeIf { it.isNotBlank() } ?: current?.name?.takeIf { it.isNotBlank() }
-                    ?: profileName.ifBlank { "Local listener" }, style = MaterialTheme.typography.titleMedium,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (!handle.isNullOrBlank()) Text(handle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                Text(accountTitle, style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (handle != null && handle != accountTitle) Text(handle, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(if (current == null) "Local profile" else "YouTube Music account",
                     style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = .58f))
@@ -151,7 +151,7 @@ internal fun YtmAccountSettings(
 
         if (current == null) {
             Button(
-                onClick = { pageReady = false; loginMessage = null; loginMode = YtmWebSessionMode.SIGN_IN },
+                onClick = { loginMode = YtmWebSessionMode.SIGN_IN },
                 modifier = Modifier.fillMaxWidth().height(44.dp),
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE3C57E), contentColor = Color(0xFF17130A)),
@@ -165,12 +165,12 @@ internal fun YtmAccountSettings(
             if (current != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        onClick = { pageReady = false; loginMessage = null; loginMode = YtmWebSessionMode.SIGN_IN },
+                        onClick = { loginMode = YtmWebSessionMode.SIGN_IN },
                         modifier = Modifier.weight(1f).height(44.dp), shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE3C57E), contentColor = Color(0xFF17130A)),
                     ) { Text("Add account", maxLines = 1) }
                     OutlinedButton(
-                        onClick = { pageReady = false; loginMessage = null; loginMode = YtmWebSessionMode.SWITCH_CHANNEL },
+                        onClick = { loginMode = YtmWebSessionMode.SWITCH_CHANNEL },
                         modifier = Modifier.weight(1f).height(44.dp), shape = CircleShape,
                         border = BorderStroke(1.dp, Color(0xFFE3C57E).copy(alpha = .28f)),
                     ) { Text("Switch channel", maxLines = 1) }
@@ -185,10 +185,11 @@ internal fun YtmAccountSettings(
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            (session.activeProfile?.name ?: session.name.ifBlank { "Personal" }) +
+                            session.activeProfile.accountTitle(session.name, service) +
                                 if (isActive) " · Active" else "",
                             style = MaterialTheme.typography.titleSmall,
                             modifier = Modifier.weight(1f),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         if (!isActive) TextButton({
                             scope.launch {
@@ -212,7 +213,8 @@ internal fun YtmAccountSettings(
                                 },
                             )
                             Column(Modifier.weight(1f)) {
-                                Text(profile.name, style = MaterialTheme.typography.bodyMedium)
+                                Text(profile.accountTitle(session.name, service), style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
                                     if (profile.isBrandAccount) "Brand channel" else "Personal account",
                                     style = MaterialTheme.typography.bodySmall,
@@ -242,8 +244,8 @@ internal fun YtmAccountSettings(
                         dataSyncId = channel.dataSyncId,
                         authUser = account.activeProfile?.authUser,
                         isBrandAccount = channel.pageId != null,
-                        avatarUrl = account.activeProfile?.avatarUrl,
-                        handle = account.activeProfile?.handle.orEmpty(),
+                        avatarUrl = channel.artworkUrl,
+                        handle = channel.handle.publicProfileHandle().orEmpty(),
                     )
                     scope.launch {
                         withContext(Dispatchers.IO) { store.upsertChannel(account.accountId, profile) }
@@ -266,84 +268,102 @@ internal fun YtmAccountSettings(
     }
 
     loginMode?.let { mode ->
-        var signingIn by remember(mode) { mutableStateOf(false) }
-        Dialog(
-            onDismissRequest = { if (!signingIn) loginMode = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        YtmSignInDialog(
+            store = store, client = client, initialCookie = current?.cookie, mode = mode,
+            onDismiss = { loginMode = null }, onSuccess = { refresh() },
+        )
+    }
+}
+
+@Composable
+internal fun YtmSignInDialog(
+    store: YtmAuthStore,
+    client: YtmInnerTubeClient,
+    initialCookie: String?,
+    mode: YtmWebSessionMode = YtmWebSessionMode.SIGN_IN,
+    onDismiss: () -> Unit,
+    onSuccess: suspend () -> Unit,
+) {
+    val resources = LocalResources.current
+    val scope = rememberCoroutineScope()
+    var captureRequest by remember(mode) { mutableIntStateOf(0) }
+    var pageReady by remember(mode) { mutableStateOf(false) }
+    var loginMessage by remember(mode) { mutableStateOf<String?>(null) }
+    var signingIn by remember(mode) { mutableStateOf(false) }
+    Dialog(
+        onDismissRequest = { if (!signingIn) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Column(
+            Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().padding(top = 10.dp),
         ) {
-            Column(
-                Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().padding(top = 10.dp),
-            ) {
-                Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SymbolButton(Symbol.Back, "Close sign-in", { if (!signingIn) loginMode = null })
-                    Text(
-                        if (mode == YtmWebSessionMode.SIGN_IN) "Sign in to YouTube Music" else "Switch channel",
-                        Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White,
-                    )
-                    Button(
-                        onClick = { captureRequest++ },
-                        enabled = pageReady && !signingIn,
-                    ) { Text("Use this account") }
-                }
-                if (signingIn) LinearProgressIndicator(Modifier.fillMaxWidth())
-                loginMessage?.let {
-                    Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Color.White)
-                }
-                YtmLoginScreen(
-                    mode = mode,
-                    initialCookie = sessions.firstOrNull { it.accountId == activeId }?.cookie,
-                    captureRequest = captureRequest,
-                    onPageReady = { pageReady = it },
-                    onCaptureUnavailable = {
-                        loginMessage =
-                            resources.getString(R.string.login_help)
-                    },
-                    onCaptured = { captured ->
-                        signingIn = true
-                        loginMessage = null
-                        scope.launch {
-                            runCatching {
+            Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                SymbolButton(Symbol.Back, "Close sign-in", { if (!signingIn) onDismiss() })
+                Text(
+                    if (mode == YtmWebSessionMode.SIGN_IN) resources.getString(R.string.playlist_sign_in) else "Switch channel",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                )
+                Button(
+                    onClick = { captureRequest++ },
+                    enabled = pageReady && !signingIn,
+                ) { Text("Use this account") }
+            }
+            if (signingIn) LinearProgressIndicator(Modifier.fillMaxWidth())
+            loginMessage?.let {
+                Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Color.White)
+            }
+            YtmLoginScreen(
+                mode = mode,
+                initialCookie = initialCookie,
+                captureRequest = captureRequest,
+                onPageReady = { pageReady = it },
+                onCaptureUnavailable = {
+                    loginMessage =
+                        resources.getString(R.string.login_help)
+                },
+                onCaptured = { captured ->
+                    signingIn = true
+                    loginMessage = null
+                    scope.launch {
+                        runCatching {
+                            withContext(Dispatchers.IO) {
+                                store.upsert(
+                                    captured,
+                                    if (captured.pageId != null) "Channel" else "Personal",
+                                )
+                            }
+                            // Name the profile from the account itself, now that
+                            // the new cookie is the active one.
+                            val account = withContext(Dispatchers.IO) {
+                                runCatching { YtmParser.parseAccount(client.accountMenu()) }.getOrNull()
+                            }
+                            val active = withContext(Dispatchers.IO) { store.activeProfileWithSession() }
+                            if (account != null && active != null && active.second != null) {
                                 withContext(Dispatchers.IO) {
-                                    store.upsert(
-                                        captured,
-                                        if (captured.pageId != null) "Channel" else "Personal",
+                                    store.updateProfile(
+                                        active.first.accountId,
+                                        active.second!!.copy(
+                                            name = account.name,
+                                            avatarUrl = account.artworkUrl,
+                                            handle = account.handle.publicProfileHandle().orEmpty(),
+                                        ),
                                     )
                                 }
-                                // Name the profile from the account itself, now that
-                                // the new cookie is the active one.
-                                val account = withContext(Dispatchers.IO) {
-                                    runCatching { YtmParser.parseAccount(client.accountMenu()) }.getOrNull()
-                                }
-                                val active = withContext(Dispatchers.IO) { store.activeProfileWithSession() }
-                                if (account != null && active != null && active.second != null) {
-                                    withContext(Dispatchers.IO) {
-                                        store.updateProfile(
-                                            active.first.accountId,
-                                            active.second!!.copy(
-                                                name = account.name,
-                                                avatarUrl = account.artworkUrl,
-                                                handle = account.email.takeIf { it.isNotBlank() }.orEmpty(),
-                                            ),
-                                        )
-                                    }
-                                }
-                            }.onSuccess {
-                                YtmStreamResolver.onSessionChanged()
-                                loginMode = null
-                                refresh()
-                            }.onFailure {
-                                if (it !is CancellationException) {
-                                    loginMessage = resources.getString(R.string.login_save_failed)
-                                }
                             }
-                            signingIn = false
+                            YtmStreamResolver.onSessionChanged()
+                            onSuccess()
+                        }.onSuccess { onDismiss() }.onFailure {
+                            if (it !is CancellationException) {
+                                loginMessage = resources.getString(R.string.login_save_failed)
+                            }
                         }
-                    },
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                )
-            }
+                        signingIn = false
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().weight(1f),
+            )
         }
     }
 }

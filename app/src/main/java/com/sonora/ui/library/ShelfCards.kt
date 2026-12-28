@@ -2,6 +2,8 @@
 
 package com.sonora.ui.library
 
+import com.sonora.data.driveAlbum
+
 import android.graphics.Bitmap
 import java.util.WeakHashMap
 import androidx.compose.foundation.*
@@ -13,9 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.*
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.style.TextOverflow
@@ -23,6 +23,8 @@ import androidx.compose.ui.unit.dp
 import com.sonora.data.Track
 import com.sonora.ui.*
 import com.sonora.ui.nowplaying.PlayerArtwork
+import com.sonora.ui.theme.rememberReduceMotionEnabled
+import com.sonora.ui.theme.sonoraPressScale
 import kotlinx.coroutines.*
 
 @Composable
@@ -51,7 +53,7 @@ internal val LocalAlbumMotion = staticCompositionLocalOf<AlbumMotion?> { null }
 @Composable
 internal fun Modifier.albumMotion(id: String?): Modifier {
     val motion = LocalAlbumMotion.current ?: return this
-    if (id == null) return this
+    if (id == null || rememberReduceMotionEnabled()) return this
     return with(motion.scope) { sharedElement(rememberSharedContentState(id), motion.page) }
 }
 
@@ -67,13 +69,11 @@ internal fun AlbumCard(tracks: List<Track>, modifier: Modifier = Modifier, onCli
         else -> cover.formatLabel()
     }
     val presses = remember { MutableInteractionSource() }
-    val pressed by presses.collectIsPressedAsState()
-    val scale = androidx.compose.animation.core.animateFloatAsState(if (pressed) .98f else 1f,
-        androidx.compose.animation.core.tween(if (pressed) 80 else 160), label = "album press")
-    Column(modifier.graphicsLayer { scaleX = scale.value; scaleY = scaleX }
+    Column(modifier.sonoraPressScale(presses, .98f)
         .clickable(presses, LocalIndication.current, onClick = onClick)) {
         Box(Modifier.albumMotion(albumKey(cover))) {
             CoverBitmap(bitmap, Modifier.fillMaxWidth().aspectRatio(1f), 12.dp)
+            if (remember(tracks) { tracks.driveAlbum() }) DriveBadge(Modifier.align(Alignment.TopStart).padding(8.dp))
             AlbumHiResMark(tracks, Modifier.align(Alignment.TopEnd).padding(8.dp))
             Text(format, Modifier.align(Alignment.BottomStart).padding(8.dp)
                 .background(badge.compositeOver(Color.Black).copy(alpha = .94f), RoundedCornerShape(6.dp)).padding(horizontal = 7.dp, vertical = 3.dp),
@@ -86,70 +86,9 @@ internal fun AlbumCard(tracks: List<Track>, modifier: Modifier = Modifier, onCli
 }
 
 @Composable
-internal fun CompactCover(track: Track, playing: Boolean) {
+internal fun CompactCover(track: Track, playing: Boolean, active: Boolean = playing) {
     Box {
         CoverArt(track, Modifier.size(44.dp), cornerRadius = 7.dp, pixels = 160)
-        if (playing) SearchPlayingBars(Modifier.align(Alignment.Center))
-    }
-}
-
-private val PLAYING_BAR_MINIMUMS = floatArrayOf(0.38f, 0.78f, 0.52f)
-
-/**
- * Bar [index]'s height at [ms]: up from [minimum] to full and back down over
- * its own period, then the same again in reverse, so the three drift in and
- * out of step rather than marching.
- */
-private fun playingBarHeight(index: Int, minimum: Float, ms: Long): Float {
-    val duration = 520 + index * 130
-    val peak = 260 + index * 50
-    var t = (ms % (2L * duration)).toInt()
-    if (t > duration) t = 2 * duration - t
-    return if (t <= peak) {
-        minimum + (1f - minimum) * t / peak
-    } else {
-        1f - (1f - minimum) * (t - peak) / (duration - peak)
-    }
-}
-
-@Composable
-private fun SearchPlayingBars(modifier: Modifier) {
-    // Time in motion rather than an animation per bar: read only in the draw
-    // below, so a frame of it redraws this canvas and never recomposes or
-    // re-lays out the row it sits in.
-    val elapsedNanos = remember { mutableLongStateOf(0L) }
-    LaunchedEffect(Unit) {
-        var last = Long.MIN_VALUE
-        while (true) {
-            withFrameNanos { now ->
-                if (last != Long.MIN_VALUE) elapsedNanos.longValue += now - last
-                last = now
-            }
-            delay(32)
-        }
-    }
-    // The plate is a fixed square so only the bars move, never the box around them.
-    Box(
-        modifier = modifier
-            .size(24.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(Color.Black.copy(alpha = 0.52f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.size(width = 13.dp, height = 14.dp)) {
-            val barWidth = 3.dp.toPx()
-            val step = barWidth + 2.dp.toPx()
-            val corner = CornerRadius(minOf(2.dp.toPx(), barWidth / 2f))
-            val ms = elapsedNanos.longValue / 1_000_000L
-            PLAYING_BAR_MINIMUMS.forEachIndexed { index, minimum ->
-                val height = size.height * playingBarHeight(index, minimum, ms)
-                drawRoundRect(
-                    color = Color.White,
-                    topLeft = Offset(index * step, size.height - height),
-                    size = Size(barWidth, height),
-                    cornerRadius = corner,
-                )
-            }
-        }
+        if (active) com.sonora.ui.theme.MiniEqualizer(Modifier.align(Alignment.Center), playing && com.sonora.ui.theme.LocalCatalogPlaying.current)
     }
 }

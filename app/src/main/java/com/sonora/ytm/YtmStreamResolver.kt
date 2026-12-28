@@ -13,7 +13,11 @@ import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.innertubex.extraction.InnerTubeExtractor
 import com.metrolist.innertubex.extraction.YtConfigParserImpl
 import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
+import com.metrolist.innertubex.models.YouTubeClient
 import com.metrolist.innertubex.models.YouTubeLocale
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import kotlinx.coroutines.CancellationException
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
@@ -193,6 +197,60 @@ object YtmStreamResolver {
         excluded.clear()
         minted.clear()
         remembered.clear()
+    }
+
+    /**
+     * Authenticated playlist mutations through the shared InnerTubeX client.
+     * Runs under the same extract lock as playback so per-call cookie/locale
+     * mutation never interleaves with a stream extraction. The created
+     * playlist is always PRIVATE: the bundled InnerTubeX create call exposes
+     * no privacy parameter.
+     */
+    private suspend fun playlistWrite(call: suspend () -> HttpResponse): HttpResponse {
+        val activeStore = checkNotNull(store) { "YtmStreamResolver not initialized" }
+        val activeClient = checkNotNull(client) { "YtmStreamResolver not initialized" }
+        return extractLock.withLock {
+            innerTube.cookie = activeStore.activeSession()?.cookie
+                ?: throw YtmWriteException(YtmWriteException.Kind.UNAUTHORIZED)
+            innerTube.visitorData = activeClient.ensureVisitorData()
+            innerTube.locale = YouTubeLocale(
+                gl = java.util.Locale.getDefault().country.ifBlank { "US" },
+                hl = java.util.Locale.getDefault().language.ifBlank { "en" },
+            )
+            val response = try {
+                call()
+            } catch (e: java.net.SocketTimeoutException) {
+                throw YtmWriteException(YtmWriteException.Kind.TIMEOUT, e.message)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw YtmWriteException(YtmWriteException.Kind.OFFLINE, e.message)
+            }
+            when (response.status.value) {
+                in 200..299 -> response
+                401 -> throw YtmWriteException(YtmWriteException.Kind.UNAUTHORIZED)
+                403 -> throw YtmWriteException(YtmWriteException.Kind.FORBIDDEN)
+                else -> throw YtmWriteException(YtmWriteException.Kind.UNCONFIRMED, "HTTP ${response.status.value}")
+            }
+        }
+    }
+
+    suspend fun createYtmPlaylist(title: String): String {
+        val response = playlistWrite { innerTube.createPlaylist(YouTubeClient.WEB_REMIX, title) }
+        return extractCreatedPlaylistId(response.bodyAsText())
+            ?: throw YtmWriteException(YtmWriteException.Kind.UNCONFIRMED, "Missing playlistId in create response")
+    }
+
+    suspend fun setYtmPlaylistDescription(playlistId: String, description: String) {
+        playlistWrite { innerTube.setPlaylistDescription(YouTubeClient.WEB_REMIX, playlistId, description) }
+    }
+
+    suspend fun addYtmPlaylistTrack(playlistId: String, videoId: String) {
+        playlistWrite { innerTube.addToPlaylist(YouTubeClient.WEB_REMIX, playlistId, videoId) }
+    }
+
+    suspend fun deleteYtmPlaylist(playlistId: String) {
+        playlistWrite { innerTube.deletePlaylist(YouTubeClient.WEB_REMIX, playlistId) }
     }
 
     /**
@@ -396,3 +454,11 @@ object YtmStreamResolver {
     /** How long a minted stream may be reused before extracting again. */
     private const val REUSE_MS = 10 * 60 * 1000L
 }
+
+/** Typed failure for authenticated YTM playlist writes; mapped to UI errors by callers. */
+internal class YtmWriteException(val kind: Kind, message: String? = null) : Exception(message) {
+    enum class Kind { UNAUTHORIZED, FORBIDDEN, OFFLINE, TIMEOUT, UNCONFIRMED }
+}
+
+internal fun extractCreatedPlaylistId(body: String): String? =
+    Regex(""""playlistId"\s*:\s*"([^"]+)"""").find(body)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }

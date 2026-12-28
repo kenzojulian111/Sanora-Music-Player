@@ -1,13 +1,14 @@
 package com.sonora.ui.library
 
+import com.sonora.ui.glass.*
+
 import androidx.compose.ui.res.stringResource
 import com.sonora.R
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -32,6 +33,9 @@ import com.sonora.ui.LocalDockClearance
 import com.sonora.ui.Symbol
 import com.sonora.ui.SymbolButton
 import com.sonora.ui.components.SearchField
+import com.sonora.ui.theme.SonoraMotion
+import com.sonora.ui.theme.motionDuration
+import com.sonora.ui.theme.rememberReduceMotionEnabled
 import com.sonora.player.isDriveInput
 import com.sonora.ytm.YtmMoodSection
 import com.sonora.ytm.YtmSong
@@ -53,7 +57,7 @@ internal fun searchContent(query: String, sections: List<YtmMoodSection>): Searc
     })
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalAnimationApi::class)
 @Composable
 internal fun SearchScreen(
     query: String, onQuery: (String) -> Unit, focusRequester: FocusRequester,
@@ -63,6 +67,7 @@ internal fun SearchScreen(
     playing: Boolean, pauseLocal: () -> Unit,
     ytmSearchState: YtmSearchUiState, onPlayYtmSong: (YtmSong) -> Unit,
     driveSearchState: DriveSearchUiState, onPlayDrive: (String, String?) -> Unit,
+    driveImport: com.sonora.data.DriveImport? = null,
 ) {
     val content = remember(query, catalogue.sections) { searchContent(query, catalogue.sections) }
     // Both states belong to the root's SaveableStateProvider, outside the animated swap.
@@ -103,8 +108,9 @@ internal fun SearchScreen(
         Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Search", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
             SymbolButton(Symbol.Refresh, "Rescan local library", onRefresh)
-            SymbolButton(Symbol.Folder, "Google Drive", { showDrive = true })
+            DriveButton { showDrive = true }
         }
+        driveImport?.let { DriveStatus(it) }
         SearchField(
             onFocusChange = {
                 focused = it
@@ -117,11 +123,13 @@ internal fun SearchScreen(
         )
         val bottom = maxOf(LocalDockClearance.current, WindowInsets.ime.asPaddingValues().calculateBottomPadding())
         CompositionLocalProvider(LocalDockClearance provides bottom) {
-            AnimatedContent(
-                targetState = content,
+            val reduced = rememberReduceMotionEnabled()
+            val fade = tween<Float>(motionDuration(SonoraMotion.Tab, reduced), easing = SonoraMotion.FluidDecelerate)
+            // Switch pages only on entering or leaving a query. The remote section can
+            // crossfade independently, keeping one live LazyColumn and local results.
+            updateTransition(content, label = "Search catalogue and results").Crossfade(
                 contentKey = { it is SearchContent.Browse },
-                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
-                label = "Search catalogue and results",
+                animationSpec = fade,
             ) { page ->
                 when (page) {
                     is SearchContent.Browse -> SearchBrowse(
@@ -147,7 +155,7 @@ internal fun SearchScreen(
                             for (section in state.sections) when (section) {
                                 ResultSection.Drive -> driveItems(page.query, driveSearchState, pauseLocal, onPlayDrive)
                                 ResultSection.YouTubeMusic -> youtubeItems(
-                                    state, active && query.isNotBlank() && !showDrive,
+                                    state, active && query.isNotBlank() && !showDrive, fade.takeUnless { reduced },
                                     { select(it.searchItem(), null) }, { select(it, null) }, showAll,
                                 ) { showAll = !showAll }
                                 ResultSection.Local -> {
@@ -166,8 +174,9 @@ internal fun SearchScreen(
             }
         }
     }
-    if (showDrive) ModalBottomSheet(onDismissRequest = { showDrive = false }) {
+    if (showDrive) GlassModalSheet({ showDrive = false }, skipPartial = false) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
+            driveImport?.let { DrivePicker(it) { showDrive = false } }
             DriveImportSection(
                 onPlayDrive = { id, name -> showDrive = false; onPlayDrive(id, name) },
                 onOpenFolder = { folderId ->
@@ -182,6 +191,11 @@ internal fun SearchScreen(
 internal enum class ResultSection { YouTubeMusic, Local, Drive }
 internal data class ResultSections(val sections: List<ResultSection>, val youtube: YtmSearchUiState) {
     val isYtmLoading get() = youtube.loading
+    val skeletonRows get() = when {
+        !isYtmLoading -> 0
+        ResultSection.Local in sections -> 1 // Leave local matches visible above the keyboard.
+        else -> 5
+    }
 }
 
 internal fun resultSections(query: String, yt: YtmSearchUiState, hasLocal: Boolean): ResultSections {

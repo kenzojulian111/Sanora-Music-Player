@@ -27,6 +27,7 @@ import com.sonora.data.LyricsTiming
 import com.sonora.data.LyricsSource
 import com.sonora.playback.PlaybackConnection
 import com.sonora.ui.rememberCoverBitmap
+import com.sonora.ui.profile.readCustomProfileName
 import com.sonora.ui.theme.SonoraAppMotion
 import com.sonora.ui.theme.SonoraTheme
 import kotlinx.coroutines.Dispatchers
@@ -184,8 +185,7 @@ class LockscreenActivity : ComponentActivity() {
             } else false
             val archiveName = remember {
                 getSharedPreferences("sonora_local_profile", MODE_PRIVATE)
-                    .getString("displayName", null)
-                    ?.takeIf { it.isNotBlank() && it != "null" } ?: "SONORA"
+                    .readCustomProfileName() ?: "SONORA"
             }
             SonoraTheme(
                 reducedEffects = preferences.getBoolean("reducedEffects", false) ||

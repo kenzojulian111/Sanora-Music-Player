@@ -2,7 +2,6 @@ package com.sonora.ui.lockscreen
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -11,7 +10,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -30,10 +28,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
@@ -54,6 +50,13 @@ import com.sonora.ui.rememberSkipMotion
 import com.sonora.ui.theme.MotionTokens
 import com.sonora.ui.Symbol
 import com.sonora.ui.components.PictureDisc
+import com.sonora.ui.glass.LiquidGlassTier
+import com.sonora.ui.glass.SonoraLiquidGlassSurface
+import com.sonora.ui.nowplaying.LYRIC_ANCHOR
+import com.sonora.ui.nowplaying.LyricFollower
+import com.sonora.ui.nowplaying.rememberLyricBlur
+import com.sonora.ui.nowplaying.rememberPlaybackVisible
+import com.sonora.ui.nowplaying.rememberVisibleLyrics
 import com.sonora.ui.panelEasing
 import com.sonora.ui.theme.LocalReducedEffects
 import com.sonora.ui.theme.LocalPersistentLyricsControls
@@ -304,15 +307,6 @@ private fun ControlRail(
     }
 }
 
-private fun Modifier.discGlass(): Modifier = this.background(
-    Brush.verticalGradient(listOf(Color.White.copy(.16f), Color.White.copy(.08f))),
-    CircleShape,
-).border(
-    .75.dp,
-    Brush.verticalGradient(listOf(Color.White.copy(.42f), Color.White.copy(.12f), Color.White.copy(.26f))),
-    CircleShape,
-)
-
 @Composable
 private fun LiquidGlassCircleButton(
     symbol: Symbol,
@@ -344,24 +338,23 @@ private fun LiquidGlassCircleButton(
             }
         }
     }
-    Box(
+    SonoraLiquidGlassSurface(
         Modifier.fillMaxWidth().aspectRatio(1f)
             .graphicsLayer { scaleX = scale.value; scaleY = scale.value }
-            .drawWithCache {
-                onDrawBehind { drawCircle(Color.White, alpha = boost) }
-            }
-            .discGlass()
             .clickable(interactionSource = interactionSource, indication = null) { skip?.tap(); onClick() }
             .semantics {
                 contentDescription = label
                 if (symbol == Symbol.Star || symbol == Symbol.Repeat) stateDescription = if (active) "On" else "Off"
             },
-        contentAlignment = Alignment.Center,
+        tier = LiquidGlassTier.LENS,
     ) {
-        // Glyph takes its tint from LocalContentColor, not the artwork palette.
+        Spacer(Modifier.matchParentSize().drawWithCache {
+            onDrawBehind { drawCircle(Color.White, alpha = boost) }
+        })
         CompositionLocalProvider(LocalContentColor provides if (active) SonoraAccent else Color.White) {
-            if (skip != null) TransportGlyph(symbol, Modifier.size(27.dp), skip.progress)
-            else Glyph(symbol, Modifier.size(27.dp))
+            val icon = Modifier.size(27.dp).align(Alignment.Center)
+            if (skip != null) TransportGlyph(symbol, icon, skip.progress)
+            else Glyph(symbol, icon)
         }
     }
 }
@@ -386,15 +379,13 @@ private fun LockBottomBar(
             Text("See all lyrics", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = palette.text)
         }
         Spacer(Modifier.height(8.dp))
-        Box(
-            Modifier.discGlass()
-                .padding(horizontal = 14.dp, vertical = 5.dp),
-        ) {
+        SonoraLiquidGlassSurface(tier = LiquidGlassTier.LENS) {
             Text(
                 buildAnnotatedString {
                     withStyle(SpanStyle(color = palette.text.copy(alpha = .85f))) { append("Archive by ") }
                     withStyle(SpanStyle(color = palette.accent, fontWeight = FontWeight.Bold)) { append(archiveName) }
                 },
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
                 fontSize = 10.sp, fontWeight = FontWeight.Medium,
             )
         }
@@ -416,10 +407,11 @@ private fun LockLyricsSheet(
         derivedStateOf { if (synced) LrcParser.activeIndex(lines, position()) else -1 }
     }
     val listState = key(lines) { rememberLazyListState() }
-    // Same staggered follow animation as the player's lyrics page.
-    val stagger = remember(lines) { com.sonora.ui.nowplaying.LyricsStagger() }
+    val follower = remember(listState) { LyricFollower() }
     val reduced = LocalPersistentLyricsControls.current
-    val density = LocalDensity.current
+    val visible = rememberPlaybackVisible()
+    val visibleItems by rememberVisibleLyrics(listState)
+    val blur = rememberLyricBlur(visible)
     var following by remember(lines) { mutableStateOf(true) }
     // Grabbing the list takes it out of follow mode; the header offers a way back.
     LaunchedEffect(listState) {
@@ -431,39 +423,42 @@ private fun LockLyricsSheet(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Lyrics", Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = palette.text)
-            if (!following && synced) TextButton({ following = true }) { Text("Follow", color = palette.accent) }
-            TextButton({ dismiss() }) { Text("Close", color = palette.accent) }
+            if (!following && synced) {
+                SonoraLiquidGlassSurface(tier = LiquidGlassTier.LENS) {
+                    TextButton({ following = true }) { Text("Follow", color = palette.accent) }
+                }
+                Spacer(Modifier.width(8.dp))
+            }
+            SonoraLiquidGlassSurface(tier = LiquidGlassTier.LENS) {
+                TextButton(dismiss) { Text("Close", color = palette.accent) }
+            }
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            // Same reading anchor as the player's lyrics page: the active line
-            // sits about a third from the top, previous lines stay readable above.
-            val anchor = maxHeight * .32f
-            LaunchedEffect(active, following, lines, listState, reduced) {
-                if (lines.isEmpty() || !following || active !in lines.indices) return@LaunchedEffect
-                val gap = lines.getOrNull(active + 1)?.let { it.timeMs - lines[active].timeMs } ?: 1000L
-                if (reduced) listState.scrollToItem(active)
-                else stagger.follow(listState, active, (gap * .75).toInt().coerceIn(150, 580),
-                    listState.layoutInfo.viewportStartOffset + with(density) { anchor.roundToPx() })
+            val anchor = maxHeight * LYRIC_ANCHOR
+            val target = active.takeIf { visible && following && it in lines.indices }
+            LaunchedEffect(follower, target, reduced) {
+                if (target != null) follower.follow(listState, target, reduced)
             }
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = anchor, bottom = maxHeight * .55f),
+                contentPadding = PaddingValues(top = anchor, bottom = maxHeight - anchor),
             ) {
-                itemsIndexed(lines) { index, line ->
+                itemsIndexed(lines, key = { index, _ -> index }, contentType = { _, _ -> "lyric" }) { index, line ->
                     com.sonora.ui.nowplaying.SyncedLine(
                         line = line,
                         next = lines.getOrNull(index + 1)?.timeMs,
                         reading = null,
                         synced = synced,
                         active = index == active,
-                        highlighted = index == active,
+                        focusIndex = active,
                         position = position,
-                        lag = { stagger.lagOf(index) },
-                        listState = listState,
+                        frameClock = null,
                         itemIndex = index,
-                        focused = index == active,
                         browsing = !following,
+                        visible = visible,
+                        blurCache = blur,
+                        visibleItems = { visibleItems },
                     ) {
                         onSeek(line.timeMs.coerceIn(0, durationMs.coerceAtLeast(0)))
                         following = true

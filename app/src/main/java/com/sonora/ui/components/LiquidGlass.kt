@@ -1,106 +1,75 @@
 package com.sonora.ui.components
 
-import com.sonora.ui.components.backdrop.backdrops.LayerBackdrop
-import com.sonora.ui.components.backdrop.drawBackdrop
-import com.sonora.ui.components.backdrop.effects.*
-import com.sonora.ui.components.backdrop.highlight.Highlight
-import com.sonora.ui.components.backdrop.shadow.Shadow
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.interaction.InteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.ui.graphics.graphicsLayer
-import com.sonora.ui.theme.GlassTokens
-import com.sonora.ui.theme.LocalReducedEffects
-import com.sonora.ui.theme.LocalRenderingProfile
-import com.sonora.ui.theme.SonoraRenderProfile
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.drawOutline
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
-import dev.chrisbanes.haze.ExperimentalHazeApi
-import dev.chrisbanes.haze.HazeInputScale
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeStyle
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeEffect
+import com.sonora.ui.glass.LiquidGlassSpec
 
-@Composable
-fun Modifier.liquidPress(interactionSource: InteractionSource): Modifier {
-    val pressed by interactionSource.collectIsPressedAsState()
-    val reduced = LocalReducedEffects.current
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && !reduced) 0.97f else 1f,
-        animationSpec = spring(dampingRatio = .62f, stiffness = 700f),
-        label = "liquid press",
+private fun rimBrush() = Brush.linearGradient(
+    0f to Color.White.copy(.72f),
+    .19f to Color(0xFF9CD8FF).copy(.42f),
+    .44f to Color.White.copy(.12f),
+    .67f to Color(0xFFF5CFA0).copy(.38f),
+    .83f to Color(0xFFE8B4EC).copy(.26f),
+    1f to Color.White.copy(.48f),
+)
+private fun hairlineBrush() = Brush.linearGradient(
+    0f to Color.White.copy(.28f), .48f to Color.White.copy(.045f), 1f to Color.White.copy(.16f),
+)
+
+/** Clip the outer stroke at the shape boundary. Inset the second contour concentrically. */
+internal fun Modifier.glassRim(shape: RoundedCornerShape) = clip(shape).drawWithCache {
+    // A Brush caches one shader size. Sharing across controls would rebuild it on every frame.
+    val rim = rimBrush()
+    val hairline = hairlineBrush()
+    val outer = shape.createOutline(size, layoutDirection, this)
+    val edge = Stroke(2f * 1.2.dp.toPx())
+    val fine = Stroke(.6.dp.toPx())
+    val insetPx = 1.9.dp.toPx()
+    fun CornerRadius.inset() = CornerRadius((x - insetPx).coerceAtLeast(0f), (y - insetPx).coerceAtLeast(0f))
+    val inner = if (size.minDimension <= insetPx * 2) null else {
+        val rr = (outer as? Outline.Rounded)?.roundRect
+        Outline.Rounded(RoundRect(
+            insetPx, insetPx, size.width - insetPx, size.height - insetPx,
+            rr?.topLeftCornerRadius?.inset() ?: CornerRadius.Zero,
+            rr?.topRightCornerRadius?.inset() ?: CornerRadius.Zero,
+            rr?.bottomRightCornerRadius?.inset() ?: CornerRadius.Zero,
+            rr?.bottomLeftCornerRadius?.inset() ?: CornerRadius.Zero,
+        ))
+    }
+    onDrawWithContent {
+        drawContent()
+        drawOutline(outer, rim, style = edge)
+        if (inner != null) drawOutline(inner, hairline, style = fine)
+    }
+}
+
+/** Shared by live crops, the moving tab lens and the API 26 fallback. */
+internal fun Modifier.glassFinish(spec: LiquidGlassSpec, frost: Boolean, ambient: Color) = drawWithCache {
+    val tint = Brush.verticalGradient(listOf(spec.tint.copy(spec.obsidianTintTop), spec.tint.copy(spec.obsidianTintBottom)))
+    val sheen = Brush.linearGradient(0f to Color.White.copy(spec.sheenAlpha), .52f to Color.Transparent)
+    val shade = Brush.linearGradient(
+        0f to Color.Black.copy(spec.labelShade + spec.sheenAlpha + .01f), .52f to Color.Black.copy(spec.labelShade),
     )
-    return graphicsLayer {
-        scaleX = scale
-        scaleY = scale
-    }
-}
-@OptIn(ExperimentalHazeApi::class)
-@Composable
-fun Modifier.liquidGlass(shape: Shape, fill: Color, backdrop: HazeState? = null): Modifier {
-    if (LocalReducedEffects.current) return clip(shape).background(com.sonora.ui.theme.SonoraTokens.SurfaceGlassLightFallback)
-    val frost = if (backdrop == null) Modifier.background(fill) else Modifier.hazeEffect(
-        backdrop, HazeStyle(
-            backgroundColor = Color(0xFF141418), tints = listOf(HazeTint(fill)),
-            blurRadius = if (LocalRenderingProfile.current == SonoraRenderProfile.Ultra) 28.dp else 20.dp,
-            noiseFactor = .025f, fallbackTint = HazeTint(fill),
-        ),
-    ) { inputScale = HazeInputScale.Fixed(.33f) }
-    return shadow(GlassTokens.elevation, shape, clip = true).then(frost).drawWithCache {
-        val rim=Brush.verticalGradient(listOf(com.sonora.ui.theme.SonoraTokens.RimTop, com.sonora.ui.theme.SonoraTokens.RimBottom))
-        val outline=shape.createOutline(size,layoutDirection,this)
-        val edge=Stroke(GlassTokens.rim.toPx() * 2)
-        onDrawWithContent { drawContent();drawOutline(outline,rim,style=edge) }
-    }
-}
-
-@Composable
-internal fun Modifier.dockGlass(
-    shape: RoundedCornerShape,
-    backdrop: LayerBackdrop,
-    export: LayerBackdrop? = null,
-    allowRefraction: Boolean = true,
-): Modifier {
-    if (LocalReducedEffects.current || android.os.Build.VERSION.SDK_INT < 31) {
-        return shadow(8.dp, shape, clip = false).clip(shape).background(Color(0xFF141418).copy(alpha = .88f))
-            .border(.75.dp, Brush.verticalGradient(listOf(Color.White.copy(.38f),Color.White.copy(.10f),Color.White.copy(.22f))),shape)
-    }
-    val refract = allowRefraction && android.os.Build.VERSION.SDK_INT >= 33 &&
-        LocalRenderingProfile.current != SonoraRenderProfile.Performance
-    val scale = .5f
-    val rim = Brush.verticalGradient(listOf(Color.White.copy(.38f),Color.White.copy(.10f),Color.White.copy(.22f)))
-    return shadow(8.dp, shape, clip = false).drawBackdrop(
-        backdrop = backdrop, shape = { shape }, backdropScale = scale,
-        effects = {
-            colorControls(brightness = -.04f, contrast = .90f, saturation = 1.25f)
-            blur(56.dp.toPx() * scale)
-            if (refract) {
-                val depth = 24.dp.toPx() * scale
-                lens(depth, depth, depthEffect = true, chromaticAberration = true)
-            }
-        },
-        highlight = { Highlight.Default }, shadow = { Shadow.Default },
-        onDrawSurface = { drawRect(Color(0xFF121216).copy(alpha = .42f)) },
-        exportedBackdrop = export,
-    ).clip(shape).drawWithCache {
-        val outline = shape.createOutline(size, layoutDirection, this)
-        onDrawWithContent { drawContent(); drawOutline(outline,rim,style=Stroke(.75.dp.toPx())) }
+    // Fallback white point approximates the live color filter, including on a bright image.
+    val wash = if (frost) Brush.linearGradient(
+        0f to Color.Black.copy(.48f), 1f to ambient.compositeOver(Color.Black).copy(.48f),
+    ) else null
+    onDrawBehind {
+        if (wash != null) drawRect(wash)
+        drawRect(tint)
+        drawRect(sheen)
+        drawRect(shade)
     }
 }
 

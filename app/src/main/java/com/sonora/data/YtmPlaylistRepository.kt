@@ -153,7 +153,7 @@ internal class YtmPlaylistRepository(
         return songs.values.toList()
     }
 
-    private fun decode(json: String): List<YtmSong> = runCatching {
+    internal fun decode(json: String): List<YtmSong> = runCatching {
         Gson().fromJson(json, Array<YtmSong>::class.java).toList()
     }.getOrDefault(emptyList())
 }

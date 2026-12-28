@@ -1,5 +1,7 @@
 package com.sonora.ui.library
 
+import com.sonora.ui.glass.*
+
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import com.sonora.R
@@ -78,7 +80,7 @@ fun DownloadStorageCard(folders: List<ScannedFolderEntity>, modifier: Modifier =
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = gold)
     }
-    if (chooser) ModalBottomSheet(onDismissRequest = { if (!busy) chooser = false }, containerColor = Color(0xFF08080B)) {
+    if (chooser) GlassModalSheet({ if (!busy) chooser = false }, skipPartial = false) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 30.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Download storage", style = MaterialTheme.typography.titleLarge, color = gold)
             TextButton({ storage.useInternal(); error = null; note = null; chooser = false }, enabled = !busy) {

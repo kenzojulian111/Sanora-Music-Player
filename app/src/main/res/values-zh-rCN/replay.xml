@@ -1,0 +1,18 @@
+<resources>
+    <string name="replay_minutes_listened">收听时长（分钟）</string>
+    <string name="replay_top_genre">我最常听的流派</string>
+    <string name="replay_top_artist">我最常听的艺人</string>
+    <string name="replay_top_artists">我最常听的 5 位艺人</string>
+    <string name="replay_top_songs">我最常听的 5 首歌</string>
+    <string name="replay_sound_status">我的听歌类型</string>
+    <string name="replay_listening_age">我的音乐年龄</string>
+    <string name="replay_listening_hour">我的收听高峰时段</string>
+    <string name="replay_peak_hour">"收听高峰   /   %1$02d:00"</string>
+    <string name="replay_genre_plays">"%1$s   ·   播放 %2$d 次"</string>
+    <string name="replay_intro_stats">"播放 %1$d 次   /   %2$d 首带标签的歌"</string>
+    <string name="replay_top_album">"最常听的专辑   /   %1$s"</string>
+    <string name="replay_untagged">无标签</string>
+    <string name="replay_missing_genre">这些歌曲没有流派标签</string>
+    <string name="replay_missing_artist">今年听的歌没有艺人标签</string>
+    <string name="replay_missing_tags">没有匹配的标签</string>
+</resources>

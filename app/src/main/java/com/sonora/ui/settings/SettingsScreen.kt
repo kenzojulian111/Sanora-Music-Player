@@ -1,5 +1,7 @@
 package com.sonora.ui.settings
 
+import com.sonora.ui.glass.*
+
 import androidx.compose.ui.res.stringResource
 import com.sonora.R
 import android.content.Context
@@ -55,6 +57,8 @@ import com.sonora.ui.*
 import com.sonora.ui.library.albumKey
 import com.sonora.ui.nowplaying.*
 import com.sonora.ui.theme.SonoraAnimationSpeeds
+import com.sonora.ui.theme.DetailPages
+import com.sonora.ui.theme.LocalMotionActive
 import com.sonora.ui.theme.SonoraRenderQualityMonitor
 import com.sonora.ui.theme.sonoraAnimationSpeedLabel
 import kotlinx.coroutines.Dispatchers
@@ -93,7 +97,6 @@ fun SettingsScreen(
     var removeTarget by rememberSaveable { mutableStateOf<String?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
     val rootScroll = rememberLazyListState()
-    val screen = section
     fun back() {
         when {
             section != null -> section = null
@@ -101,7 +104,7 @@ fun SettingsScreen(
             else -> onBack()
         }
     }
-    BackHandler(screen != null || query.isNotEmpty()) { back() }
+    BackHandler(LocalMotionActive.current && section == null && query.isNotEmpty()) { back() }
     fun open(page: SettingsPage) {
         focus.clearFocus()
         when (page) {
@@ -118,10 +121,10 @@ fun SettingsScreen(
         scheme.copy(primary = Color.White, onPrimary = Color.Black, secondaryContainer = Color.White,
             onSecondaryContainer = Color.Black, onSurfaceVariant = muted)
     }) {
-        Column(Modifier.fillMaxSize().imePadding()) {
+        DetailPages(section, scheme.background, ::back) { screen ->
             Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 20.dp, top = 10.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.background(panel, CircleShape).border(1.dp, hairline, CircleShape)) {
+                SonoraLiquidGlassSurface(tier = LiquidGlassTier.LENS) {
                     SymbolButton(Symbol.Back, "Back", ::back)
                 }
                 Text(if (screen == SettingsPage.Updates) stringResource(R.string.upd_title) else screen?.title ?: "Settings", Modifier.weight(1f), fontWeight = FontWeight.SemiBold,
@@ -140,7 +143,7 @@ fun SettingsScreen(
                     colors = OutlinedTextFieldDefaults.colors(unfocusedContainerColor = panel, focusedContainerColor = panel,
                         unfocusedBorderColor = hairline, focusedBorderColor = Color.White.copy(.4f)))
                 LaunchedEffect(query) { if (query.isNotEmpty()) rootScroll.scrollToItem(0) }
-                val identity = profileHandle?.takeIf { it.isNotBlank() } ?: profileName
+                val identity = profileName.ifBlank { profileHandle.orEmpty() }
                 val resources = LocalResources.current
                 val groups = remember(query, identity, resources, androidx.compose.ui.platform.LocalConfiguration.current) { searchSettings(query, identity) {
                     if (it == SettingsPage.Updates) resources.getString(R.string.upd_title) + " " +
@@ -367,7 +370,7 @@ fun SettingsScreen(
         }
         removeTarget?.let { uri ->
             val folder = library.folders.firstOrNull { it.uri == uri }?.name ?: "folder"
-            AlertDialog(
+            GlassAlertDialog(
                 onDismissRequest = { removeTarget = null },
                 title = { Text(stringResource(R.string.remove_folder, folder)) },
                 text = { Text(stringResource(R.string.remove_explain)) },
@@ -440,7 +443,8 @@ private fun SettingsRow(page: SettingsPage, signal: AudioSignalPathDiagnostics, 
                 SettingsPage.BitPerfect -> if (device == null) stringResource(R.string.play_flac) else summary
                 else -> summary
             }
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = muted)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = muted,
+                maxLines = if (page == SettingsPage.Replay) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
         }
         if (page == SettingsPage.Updates && com.sonora.data.SoftwareUpdates.session.release != null) BadgeText(stringResource(R.string.upd_new))
         if (page == SettingsPage.Output) {
@@ -493,7 +497,8 @@ internal fun SettingsCard(title: String, detail: String? = null, content: @Compo
 
 @Composable
 internal fun SettingChoices(labels: List<String>, selected: Int, select: (Int) -> Unit) {
-    Row(Modifier.horizontalScroll(rememberScrollState()).background(Color.Black.copy(.4f), CircleShape).padding(4.dp),
+    SonoraLiquidGlassSurface(tier = LiquidGlassTier.LENS) {
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         labels.forEachIndexed { index, label ->
             val active = index == selected
@@ -501,6 +506,7 @@ internal fun SettingChoices(labels: List<String>, selected: Int, select: (Int) -
                 .selectable(active, role = Role.RadioButton) { select(index) }.padding(horizontal = 14.dp, vertical = 10.dp),
                 color = if (active) Color.Black else muted, style = MaterialTheme.typography.labelMedium)
         }
+    }
     }
 }
 

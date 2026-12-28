@@ -10,11 +10,22 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.unit.dp
 import com.sonora.ui.nowplaying.PlayerSheetMotion
+import com.sonora.ui.theme.LocalReducedEffects
+import com.sonora.ui.theme.SonoraMotion
+import com.sonora.ui.theme.rememberReduceMotionEnabled
 import kotlin.math.abs
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-private val TRACK_SWIPE_THRESHOLD = 72.dp
+private const val TRACK_SWIPE_FRACTION = .27f
+
+internal enum class TrackSwipe { Previous, Next, Cancel }
+
+internal fun trackSwipe(dx: Float, vertical: Float, width: Int, finished: Boolean): TrackSwipe {
+    if (!finished || width <= 0 || !dx.isFinite() || !vertical.isFinite() ||
+        abs(dx) < abs(vertical) * 1.5f || abs(dx) < width * TRACK_SWIPE_FRACTION) return TrackSwipe.Cancel
+    return if (dx < 0f) TrackSwipe.Next else TrackSwipe.Previous
+}
 
 interface MiniPlayerPull {
     fun drag(delta: Float)
@@ -94,17 +105,18 @@ internal fun Modifier.miniPlayerGestures(
 ): Modifier {
     val currentOnNext by rememberUpdatedState(onNext)
     val currentOnPrevious by rememberUpdatedState(onPrevious)
+    val reduced by rememberUpdatedState(LocalReducedEffects.current || rememberReduceMotionEnabled())
     val scope = rememberCoroutineScope()
     var shift by remember { mutableFloatStateOf(0f) }
     var settle by remember { mutableStateOf<Job?>(null) }
     return pointerInput(pull) {
-        val trackThreshold = TRACK_SWIPE_THRESHOLD.toPx()
         awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val width = size.width.coerceAtLeast(1)
             val pointer = down.id
             var start: PointerInputChange? = null
             while (start == null) {
-                val change = awaitPointerEvent().changes.firstOrNull { it.id == pointer }
+                val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == pointer }
                     ?: return@awaitEachGesture
                 if (!change.pressed || change.isConsumed) return@awaitEachGesture
                 val moved = change.position - down.position
@@ -119,24 +131,35 @@ internal fun Modifier.miniPlayerGestures(
             val slopped = start
 
             settle?.cancel()
-            shift = 0f
             var dragged = slopped.position.x - down.position.x
             var verticalTravel = abs(slopped.position.y - down.position.y)
-            val finished = drag(pointer) { change ->
+            val threshold = width * TRACK_SWIPE_FRACTION
+            shift = (dragged / threshold).coerceIn(-1f, 1f)
+            // Stay on Initial after claiming touch slop. Switching to Main here would
+            // observe our own consumed event and cancel the swipe before the next move.
+            var finished = false
+            while (!finished) {
+                val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
+                if (change.id != pointer || change.isConsumed) break
                 verticalTravel = maxOf(verticalTravel, abs(change.position.y - down.position.y))
-                dragged += change.positionChange().x
-                shift = (dragged / trackThreshold).coerceIn(-1f, 1f) * 10.dp.toPx()
+                dragged = change.position.x - down.position.x
+                shift = (dragged / threshold).coerceIn(-1f, 1f)
+                finished = !change.pressed
                 change.consume()
             }
-            settle = scope.launch {
-                animate(shift, 0f, animationSpec = sheetSpring) { value, _ -> shift = value }
+            if (reduced) shift = 0f else settle = scope.launch {
+                animate(shift, 0f, animationSpec = SonoraMotion.GlassGlide) { value, _ -> shift = value }
             }
-            if (!finished || abs(dragged) < verticalTravel * 1.5f) return@awaitEachGesture
-            when {
-                dragged <= -trackThreshold -> currentOnNext()
-                dragged >= trackThreshold -> currentOnPrevious()
+            when (trackSwipe(dragged, verticalTravel, width, finished)) {
+                TrackSwipe.Next -> currentOnNext()
+                TrackSwipe.Previous -> currentOnPrevious()
+                TrackSwipe.Cancel -> Unit
             }
         }
-    }.graphicsLayer { translationX = shift }
+    }.graphicsLayer {
+        val fraction = if (reduced) 0f else shift.coerceIn(-1f, 1f)
+        translationX = fraction * minOf(size.width * .065f, 16.dp.toPx())
+        alpha = 1f - .24f * abs(fraction)
+    }
 }
 

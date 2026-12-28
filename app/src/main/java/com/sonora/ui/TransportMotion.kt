@@ -1,11 +1,15 @@
 package com.sonora.ui
 
+import com.sonora.ui.theme.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.animation.*
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonColors
@@ -27,7 +31,7 @@ import androidx.compose.ui.util.lerp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
-import com.sonora.ui.theme.LocalReducedEffects
+import com.sonora.ui.theme.rememberReduceMotionEnabled
 import com.sonora.ui.theme.MotionTokens
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -57,7 +61,7 @@ internal class SkipMotion(private val scope: CoroutineScope) {
 @Composable
 internal fun rememberSkipMotion(symbol: Symbol): SkipMotion? {
     if (symbol != Symbol.Next && symbol != Symbol.Previous) return null
-    if (LocalReducedEffects.current || !LocalLifecycleOwner.current.lifecycle.currentStateAsState().value
+    if (rememberReduceMotionEnabled() || !LocalLifecycleOwner.current.lifecycle.currentStateAsState().value
             .isAtLeast(Lifecycle.State.RESUMED)) return null
     val scope = rememberCoroutineScope()
     return remember(symbol, scope) { SkipMotion(scope) }
@@ -70,7 +74,8 @@ internal fun SkipButton(
     enabled: Boolean = true, colors: IconButtonColors = IconButtonDefaults.iconButtonColors(),
 ) {
     val motion = rememberSkipMotion(symbol)
-    IconButton({ motion?.tap(); onClick() }, modifier.semantics { contentDescription = label }, enabled, colors) {
+    val press = remember { MutableInteractionSource() }
+    IconButton({ motion?.tap(); onClick() }, modifier.sonoraPressScale(press).semantics { contentDescription = label }, enabled, colors, interactionSource = press) {
         TransportGlyph(symbol, Modifier.size(iconSize), motion?.progress)
     }
 }
@@ -81,7 +86,7 @@ internal fun TransportGlyph(symbol: Symbol, modifier: Modifier, cycles: State<Fl
     val path = remember { Path() }
     val morph = if (symbol == Symbol.Play || symbol == Symbol.Pause) animateFloatAsState(
         if (symbol == Symbol.Pause) 1f else 0f,
-        if (LocalReducedEffects.current) snap() else MotionTokens.TransportMorph,
+        if (rememberReduceMotionEnabled()) snap() else MotionTokens.TransportMorph,
         label = "transport morph",
     ) else null
     Canvas(modifier.size(24.dp)) {
@@ -128,4 +133,26 @@ internal fun TransportGlyph(symbol: Symbol, modifier: Modifier, cycles: State<Fl
 internal fun playerSkipEase(progress: Float): Float {
     val amount = progress.coerceIn(0f, 1f)
     return amount * amount * (3f - 2f * amount)
+}
+
+@Composable
+internal fun PlayPauseGlyph(playing: Boolean, modifier: Modifier = Modifier) {
+    if (rememberReduceMotionEnabled()) {
+        Glyph(if (playing) Symbol.Pause else Symbol.Play, modifier.size(24.dp))
+        return
+    }
+    AnimatedContent(playing, modifier.size(24.dp), transitionSpec = {
+        val spec = tween<Float>(SonoraMotion.Micro, easing = SonoraMotion.EmphasizedInOut)
+        ((scaleIn(spec, .8f) + fadeIn(spec)) togetherWith (scaleOut(spec, .8f) + fadeOut(spec))).using(null)
+    }, label = "play pause") { isPlaying ->
+        Glyph(if (isPlaying) Symbol.Pause else Symbol.Play, Modifier.fillMaxSize())
+    }
+}
+
+@Composable
+internal fun PlayPauseButton(playing: Boolean, onToggle: () -> Unit, modifier: Modifier, icon: Dp) {
+    val press = remember { MutableInteractionSource() }
+    IconButton(onToggle, modifier.sonoraPressScale(press).semantics {
+        contentDescription = if (playing) "Pause playback" else "Start playback"
+    }, interactionSource = press) { PlayPauseGlyph(playing, Modifier.size(icon)) }
 }

@@ -1,5 +1,7 @@
 package com.sonora.ui.nowplaying
 
+import com.sonora.ui.glass.*
+
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import com.sonora.R
@@ -65,8 +67,7 @@ internal fun LyricsOverrideSheet(
             onReplace(raw, "local:lrc")
         }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Color(0xFF17171C), contentColor = Color.White,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    GlassModalSheet(onDismiss) {
         LazyColumn(Modifier.fillMaxWidth().imePadding().navigationBarsPadding(),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -1,12 +1,15 @@
 package com.sonora.ui.library
 
+import com.sonora.ui.glass.*
+
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import com.sonora.R
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -44,8 +47,7 @@ internal fun SpotifyImportSheet(dismiss: () -> Unit, saved: (String) -> Unit) {
     var ready by remember { mutableStateOf(false) }
     val gold = Color(0xFFE3C57E)
     fun cancel() { job?.cancel(); job = null; phase = null; ready = false; matches = emptyList(); selected = emptySet() }
-    ModalBottomSheet(onDismissRequest = { job?.cancel(); dismiss() }, containerColor = Color(0xFF08080B),
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    GlassModalSheet({ job?.cancel(); dismiss() }) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(.9f).imePadding().padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Import from Spotify link", style = MaterialTheme.typography.titleLarge, color = gold)
             Text(stringResource(R.string.spotify_help), style = MaterialTheme.typography.bodySmall, color = Color.White.copy(.7f))
@@ -126,15 +128,14 @@ internal fun SpotifyImportSheet(dismiss: () -> Unit, saved: (String) -> Unit) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PlaylistActionSheet(signedIn: Boolean, dismiss: () -> Unit, create: () -> Unit, importSpotify: () -> Unit, refresh: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = dismiss, containerColor = Color(0xFF08080B)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Make it yours", style = MaterialTheme.typography.titleLarge, color = Color(0xFFE3C57E))
-            PlaylistAction(Symbol.Plus, "Create new playlist", stringResource(R.string.local_playlist)) { dismiss(); create() }
-            PlaylistAction(Symbol.Library, "Import from Spotify link", stringResource(R.string.preview_help)) { dismiss(); importSpotify() }
-            if (signedIn) PlaylistAction(Symbol.Refresh, "Refresh YTM playlists", stringResource(R.string.refresh_account)) { dismiss(); refresh() }
+    val sheet = remember { PlaylistSheetState() }
+    PlaylistSheet(stringResource(R.string.playlist_make_yours), sheet, dismiss) {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            PlaylistAction(Symbol.Plus, stringResource(R.string.playlist_create_title), stringResource(R.string.playlist_create_hint)) { sheet.close(create) }
+            PlaylistAction(Symbol.Library, "Import from Spotify link", stringResource(R.string.preview_help)) { sheet.close(importSpotify) }
+            if (signedIn) PlaylistAction(Symbol.Refresh, "Refresh YTM playlists", stringResource(R.string.refresh_account)) { sheet.close(refresh) }
         }
     }
 }
@@ -145,7 +146,7 @@ private fun PlaylistAction(symbol: Symbol, title: String, detail: String, onClic
     Row(Modifier.fillMaxWidth().clip(shape)
         .background(Brush.verticalGradient(listOf(Color.White.copy(.07f), Color.White.copy(.025f))))
         .border(.75.dp, Brush.verticalGradient(listOf(Color.White.copy(.22f), Color.White.copy(.07f))), shape)
-        .clickable(onClick = onClick).padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        .playlistPress(onClick).padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         CompositionLocalProvider(LocalContentColor provides Color(0xFFE3C57E)) { Glyph(symbol, Modifier.size(24.dp)) }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, color = Color.White, style = MaterialTheme.typography.titleSmall)

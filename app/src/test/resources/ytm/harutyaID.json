@@ -1,0 +1,196 @@
+{
+  "musicCardShelfRenderer": {
+    "title": {
+      "runs": [
+        {
+          "text": "Harutya",
+          "navigationEndpoint": {
+            "browseEndpoint": {
+              "browseId": "UCCyZBc2s46o1VY5pdxPFG5Q",
+              "browseEndpointContextSupportedConfigs": {
+                "browseEndpointContextMusicConfig": {
+                  "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "subtitle": {
+      "runs": [
+        {
+          "text": "Artist"
+        },
+        {
+          "text": " • "
+        },
+        {
+          "text": "571K monthly audience"
+        }
+      ]
+    },
+    "contents": [
+      {
+        "musicResponsiveListItemRenderer": {
+          "playlistItemData": {
+            "videoId": "cghVIHPyUsc"
+          },
+          "flexColumns": [
+            {
+              "musicResponsiveListItemFlexColumnRenderer": {
+                "text": {
+                  "runs": [
+                    {
+                      "text": "想い(Acoustic Ver.) - Omoi (Acoustic Ver.)",
+                      "navigationEndpoint": {
+                        "watchEndpoint": {
+                          "videoId": "cghVIHPyUsc"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "musicResponsiveListItemFlexColumnRenderer": {
+                "text": {
+                  "runs": [
+                    {
+                      "text": "Song"
+                    },
+                    {
+                      "text": " • "
+                    },
+                    {
+                      "text": "3:45"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "musicResponsiveListItemFlexColumnRenderer": {
+                "text": {
+                  "runs": [
+                    {
+                      "text": "663K plays"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "musicResponsiveListItemRenderer": {
+          "playlistItemData": {
+            "videoId": "YIDa2J1vkDc"
+          },
+          "flexColumns": [
+            {
+              "musicResponsiveListItemFlexColumnRenderer": {
+                "text": {
+                  "runs": [
+                    {
+                      "text": "きれいなものだけ (feat. くじら)",
+                      "navigationEndpoint": {
+                        "watchEndpoint": {
+                          "videoId": "YIDa2J1vkDc",
+                          "playerParams": "0gcJCTcC0OBS9m0t"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "musicResponsiveListItemFlexColumnRenderer": {
+                "text": {
+                  "runs": [
+                    {
+                      "text": "Song"
+                    },
+                    {
+                      "text": " • "
+                    },
+                    {
+                      "text": "2:40"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "musicResponsiveListItemFlexColumnRenderer": {
+                "text": {
+                  "runs": [
+                    {
+                      "text": "1.3M plays"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "musicResponsiveListItemRenderer": {
+          "playlistItemData": {
+            "videoId": "jAZ3zk2XZ8s"
+          },
+          "flexColumns": [
+            {
+              "musicResponsiveListItemFlexColumnRenderer": {
+                "text": {
+                  "runs": [
+                    {
+                      "text": "Q&A - Q and A",
+                      "navigationEndpoint": {
+                        "watchEndpoint": {
+                          "videoId": "jAZ3zk2XZ8s"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "musicResponsiveListItemFlexColumnRenderer": {
+                "text": {
+                  "runs": [
+                    {
+                      "text": "Song"
+                    },
+                    {
+                      "text": " • "
+                    },
+                    {
+                      "text": "2:59"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "musicResponsiveListItemFlexColumnRenderer": {
+                "text": {
+                  "runs": [
+                    {
+                      "text": "752K plays"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

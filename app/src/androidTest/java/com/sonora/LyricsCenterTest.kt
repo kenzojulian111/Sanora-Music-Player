@@ -18,7 +18,44 @@ import org.junit.Test
 class LyricsCenterTest {
     @get:Rule val ui = createComposeRule()
 
-    @Test fun followsTheCenterOfTheLyricAndItsReading() {
+    @Test fun plainLyricsAllowSelectionAndPreviewWithoutSeeking() = checkSelection(false)
+
+    @Test fun timedLyricsSeekOnlyOutsideSelection() = checkSelection(true)
+
+    private fun checkSelection(synced: Boolean) {
+        val text = listOf("First line", "Second line", "Third line")
+        val raw = if (synced) text.mapIndexed { i, line -> timedLine(i * 2000L, line) }.joinToString("\n")
+            else text.joinToString("\n")
+        val song = Track("selection-$synced", "", "Selection test", "Artist", "Album", 60000, "audio/flac", null,
+            lyrics = raw)
+        val seeks = mutableListOf<Long>()
+        ui.setContent { SonoraTheme {
+            NowPlayingScreen(PlaybackState(currentId = song.id, title = song.title, durationMs = 60000), song,
+                AudioSignalPathDiagnostics(), false, {}, {}, rememberPlayerMotion(true) {},
+                {}, { seeks.add(it) }, {}, {}, {}, {}, {}, {}, emptyList())
+        } }
+        ui.onNodeWithContentDescription("Synchronized lyrics").performScrollTo().performClick()
+        ui.waitUntil(15000) { ui.onAllNodesWithText(text.first()).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText(text.first()).performTouchInput { longClick() }
+        ui.onNodeWithText("Select lyrics").assertIsDisplayed()
+        ui.onNodeWithText("1/6 selected").assertIsDisplayed()
+        ui.onNodeWithText(text[1]).performClick()
+        ui.onNodeWithText("2/6 selected").assertIsDisplayed()
+        ui.onNodeWithText("Continue").assertIsEnabled().performClick()
+        ui.onNodeWithText("Lyrics card preview").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Back to selection").performClick()
+        ui.onNodeWithText(text.first()).performClick()
+        ui.onNodeWithText(text[1]).performClick()
+        ui.onNodeWithText("Continue").assertIsNotEnabled()
+        ui.onNodeWithContentDescription("Cancel selection").performClick()
+        ui.runOnIdle { assertEquals(emptyList<Long>(), seeks) }
+        if (synced) {
+            ui.onNodeWithText(text[1]).performClick()
+            ui.runOnIdle { assertEquals(listOf(2000L), seeks) }
+        }
+    }
+
+    @Test fun anchorsTheLyricAndItsReadingInTheVisibleViewport() {
         val japanese = "私はネコ"
         val reading = "watashi wa neko"
         val song = Track("center-lyrics", "", "Centered lyrics", "Artist", "Album", 60000, "audio/flac", null,
@@ -37,28 +74,29 @@ class LyricsCenterTest {
             ui.onNodeWithText(song.title).performClick()
             repeat(2) { if (mode() != target) toggle.performClick() }
         }
-        fun centered(text: String, secondary: String = text) {
+        fun anchored(text: String, secondary: String = text) {
             ui.waitUntil(15000) { ui.onAllNodesWithText(secondary).fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithText(text).assertIsSelected()
             val list = ui.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText(text)))
             val top = ui.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
             val bottom = ui.onNodeWithText(secondary, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.bottom
-            assertEquals(text, list.fetchSemanticsNode().boundsInRoot.center.y, (top + bottom) / 2f, 3f)
+            val viewport = list.fetchSemanticsNode().boundsInRoot
+            assertEquals(text, viewport.top + .31f * viewport.height, (top + bottom) / 2f, 3f)
         }
         val initialMode = mode()
         try {
             switchTo("Original")
-            centered(japanese)
+            anchored(japanese)
             switchTo("Romaji")
-            centered(japanese, reading)
+            anchored(japanese, reading)
             ui.mainClock.advanceTimeBy(4000)
-            centered(japanese, reading)
+            anchored(japanese, reading)
             ui.onNodeWithText("Line 16").performClick()
-            centered("Line 16")
+            anchored("Line 16")
             ui.runOnIdle { reduced.value = true; position.value = 0L }
-            centered("Line 0")
+            anchored("Line 0")
             ui.runOnIdle { position.value = 58000L }
-            centered("Line 29")
+            anchored("Line 29")
         } finally {
             switchTo(initialMode)
         }

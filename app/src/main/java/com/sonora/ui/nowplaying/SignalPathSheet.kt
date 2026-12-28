@@ -1,5 +1,7 @@
 package com.sonora.ui.nowplaying
 
+import com.sonora.ui.glass.*
+
 import androidx.compose.ui.res.stringResource
 import com.sonora.R
 import androidx.compose.foundation.Canvas
@@ -27,7 +29,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
-import com.sonora.ui.components.liquidGlass
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -89,11 +90,9 @@ fun AudioOutputSheet(signal: AudioSignalPathDiagnostics, onBackend: (OutputBacke
         BitPerfectEvidence.SYSTEM_REPORTED -> "System-reported"
         BitPerfectEvidence.UNVERIFIED -> "Unverified"
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Color.Transparent, contentColor = Color.White, dragHandle = null,
-        scrimColor = Color.Black.copy(alpha = .45f), tonalElevation = 0.dp) {
+    GlassModalSheet(onDismiss, showHandle = false) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 8.dp)
-            .liquidGlass(RoundedCornerShape(28.dp), Color(0xEF242427)).padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Spacer(Modifier.width(36.dp).height(4.dp).background(Color.White.copy(.35f), CircleShape).align(Alignment.CenterHorizontally))
             Text("Audio Output", Modifier.padding(top = 12.dp), style = headingStyle)
@@ -138,11 +137,9 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, onBackend: (OutputBacken
         SquigEqualizerSheet(signal) { studio.value=false }
         return
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Color.Transparent, contentColor = Color.White, dragHandle = null,
-        scrimColor = Color.Black.copy(alpha = .45f), tonalElevation = 0.dp) {
+    GlassModalSheet(onDismiss, showHandle = false) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(.86f).padding(horizontal = 22.dp, vertical = 8.dp)
-            .liquidGlass(RoundedCornerShape(28.dp), Color(0xEF242427)).padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 18.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.width(36.dp).height(4.dp).background(Color.White.copy(.35f), CircleShape))
             Text("Audio Pipeline", Modifier.padding(top = 12.dp), style = headingStyle)

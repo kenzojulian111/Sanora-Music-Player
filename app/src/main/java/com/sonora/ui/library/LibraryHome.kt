@@ -1,8 +1,12 @@
 ﻿package com.sonora.ui.library
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -16,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -23,10 +28,6 @@ import com.sonora.data.Track
 import com.sonora.data.DownloadTracker
 import com.sonora.player.LibraryState
 import com.sonora.ui.*
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
@@ -34,10 +35,16 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.sonora.ui.nowplaying.PlayerArtwork
+import com.sonora.ui.glass.LiquidGlassTier
+import com.sonora.ui.glass.SonoraGlassBackdrop
+import com.sonora.ui.glass.SonoraLiquidGlassSurface
 import com.sonora.ui.LocalDockClearance
 import com.sonora.ui.theme.LocalPureAmoled
 import com.sonora.ui.theme.LocalReducedEffects
+import com.sonora.ui.theme.SonoraMotion
 import com.sonora.ui.theme.SonoraTokens
+import com.sonora.ui.theme.rememberReduceMotionEnabled
+import com.sonora.ui.theme.sonoraPressScale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -45,7 +52,7 @@ fun LibraryHome(
     library: LibraryState, onSection: (Int) -> Unit, onLiked: () -> Unit,
     onPlaylist: (String) -> Unit, onCreate: () -> Unit, onShowAll: () -> Unit,
     onImportedPlay: (Track) -> Unit,
-    onHistory: () -> Unit, onProfile: () -> Unit, profileName: String = "Local Listener", profileAvatar: String? = null,
+    onHistory: () -> Unit, onProfile: (androidx.compose.ui.geometry.Rect?) -> Unit, profileName: String = "Local Listener", profileAvatar: String? = null,
     ytm: com.sonora.player.YtmLibraryUiState = com.sonora.player.YtmLibraryUiState(),
     onYtm: (String) -> Unit = {}, onRefreshYtm: () -> Unit = {}, onLegacy: (String) -> Unit = {},
     profileHandle: String? = null,
@@ -82,8 +89,18 @@ fun LibraryHome(
     val pureAmoled = LocalPureAmoled.current
     val reducedEffects = LocalReducedEffects.current
     androidx.compose.material3.pulltorefresh.PullToRefreshBox(ytm.loading, onRefreshYtm, Modifier.fillMaxSize()) {
-    Box(Modifier.fillMaxSize()) {
-     if (!pureAmoled && !reducedEffects) Box(Modifier.fillMaxSize().background(Brush.radialGradient(listOf(bloomColor.copy(alpha = .10f), Color.Transparent), center = Offset(x = 900f, y = 0f), radius = 900f)))
+    SonoraGlassBackdrop(bloomColor.takeUnless { pureAmoled }, wash = {
+        if (!pureAmoled && !reducedEffects) {
+            Crossfade(bloomColor, Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
+                tween(SonoraMotion.Ambient, easing = SonoraMotion.EmphasizedInOut), label = "Library bloom") { color ->
+                Box(Modifier.fillMaxSize().drawWithCache {
+                    val light = Brush.radialGradient(listOf(color.copy(alpha = .10f), Color.Transparent),
+                        center = Offset(size.width * .9f, 0f), radius = size.width.coerceAtLeast(1f))
+                    onDrawBehind { drawRect(light) }
+                })
+            }
+        }
+    }) {
     LazyColumn(
         Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = LocalDockClearance.current),
         verticalArrangement = Arrangement.spacedBy(28.dp),
@@ -94,13 +111,9 @@ fun LibraryHome(
                     Text(profileName.takeIf { it.isNotBlank() && it != "null" } ?: "Local Listener", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("Library", style = MaterialTheme.typography.headlineLarge)
                 }
-                GlassSurface {
-                    Row(Modifier.padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                        SymbolButton(Symbol.History, "Listening history", onHistory)
-                        IconButton(onProfile) {
-                            ProfileAvatar(profileAvatar, Modifier.size(30.dp))
-                        }
-                    }
+                LibraryGlassActions {
+                    SymbolButton(Symbol.History, "Listening history", onHistory)
+                    com.sonora.ui.profile.ProfileTrigger(profileAvatar, 30.dp, onProfile)
                 }
             }
         }
@@ -111,13 +124,9 @@ fun LibraryHome(
             Column(Modifier.padding(horizontal = 24.dp)) {
                 Text("On your device", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(12.dp))
-                listOf(3 to "Local folders", 5 to "Downloads", 0 to "All tracks", 1 to "Albums", 2 to "Artists", 4 to "CUE albums").forEachIndexed { index, (section, label) ->
+                listOf(3 to "Local folders", 5 to "Downloads", 0 to "All tracks", 1 to "Albums", 2 to "Artists", 4 to "CUE albums").forEach { (section, label) ->
                     val isDownloads = section == 5
-                    AnimatedVisibility(
-                        visible = true,
-                        enter = expandVertically(animationSpec = tween(300, delayMillis = index * 50))
-                            + fadeIn(animationSpec = tween(200, delayMillis = index * 50))
-                    ) {
+                    Column {
                         val tracker = if (isDownloads) remember(context) { DownloadTracker.get(context) } else null
                         val count = if (tracker != null) tracker.completed.collectAsStateWithLifecycle(0).value else counts[section]
                         val progress = tracker?.activeProgress?.collectAsStateWithLifecycle(null)?.value
@@ -153,7 +162,9 @@ fun LibraryHome(
             Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Made by you", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 TextButton(onShowAll) { Text("Show all", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                SymbolButton(Symbol.Plus, "Playlist actions", onCreate)
+                SonoraLiquidGlassSurface(tier = LiquidGlassTier.CHROME) {
+                    SymbolButton(Symbol.Plus, "Playlist actions", onCreate)
+                }
             }
             ytm.error?.let { Text(it, Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = Color(0xFFE3C57E)) }
             LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -164,8 +175,10 @@ fun LibraryHome(
                     YtmPlaylistCard(playlist, { onYtm(playlist.browseId) }, Modifier.width(156.dp))
                 }
                 items(playlists, key = { it.id }) { playlist ->
+                    val tile = Modifier.width(156.dp)
                     PlaylistCard(playlist.name, library.playlistSongs(playlist.id), { onPlaylist(playlist.id) },
-                        Modifier.width(156.dp).animateItem(), pinned = playlist.pinned, coverUrl = playlist.coverUrl, origin = playlist.origin,
+                        if (rememberReduceMotionEnabled()) tile else tile.animateItem(),
+                        pinned = playlist.pinned, coverUrl = playlist.coverUrl, origin = playlist.origin,
                         onLongClick = if (playlist.origin == null) ({ pendingDelete = playlist.id to playlist.name }) else null)
                 }
                 items(legacy, key = { "legacy:" + it.playlistId }) { playlist ->
@@ -173,7 +186,7 @@ fun LibraryHome(
                         coverUrl = playlist.coverUrl, origin = "Imported from Spotify", countOverride = playlist.trackCount)
                 }
                 item {
-                    Column(Modifier.width(156.dp).clickable(onClick = onCreate), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Column(Modifier.width(156.dp).playlistPress(onCreate), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                         GlassSurface(Modifier.fillMaxWidth().aspectRatio(1f), shape = RoundedCornerShape(12.dp)) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Glyph(Symbol.Plus, Modifier.size(32.dp)) }
                         }
@@ -196,8 +209,15 @@ internal fun LibraryState.playlistSongs(id: String): List<Track> = remember(id, 
 
 
 @Composable
+internal fun Modifier.playlistPress(onClick: () -> Unit, onLongClick: (() -> Unit)? = null): Modifier {
+    val press = remember { MutableInteractionSource() }
+    return sonoraPressScale(press, .975f)
+        .combinedClickable(press, LocalIndication.current, onClick = onClick, onLongClick = onLongClick)
+}
+
+@Composable
 fun PlaylistCard(name: String, tracks: List<Track>, onClick: () -> Unit, modifier: Modifier = Modifier, liked: Boolean = false, pinned: Boolean = false, countOverride: Int? = null, coverUrl: String? = null, origin: String? = null, subtitleOverride: String? = null, onLongClick: (() -> Unit)? = null) {
-    Column(modifier.then(if (onLongClick == null) Modifier.clickable(onClick = onClick) else Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+    Column(modifier.playlistPress(onClick, onLongClick), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF211C24))) {
             if (coverUrl != null) coil.compose.AsyncImage(rememberLibraryArtwork(coverUrl, CoverSize.Card), null,
                 Modifier.fillMaxSize(), contentScale = ContentScale.Crop)

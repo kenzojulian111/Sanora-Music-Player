@@ -2,6 +2,7 @@
 
 import androidx.compose.ui.res.stringResource
 import com.sonora.R
+import com.sonora.ui.components.FloatingMenuState
 import android.content.Context
 import com.sonora.player.PlayerTheme
 import com.sonora.player.OfflineShuffleMode
@@ -38,17 +39,20 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.selected
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.sonora.ui.components.liquidGlass
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -77,9 +81,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import com.sonora.ui.theme.LocalReducedEffects
 import com.sonora.ui.theme.MotionTokens
-import com.sonora.ui.theme.LocalPersistentLyricsControls
+import com.sonora.ui.theme.rememberReduceMotionEnabled
+import com.sonora.ui.theme.SonoraTokens
+import com.sonora.ui.glass.LiquidGlassTier
+import com.sonora.ui.glass.SonoraLiquidGlassSurface
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -97,23 +103,67 @@ import com.sonora.ui.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 
 internal data class QueueRowEntry(val key: String, val track: Track)
 
 @Composable
+private fun LyricSelectionHeader(selection: LyricSelectionState) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        SonoraLiquidGlassSurface(tier = LiquidGlassTier.LENS) {
+            SymbolButton(Symbol.Close, stringResource(R.string.lyric_cancel), selection::cancel)
+        }
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.lyric_select), style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold, color = Color.White)
+            Text(stringResource(R.string.lyric_selected, selection.count, MAX_LYRIC_SELECTION),
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                color = SonoraTokens.Accent)
+        }
+    }
+}
+
+/** Keep asynchronous tokenization away from the measured lyric and reading pair. */
+@Composable
+private fun LyricReadingTools(
+    lyrics: List<LyricLine>, activeLine: Int, mode: String, state: LazyListState, muted: Color, edit: (String) -> Unit,
+) {
+    val index = if (activeLine in lyrics.indices) activeLine else state.firstVisibleItemIndex
+    val text = lyrics.getOrNull(index)?.text.orEmpty()
+    val words by key(text) {
+        produceState(emptyList<String>()) {
+            value = withContext(Dispatchers.Default) { JapaneseRomajiConverter.tokens(text).distinct() }
+        }
+    }
+    Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.readings_help, mode), modifier = Modifier.weight(1f),
+            color = muted, style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (words.isNotEmpty()) key(text) {
+            LazyRow(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                itemsIndexed(words, key = { _, word -> word }) { _, word ->
+                    Text(word, Modifier.clip(RoundedCornerShape(12.dp))
+                        .combinedClickable(onClick = { edit(word) }, onLongClick = { edit(word) })
+                        .padding(12.dp), color = SonoraTokens.Accent)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun QueueCanvas(
- p: PlaybackState,track: Track?,queueTracks: List<Track>,liked: Boolean,onFavorite: ()->Unit,onMore: ()->Unit,trackMenu: @Composable () -> Unit,
+ p: PlaybackState,track: Track?,queueTracks: List<Track>,liked: Boolean,onFavorite: ()->Unit,menu: FloatingMenuState,
  onSeek: (Long)->Unit,onToggle: ()->Unit,onPrevious: ()->Unit,onNext: ()->Unit,onShuffle: ()->Unit,onRepeat: ()->Unit,
  onQueue: (Int)->Unit,onMoveQueue: (Int,Int)->Unit,autoPlay: Boolean,onAutoPlay: (Boolean)->Unit,
  onLyrics: ()->Unit,onCloseQueue: ()->Unit,white: Color,muted: Color,headerDrag: Modifier,
  lyrics: List<LyricLine>?,activeLine: Int,positionMs: () -> Long,onInnerListAtTop:(Boolean)->Unit,outputName: String,
  data: OfflineLyrics,mode:String,onRomaji: ()->Unit,onEdit:(String)->Unit,onProviders: ()->Unit,autoHideSuspended: Boolean,offlineShuffleMode: OfflineShuffleMode,
- offsetMs: Long = 0L, lyricCredit: String? = null,
+ selection: LyricSelectionState, offsetMs: Long = 0L, lyricCredit: String? = null,
 ) {
  val session by PlaybackRuntime.session.collectAsStateWithLifecycle()
  val shuffled = session?.shuffleEnabled?.collectAsStateWithLifecycle()?.value ?: p.shuffle
@@ -130,7 +180,8 @@ internal fun QueueCanvas(
  var preview by remember(baseEntries, firstUpcoming, p.currentId) { mutableStateOf<List<QueueRowEntry>?>(null) }
  val queueEntries = preview ?: baseEntries
  val localTracks = if (lyrics == null) remember(queueTracks) { queueTracks.associateBy { it.id } } else emptyMap()
- val listState=key(p.currentId, firstUpcoming, lyrics, lyrics == null && shuffled) { rememberLazyListState() }
+ val selectingLyrics = lyrics != null && selection.selecting
+ val listState=key(p.currentId, if (lyrics == null) firstUpcoming else 0, lyrics, lyrics == null && shuffled) { rememberLazyListState() }
  LaunchedEffect(listState) {
   // An empty or non-scrolling list shouldn't hand touches to the player.
   snapshotFlow { !listState.canScrollBackward && listState.canScrollForward }.collect(onInnerListAtTop)
@@ -144,28 +195,29 @@ internal fun QueueCanvas(
  var touching by remember(listState) { mutableStateOf(false) }
  var touched by remember(listState) { mutableIntStateOf(0) }
  // Frame-rate adaptation must not turn an in-flight lyric glide into a jump.
- val reduced = LocalPersistentLyricsControls.current
- val visible = rememberPlaybackVisible()
+ val reduced = rememberReduceMotionEnabled()
+ val visible = rememberPlaybackVisible() && com.sonora.ui.theme.LocalMotionActive.current
+ val visibleHeight = remember(listState) { mutableIntStateOf(0) }
+ val visibleItems by rememberVisibleLyrics(listState, visibleHeight)
  val lyricPosition = remember(positionMs, offsetMs) {
   { effectiveLyricsPositionMs(positionMs(), offsetMs) }
  }
  val activeLyric = lyrics?.getOrNull(activeLine)
- val lyricsFrameClock = if (activeLyric?.hasTrueWordSync == true && visible && !reduced) {
-  val item = activeLine + if (mode == "Original") 0 else 1
-  val needsFrames by remember(listState, item, activeLyric, lyricPosition) {
+ val lyricsFrameClock = if (activeLyric?.hasTrueWordSync == true && visible && !reduced && !selectingLyrics) {
+  val needsFrames by remember(listState, activeLine, activeLyric, lyricPosition) {
    derivedStateOf(structuralEqualityPolicy()) {
     val words = activeLyric.wordTimings
     val now = lyricPosition()
     words.isNotEmpty() && now >= words.first().startMs && now < words.last().endMs &&
-     listState.layoutInfo.visibleItemsInfo.any { it.index == item }
+     activeLine in visibleItems
    }
   }
   key(offsetMs) { rememberLyricsFrameClock(p.currentId, lyricPosition, p.playing && !p.buffering && needsFrames) }
  } else null
  val manualScrollActive = manuallyScrolling || (!following && listState.isScrollInProgress)
- LaunchedEffect(touched, autoHideSuspended, touching, manuallyScrolling, manualScrollActive, reduced, lyrics, p.playing, visible) {
+ LaunchedEffect(touched, autoHideSuspended, touching, manualScrollActive, reduced, lyrics, p.playing, visible, selectingLyrics, following) {
   if (!visible) return@LaunchedEffect
-  if (lyrics != null && (!p.playing || reduced || lyrics.isEmpty())) {
+  if (lyrics != null && (!p.playing || reduced || lyrics.isEmpty() || selectingLyrics || !following)) {
    focused = false
    dockVisible = true
    return@LaunchedEffect
@@ -187,13 +239,13 @@ internal fun QueueCanvas(
  }
  val romanized = if (mode!="Original") data.romanized else emptyMap()
  val density = LocalDensity.current
- val scrollControl = remember(listState, density) {
+ val scrollControl = remember(listState, density, selection) {
   object : NestedScrollConnection {
    var travel = 0f
    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
     if (source != NestedScrollSource.UserInput) return Offset.Zero
      if (consumed.y != 0f) {
-      following = false
+      if (lyrics != null && !selection.selecting) following = false
       if (focused) showControls()
      }
     val delta = consumed.y + available.y.coerceAtLeast(0f)
@@ -210,19 +262,18 @@ internal fun QueueCanvas(
    }
   }
  }
- LaunchedEffect(listState) {
+ LaunchedEffect(listState, scrollControl) {
   // A bigger viewport can itself reach the start of a short list. Only a gesture should reveal the dock.
   snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
    if (!scrolling) scrollControl.travel = 0f
   }
  }
- val stagger = remember(listState) { LyricsStagger() }
- LaunchedEffect(listState) {
-  snapshotFlow { listState.isScrollInProgress to following }.collectLatest { (scrolling, isFollowing) ->
-   if (!scrolling && !isFollowing && data.synced) {
-    kotlinx.coroutines.delay(2500)
-    if (!listState.isScrollInProgress && !following) following = true
-   }
+ val resume = resumeLyricsAfterIdle(lyrics != null && data.synced, visible, following,
+  manualScrollActive || touching, selectingLyrics, autoHideSuspended)
+ LaunchedEffect(listState, resume, touched) {
+  if (resume) {
+   delay(LYRIC_IDLE_MS)
+   if (!listState.isScrollInProgress && !touching && !selection.selecting) following = true
   }
  }
  val latestOnMove by rememberUpdatedState(onMoveQueue)
@@ -266,25 +317,25 @@ internal fun QueueCanvas(
    }
   }
  }
- val watchTouches = if (lyrics == null) Modifier else Modifier.then(
+ val watchTouches = if (lyrics == null || selectingLyrics) Modifier else Modifier.then(
   if (focused) Modifier.semantics { onClick("Show lyrics controls") { showControls();true } } else Modifier
  ).pointerInput(listState) {
   awaitEachGesture {
-   val down = awaitFirstDown(requireUnconsumed=false, pass=PointerEventPass.Initial)
-   // The first tap dismisses focus mode; it must not also seek the line underneath.
-   if (focused) down.consume()
-   showControls()
+   awaitFirstDown(requireUnconsumed=false, pass=PointerEventPass.Initial)
+   // Leave the first down available for a long press even when controls are hidden.
+   val wake = focused
+   if (!wake) showControls()
    touching=true
    try {
     while (awaitPointerEvent(PointerEventPass.Final).changes.any { it.pressed }) Unit
    } finally {
+    if (wake) showControls()
     touching=false
     touched++
    }
   }
  }
   var lyricsHeight by remember { mutableIntStateOf(0) }
-  val visibleHeight = remember { mutableIntStateOf(0) }
   val readability = if (lyrics == null) Modifier else Modifier.drawWithCache {
    val shade = Brush.verticalGradient(
     0f to Color.Black.copy(alpha=.60f), .44f to Color.Black.copy(alpha=.55f),
@@ -294,6 +345,7 @@ internal fun QueueCanvas(
   }
   Column(Modifier.fillMaxSize().then(readability).then(watchTouches).topChromeInsets().navigationBarsPadding().padding(horizontal=20.dp).padding(bottom=12.dp)
    .onSizeChanged { if (lyrics != null) lyricsHeight = it.height - with(density) { 24.dp.roundToPx() } }) {
+  if (selectingLyrics) LyricSelectionHeader(selection) else {
   Box(Modifier.fillMaxWidth().height(24.dp).then(headerDrag).semantics {
    contentDescription = "Drag player down"
   },contentAlignment=Alignment.Center) {
@@ -306,7 +358,10 @@ internal fun QueueCanvas(
   ) {
   Column {
   Row(Modifier.fillMaxWidth().then(headerDrag).clickable(onClickLabel="Show playback controls") { showControls();following=true }.padding(bottom=17.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(11.dp)) {
-   CoverArt(track,Modifier.size(46.dp),cornerRadius=11.dp, pixels=128)
+   Box {
+    CoverArt(track,Modifier.size(46.dp),cornerRadius=11.dp, pixels=128)
+    com.sonora.ui.theme.MiniEqualizer(Modifier.align(Alignment.Center), p.playing && !p.buffering)
+   }
    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
      var queueTitleOverflow by remember(p.title) { mutableStateOf(false) }
      Text(p.title,Modifier.then(if(queueTitleOverflow) Modifier.textRightEdgeFade() else Modifier),maxLines=1,
@@ -320,10 +375,9 @@ internal fun QueueCanvas(
     exit = fadeOut(tween(130)) + scaleOut(tween(130), targetScale = .92f),
    ) {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-     Surface(shape=CircleShape,color=Color.Transparent,modifier=Modifier.frostedCircle()) {CompositionLocalProvider(LocalContentColor provides if(liked) Color(0xFFE3C57E) else white) {SymbolButton(Symbol.Star,"Favorite current track",onFavorite)}}
-     Box {
-      Surface(shape=CircleShape,color=Color.Transparent,modifier=Modifier.frostedCircle()) {SymbolButton(Symbol.More,"Track options",onMore)}
-      trackMenu()
+      SonoraLiquidGlassSurface(tier = LiquidGlassTier.LENS) {CompositionLocalProvider(LocalContentColor provides if(liked) SonoraTokens.Accent else white) {SymbolButton(Symbol.Star,"Favorite current track",onFavorite)}}
+     PlayerMenuAnchor(menu) { show ->
+       SonoraLiquidGlassSurface(tier = LiquidGlassTier.LENS) {SymbolButton(Symbol.More,stringResource(R.string.menu_track_options),show)}
      }
     }
    }
@@ -345,6 +399,7 @@ internal fun QueueCanvas(
   }
   }
   }
+  }
   if (lyrics != null && lyrics.isEmpty()) {
    Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement=Arrangement.Center,
     horizontalAlignment=Alignment.CenterHorizontally) {
@@ -363,83 +418,90 @@ internal fun QueueCanvas(
     }
    }
    val focusedIndex = if (tappedFocus >= 0) tappedFocus else activeLine
-   val showReadings = mode != "Original"
-   val firstLyricItem = if (showReadings) 1 else 0 // The reading hint is a separate list item.
-   var editRowHeight by remember(listState, mode, activeLine) { mutableIntStateOf(0) }
-   LaunchedEffect(listState, following, focusedIndex, activeLine, mode, reduced, visible) {
-    if (!visible || !following || !data.synced || focusedIndex !in lyrics.indices) return@LaunchedEffect
-    val itemIndex = firstLyricItem + focusedIndex
-    val gap = lyrics.getOrNull(focusedIndex + 1)?.let { it.timeMs - lyrics[focusedIndex].timeMs } ?: 1000L
-    if (listState.layoutInfo.visibleItemsInfo.none { it.index == itemIndex }) listState.scrollToItem(itemIndex)
-    // Center the measured lyric and its reading together. The edit chips above them
-    // are part of the same list item and can appear after tokenization completes.
-    snapshotFlow {
-     val info = listState.layoutInfo
-     val row = info.visibleItemsInfo.firstOrNull { it.index == itemIndex } ?: return@snapshotFlow null
-     val toolsHeight = if (focusedIndex == activeLine) editRowHeight else 0
-     (info.viewportStartOffset + info.viewportEndOffset - row.size - toolsHeight) / 2
-    }.collectLatest { offset ->
-     if (offset == null) return@collectLatest
-     if (reduced) listState.scrollToItem(itemIndex, -offset)
-     else stagger.follow(listState, itemIndex, (gap * .75).toInt().coerceIn(150, 580), offset)
-    }
+   val follower = remember(listState) { LyricFollower() }
+   val target = focusedIndex.takeIf {
+    visible && following && !manuallyScrolling && !selectingLyrics && !autoHideSuspended &&
+     data.synced && it in lyrics.indices
    }
-   // During focus changes keep the same measured rows and move their reading anchor.
+   LaunchedEffect(follower, target, reduced, romanized) {
+    if (target != null) follower.follow(listState, target, reduced)
+   }
+   // Measure a stable list behind the dock. Moving its origin by the same fraction
+   // as the lyric anchor keeps the active pair at 31% of the visible viewport.
    val pinned = data.synced && lyricsHeight > 0
    val fullHeight = if (pinned) with(density) { lyricsHeight.toDp() } else maxHeight
-   val anchor = if(data.synced) fullHeight / 2 else 24.dp
+   val anchor = if (data.synced) fullHeight * LYRIC_ANCHOR else 24.dp
    val viewport = if (!pinned) Modifier else Modifier.layout { measurable, constraints ->
     val height = maxOf(lyricsHeight, constraints.maxHeight)
     val child = measurable.measure(constraints.copy(minHeight=height, maxHeight=height))
     layout(child.width, constraints.maxHeight) {
-      child.placeRelative(0, (constraints.maxHeight - height) / 2)
+      child.placeRelative(0, ((constraints.maxHeight - height) * LYRIC_ANCHOR).roundToInt())
     }
    }
-   // Row alpha handles the edge fade without a list-sized offscreen target.
+   val blur = rememberLyricBlur(visible)
+   val haptic = LocalHapticFeedback.current
+   var rejected by remember(selection, selectingLyrics) { mutableIntStateOf(0) }
+   LaunchedEffect(rejected) {
+    if (rejected != 0) {
+     delay(1800)
+     rejected = 0
+    }
+   }
    LazyColumn(state=listState, modifier=Modifier.fillMaxSize().then(viewport).nestedScroll(scrollControl),
-    // Symmetric padding: with top == bottom == anchor, the focused row can
-    // actually reach the viewport centre. The previous bottom value
-    // (fullHeight - anchor) collapsed to 0 when pinned, stranding the
-    // active line near the top instead of the middle.
-    contentPadding=PaddingValues(top=anchor,bottom=if(data.synced) anchor else 84.dp),
+    contentPadding=PaddingValues(top=anchor, bottom=if(data.synced) fullHeight - anchor else 84.dp),
     verticalArrangement=Arrangement.spacedBy(10.dp)) {
-    if(showReadings) item(key="readings", contentType="hint") { Text(stringResource(R.string.readings_help, mode),color=muted,style=MaterialTheme.typography.labelSmall) }
-     itemsIndexed(lyrics, key={ index, _ -> index }, contentType={ _, _ -> "lyric" }) { index, line ->
-     val itemIndex = firstLyricItem + index
-     if(showReadings && index==activeLine) {
-      val words by produceState(emptyList<String>(),line.text) { value=withContext(Dispatchers.Default) { JapaneseRomajiConverter.tokens(line.text).distinct() } }
-      Row(Modifier.onSizeChanged { editRowHeight = it.height }.horizontalScroll(rememberScrollState())) {
-       words.forEach { word -> Text(word, Modifier.combinedClickable(onClick={onEdit(word)},onLongClick={onEdit(word)}).padding(10.dp),color=muted) }
+    itemsIndexed(lyrics, key={ index, _ -> index }, contentType={ _, _ -> "lyric" }) { index, line ->
+     SyncedLine(line, lyrics.getOrNull(index+1)?.timeMs, romanized[index], data.synced, index == activeLine,
+      focusedIndex, lyricPosition, if (index == activeLine) lyricsFrameClock else null, index,
+      browsing = manuallyScrolling || !following, visible = visible, blurCache = blur,
+      visibleItems = { visibleItems }, selection = selection, toggle = {
+       when (selection.toggle(index, lyrics)) {
+        LyricToggle.Limit -> {
+         haptic.performHapticFeedback(HapticFeedbackType.Reject)
+         rejected++
+        }
+        LyricToggle.Ignored -> Unit
+        else -> {
+         rejected = 0
+         showControls()
+        }
+       }
+      }) {
+       // A tap waking the dock never seeks, while a hold can still start selection.
+       if (!focused && !selection.selecting) {
+        tappedFocus = index
+        tapFocusAt = android.os.SystemClock.uptimeMillis()
+        val seekTo = lyricSeekPositionMs(line.timeMs, offsetMs, p.durationMs)
+        lyricsFrameClock?.seek(effectiveLyricsPositionMs(seekTo, offsetMs))
+        onSeek(seekTo)
+        following = true
+       }
       }
-     }
-       SyncedLine(line, lyrics.getOrNull(index+1)?.timeMs, romanized[index], data.synced, index==activeLine,
-        index==focusedIndex, lyricPosition, if (index==activeLine) lyricsFrameClock else null, { stagger.lagOf(itemIndex) },
-        listState, itemIndex, index==focusedIndex, browsing = manuallyScrolling || !following,
-        visibleHeightPx = { visibleHeight.intValue }) {
-       tappedFocus = index
-       tapFocusAt = android.os.SystemClock.uptimeMillis()
-      val target = lyricSeekPositionMs(line.timeMs, offsetMs, p.durationMs)
-      lyricsFrameClock?.seek(effectiveLyricsPositionMs(target, offsetMs))
-      onSeek(target)
-      following=true
-     }
     }
    }
-   androidx.compose.animation.AnimatedVisibility(!focused, Modifier.align(Alignment.BottomCenter),
+   if (selectingLyrics) {
+    if (rejected != 0) Text(stringResource(R.string.lyric_max_lines, MAX_LYRIC_SELECTION),
+     Modifier.align(Alignment.BottomCenter).semantics { liveRegion = LiveRegionMode.Polite }
+      .background(Color.Black.copy(.88f), CircleShape)
+      .padding(horizontal=16.dp, vertical=10.dp), color=Color.White, style=MaterialTheme.typography.labelLarge)
+   } else androidx.compose.animation.AnimatedVisibility(!focused, Modifier.align(Alignment.BottomCenter),
     enter=slideInVertically(tween(320, easing=androidx.compose.animation.core.FastOutSlowInEasing)) { it } + fadeIn(tween(280)),
     exit=slideOutVertically(tween(320, easing=androidx.compose.animation.core.FastOutSlowInEasing)) { it } + fadeOut(tween(280)),
    ) {
-    val glass = Modifier.frostedCircle(fill = Color.White.copy(alpha = .12f))
     Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.SpaceBetween, verticalAlignment=Alignment.CenterVertically) {
-     IconButton(onProviders,glass.semantics { contentDescription="Search lyrics or change provider" },
-      colors=IconButtonDefaults.iconButtonColors(contentColor=Color.White)) { Glyph(Symbol.Globe) }
-     if (!following && data.synced) TextButton({following=true;showControls()},glass) {
-      Text("Follow lyrics",color=Color.White)
+     SonoraLiquidGlassSurface(tier = LiquidGlassTier.LENS) {
+      IconButton(onProviders, Modifier.semantics { contentDescription="Search lyrics or change provider" },
+       colors=IconButtonDefaults.iconButtonColors(contentColor=Color.White)) { Glyph(Symbol.Globe) }
      }
-     IconButton(onRomaji,glass.semantics {
-      contentDescription="Japanese reading mode"
-      stateDescription=mode
-     }) { Text("\u6587A",color=Color.White.copy(alpha=if(mode!="Original") 1f else .72f),fontWeight=FontWeight.Bold) }
+     if (!following && data.synced) SonoraLiquidGlassSurface(tier = LiquidGlassTier.LENS) {
+      TextButton({ following = true; showControls() }) { Text("Follow lyrics",color=Color.White) }
+     }
+     SonoraLiquidGlassSurface(tier = LiquidGlassTier.LENS) {
+      IconButton(onRomaji, Modifier.semantics {
+       contentDescription="Japanese reading mode"
+       stateDescription=mode
+      }) { Text("\u6587A",color=Color.White.copy(alpha=if(mode!="Original") 1f else .72f),fontWeight=FontWeight.Bold) }
+     }
     }
    }
   } else if(upcoming.isEmpty()) {
@@ -507,7 +569,14 @@ internal fun QueueCanvas(
    }
   }
   // The weighted list already slides the dock as its height changes.
-  AnimatedVisibility(dockVisible && !focused,
+  if (selectingLyrics) {
+   Button(onClick = { selection.preview = true },
+    enabled = selection.count > 0 && !selection.preview,
+    colors = ButtonDefaults.buttonColors(containerColor = SonoraTokens.Accent, contentColor = Color.Black),
+    modifier = Modifier.fillMaxWidth().padding(top = 14.dp).heightIn(min = 52.dp)) {
+    Text(stringResource(R.string.lyric_continue), fontWeight = FontWeight.Bold)
+   }
+  } else AnimatedVisibility(dockVisible && !focused,
    enter = expandVertically(if (lyrics == null) spring(.92f, 520f) else tween(330, easing=androidx.compose.animation.core.FastOutSlowInEasing), expandFrom = Alignment.Top) + fadeIn(tween(if(lyrics == null) 150 else 280)),
    exit = shrinkVertically(if (lyrics == null) spring(1f, 820f) else tween(330, easing=androidx.compose.animation.core.FastOutSlowInEasing), shrinkTowards = Alignment.Bottom) + fadeOut(tween(if(lyrics == null) 160 else 280)),
   ) {
@@ -523,18 +592,22 @@ internal fun QueueCanvas(
    if (lyrics == null && data.lines.isNotEmpty()) {
     Text("♪ " + (data.lines.getOrNull(activeLine)?.text ?: "Lyrics"),Modifier.fillMaxWidth().padding(vertical = 12.dp).clickable(onClick=onLyrics),maxLines=1,overflow=TextOverflow.Ellipsis,color=muted)
    }
+   if (!lyrics.isNullOrEmpty() && mode != "Original") {
+    LyricReadingTools(lyrics, activeLine, mode, listState, muted, onEdit)
+   }
    if (!lyrics.isNullOrEmpty()) Text(lyricCredit ?: ("Lyrics by " + data.source.label + if (data.lowConfidence) " · Check match" else ""), Modifier.align(Alignment.CenterHorizontally).clickable(onClick=onProviders), style=MaterialTheme.typography.labelSmall, color=muted, maxLines=1, overflow=TextOverflow.Ellipsis)
    PlayerProgress(p.currentId, p.durationMs, positionMs, onSeek)
    Row(Modifier.fillMaxWidth().padding(vertical=2.dp),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically) {
     SkipButton(Symbol.Previous, onPrevious, 29.dp, Modifier.size(52.dp))
-    IconButton(onToggle,Modifier.size(66.dp).semantics { contentDescription=if(p.playing) "Pause playback" else "Start playback" }) {Glyph(if(p.playing) Symbol.Pause else Symbol.Play,Modifier.size(40.dp))}
+    PlayPauseButton(p.playing, onToggle, Modifier.size(66.dp), 40.dp)
     SkipButton(Symbol.Next, onNext, 29.dp, Modifier.size(52.dp))
    }
    HardwareVolume()
      Column(Modifier.fillMaxWidth(), verticalArrangement=Arrangement.spacedBy(12.dp)) {
       Row(Modifier.fillMaxWidth().height(44.dp),verticalAlignment=Alignment.CenterVertically) {
        PlayerSectionButton(Symbol.Lyrics,"Toggle lyrics",lyrics != null,onLyrics,white)
-       Row(Modifier.weight(1f).padding(horizontal=20.dp).height(44.dp).frostedDeck(),verticalAlignment=Alignment.CenterVertically) {
+       SonoraLiquidGlassSurface(Modifier.weight(1f).padding(horizontal=20.dp).height(44.dp), tier = LiquidGlassTier.LENS) {
+        Row(Modifier.fillMaxSize(),verticalAlignment=Alignment.CenterVertically) {
         PlayerDeckButton(Symbol.Shuffle,"Toggle shuffle",shuffled,onShuffle,Modifier.weight(1f).fillMaxHeight().semantics { selected = shuffled },white)
         Box(Modifier.width(.5.dp).height(24.dp).background(Color.White.copy(alpha=.18f)))
         Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -543,6 +616,7 @@ internal fun QueueCanvas(
         }
         Box(Modifier.width(.5.dp).height(24.dp).background(Color.White.copy(alpha=.18f)))
         PlayerDeckButton(null,if(autoPlay) "Autoplay on" else "Turn autoplay on",autoPlay,{onAutoPlay(!autoPlay)},Modifier.weight(1f).fillMaxHeight(),white)
+        }
        }
        PlayerSectionButton(Symbol.Queue,"Toggle queue",lyrics == null,onCloseQueue,white)
       }

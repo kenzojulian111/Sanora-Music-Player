@@ -1,5 +1,7 @@
 package com.sonora.ui.settings
 
+import com.sonora.ui.glass.*
+
 import androidx.compose.ui.res.stringResource
 import com.sonora.R
 import androidx.compose.foundation.BorderStroke
@@ -80,7 +82,7 @@ internal fun QobuzAccount(onStatusChanged: (ServiceConnectionStatus) -> Unit = {
             colors = ButtonDefaults.outlinedButtonColors(contentColor = qobuzGold),
             contentPadding = PaddingValues(horizontal = 12.dp),
         ) { Text(quality.label + " ▾", style = MaterialTheme.typography.labelMedium) }
-        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+        GlassDropdownMenu(expanded, onDismissRequest = { expanded = false }) {
             QobuzQualityTier.entries.forEach { tier ->
                 DropdownMenuItem(text = { Text(tier.label.replace("/", " bit / ") + " kHz") }, onClick = {
                     account.quality = tier

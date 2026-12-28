@@ -1,5 +1,7 @@
 package com.sonora.ui.update
 
+import com.sonora.ui.glass.*
+
 import com.sonora.R
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.*
@@ -78,9 +80,9 @@ internal fun UpdateCard(
     val blocked = apk != null && apk.digest == null && release.sums == null
     val fallback = apk == null || blocked
     CompositionLocalProvider(LocalContentColor provides Color.White) {
-        Column(Modifier.widthIn(max = 420.dp).fillMaxWidth().heightIn(max = 720.dp)
-            .background(Brush.linearGradient(listOf(Color(0xFF312D28), Color(0xFF18181B), Color(0xFF101014))), shape)
-            .border(1.dp, line, shape).padding(horizontal = 22.dp)) {
+        SonoraLiquidGlassSurface(Modifier.widthIn(max = 420.dp).fillMaxWidth().heightIn(max = 720.dp),
+            shape, LiquidGlassTier.SURFACE, backdrop = null) {
+        Column(Modifier.padding(horizontal = 22.dp)) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 24.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.width(24.dp).height(2.dp).background(gold))
@@ -130,6 +132,7 @@ internal fun UpdateCard(
                     }
                 }
             }
+        }
         }
     }
 }

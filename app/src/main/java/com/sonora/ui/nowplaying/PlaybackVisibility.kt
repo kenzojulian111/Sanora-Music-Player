@@ -18,7 +18,7 @@ internal fun rememberPlaybackVisible(): Boolean {
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val power = remember(context) { context.getSystemService(PowerManager::class.java) }
-    fun visible() = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && power?.isInteractive == true
+    fun visible() = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && power?.isInteractive == true
     var active by remember(lifecycle, power) { mutableStateOf(visible()) }
     DisposableEffect(lifecycle, context) {
         val observer = LifecycleEventObserver { _, _ -> active = visible() }

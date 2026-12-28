@@ -129,6 +129,57 @@ class YtmParserTest {
         assertEquals("abc12345678", sections[0].items.single().videoId)
     }
 
+    @Test fun accountMenuKeepsThePublicHandleSeparateFromTheEmail() {
+        val account = YtmParser.parseAccount(JsonParser.parseString("""{
+            "activeAccountHeaderRenderer": {
+                "accountName": {"simpleText": " Listener "},
+                "channelHandle": {"runs": [{"text":"@"}, {"text":"music"}]},
+                "email": {"simpleText":"private@example.invalid"},
+                "accountPhoto": {"thumbnails":[{"url":"https://img.example/avatar.jpg"}]}
+            }
+        }"""))
+        assertEquals(YtmAccount("Listener", "private@example.invalid", "https://img.example/avatar.jpg", "@music"), account)
+    }
+
+    @Test fun accountMenuReadsSimpleHandleAndHonoursItOverALegacyAlias() {
+        val account = YtmParser.parseAccount(JsonParser.parseString("""{
+            "activeAccountHeaderRenderer": {
+                "accountName": {"runs":[{"text":"Active "}, {"text":"Channel"}]},
+                "channelHandle": {"runs":[], "simpleText":" @channel_now "},
+                "email": {"runs":[{"text":"@legacy"}]}
+            }
+        }"""))
+        assertEquals(YtmAccount("Active Channel", handle = "@channel_now"), account)
+    }
+
+    @Test fun onlyAnExplicitLegacyHandleCanStandInForAMissingChannelHandle() {
+        fun account(email: String) = YtmParser.parseAccount(JsonParser.parseString("""{
+            "activeAccountHeaderRenderer": {
+                "accountName": {"simpleText":"Listener"},
+                "email": {"runs":[{"text":"$email"}]}
+            }
+        }"""))
+        assertEquals(YtmAccount("Listener", handle = "@legacy"), account("@legacy"))
+        assertEquals(YtmAccount("Listener", email = "private@example.invalid"), account("private@example.invalid"))
+        for (invalid in listOf("", "name", "@", "@bad tag", "@private@example.invalid")) {
+            assertEquals("", account(invalid)?.handle)
+        }
+    }
+
+    @Test fun switchingChannelsKeepsEachPhotoAndHandleWithItsOwner() {
+        val channels = YtmParser.parseAccountChannels(JsonParser.parseString("""[
+            {"accountItem":{"accountName":{"simpleText":"One"},"pageId":"one",
+                "channelHandle":{"simpleText":"@one"},
+                "accountPhoto":{"thumbnails":[{"url":"https://example.invalid/one"}]}}},
+            {"accountItem":{"accountName":{"simpleText":"Two"},"pageId":"two",
+                "accountByline":{"simpleText":"private@example.invalid"}}},
+            {"accountItem":{"accountName":{"simpleText":"Three"},"pageId":"three",
+                "accountByline":{"simpleText":"@three"}}}
+        ]"""))
+        assertEquals(listOf("@one", "", "@three"), channels.map { it.handle })
+        assertEquals(listOf("https://example.invalid/one", null, null), channels.map { it.artworkUrl })
+    }
+
     @Test fun accountChannelsNormalizeTokens() {
         val json = """
         {"accountItem": {

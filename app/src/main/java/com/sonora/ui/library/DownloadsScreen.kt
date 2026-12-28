@@ -1,5 +1,7 @@
 package com.sonora.ui.library
 
+import com.sonora.ui.glass.*
+
 import androidx.compose.ui.res.stringResource
 import com.sonora.R
 import androidx.compose.foundation.clickable
@@ -66,7 +68,7 @@ fun DownloadsScreen(
     val visibleJobs = remember(downloads) {
         downloads.values.filter { it.stage != DownloadStage.Completed && it.stage != DownloadStage.Cancelled }
     }
-    if (deleting != null) AlertDialog(onDismissRequest = { deleting = null },
+    if (deleting != null) GlassAlertDialog(onDismissRequest = { deleting = null },
         title = { Text(stringResource(R.string.delete_download)) }, text = { Text(stringResource(R.string.delete_file)) },
         confirmButton = { TextButton({
             val target = deleting ?: return@TextButton
@@ -83,7 +85,7 @@ fun DownloadsScreen(
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 16.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Glyph(Symbol.Back, Modifier.width(24.dp).height(24.dp).clickable(onClick = onBack))
+            LibraryGlassActions { SymbolButton(Symbol.Back, "Back", onBack) }
             Spacer(Modifier.width(12.dp))
             Text("Downloads", Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
@@ -111,8 +113,8 @@ fun DownloadsScreen(
                 item {
                     Text("Completed · " + completedTracks.size, style = MaterialTheme.typography.titleMedium)
                     Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button({ onPlayGroup(completedTracks, false) }, Modifier.weight(1f)) { Text("Play all") }
-                        OutlinedButton({ onPlayGroup(completedTracks, true) }, Modifier.weight(1f)) { Text("Shuffle") }
+                        Button({ onPlayGroup(completedTracks, false) }, Modifier.weight(1f).height(48.dp)) { Text("Play all") }
+                        LibraryShuffleButton(Modifier.weight(1f), enabled = true) { onPlayGroup(completedTracks, true) }
                     }
                 }
                 items(completedTracks, key = { it.uri }) { track ->

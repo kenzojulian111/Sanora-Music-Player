@@ -10,6 +10,65 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlayerMotionTest {
+    @Test fun reducedSheetClampsStaleBoundsAndSettlesAtTheConfiguredFlingSpeed() = runTest {
+        var visible = false
+        val motion = PlayerSheetMotion(this, false) { visible = it }.apply {
+            reduced = true
+            flingThreshold = 400f
+            height = 0f
+            miniCover = Rect(20f, 2000f, 68f, 2048f)
+        }
+        assertEquals(1f, motion.travel, 0f)
+        motion.height = 800f
+        assertEquals(800f, motion.travel, 0f)
+        motion.drag(-40f)
+        motion.release(-400f)
+        assertEquals(0f, motion.progress, 0f)
+        assertFalse(visible)
+        motion.drag(-40f)
+        motion.release(-401f)
+        assertEquals(1f, motion.progress, 0f)
+        assertTrue(visible)
+        motion.drag(40f)
+        motion.release(400f)
+        assertEquals(1f, motion.progress, 0f)
+        motion.drag(40f)
+        motion.release(401f)
+        assertEquals(0f, motion.progress, 0f)
+        assertFalse(visible)
+        assertFalse(motion.catchAnimation())
+        motion.open()
+        assertEquals(1f, motion.progress, 0f)
+        motion.close()
+        assertEquals(0f, motion.progress, 0f)
+    }
+
+    @Test fun directSkipWinsOverQueueOrderOnlyForTheNextChange() {
+        val feedback = SkipFeedback()
+        feedback.request(1, 500L)
+        assertEquals(1, feedback.direction(skipDirection(1, 0, 2), 600L))
+        feedback.clear()
+        assertEquals(-1, feedback.direction(-1, 620L))
+        feedback.request(-1, 800L)
+        assertEquals(-1, feedback.direction(1, 900L))
+        assertEquals(1, feedback.direction(1, 3000L))
+    }
+
+    @Test fun skipDirectionFollowsAdjacentTracksAndQueueWraps() {
+        assertEquals(1, skipDirection(1, 2, 5))
+        assertEquals(-1, skipDirection(2, 1, 5))
+        assertEquals(1, skipDirection(4, 0, 5))
+        assertEquals(-1, skipDirection(0, 4, 5))
+        assertEquals(1, skipDirection(0, 1, 2))
+        assertEquals(-1, skipDirection(1, 0, 2))
+    }
+
+    @Test fun sheetContentWaitsForTheShellAndClampsBeyondItsFadeWindow() {
+        assertEquals(0f, playerFade(.20f, .28f, .94f), 0f)
+        assertEquals(.5f, playerFade(.61f, .28f, .94f), .001f)
+        assertEquals(1f, playerFade(1f, .28f, .94f), 0f)
+    }
+
     @Test fun dragTracksPixelsBetweenDockAndTopEvenWhenDirectionChanges() = runTest {
         var visible = false
         val motion = PlayerSheetMotion(this, false) { visible = it }.apply {

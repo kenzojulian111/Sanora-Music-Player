@@ -1,9 +1,6 @@
 package com.sonora.ui.nowplaying
 
 import android.graphics.Bitmap
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
@@ -165,20 +162,13 @@ internal fun ReelDeck(
     var supplyAngle by rememberSaveable { mutableFloatStateOf(0f) }
     var rollerAngle by rememberSaveable { mutableFloatStateOf(0f) }
 
-    val visible = rememberPlaybackVisible()
-    val speed = animateFloatAsState(
-        targetValue = if (playing) 1f else 0f,
-        animationSpec = tween(if (playing || reduced) 0 else 820, easing = LinearOutSlowInEasing),
-        label = "reel coast",
-    )
-    val spinning by remember { derivedStateOf { speed.value > 0f } }
-    LaunchedEffect(visible, spinning, durationMs) {
-        if (visible && spinning) {
+    val spinning = rememberPlaybackVisible() && com.sonora.ui.theme.rememberLoopEnabled(playing)
+    LaunchedEffect(spinning, durationMs) {
+        if (spinning) {
             var last = withFrameNanos { it }
             while (true) withFrameNanos { now ->
-                val dt = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                val motion = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.05f)
                 last = now
-                val motion = speed.value * dt
                 val p = tapeProgress(currentPosition.value(), durationMs)
                 takeupAngle = (takeupAngle + (34f - 12f * p) * motion) % 360f
                 supplyAngle = (supplyAngle + (22f + 12f * p) * motion) % 360f

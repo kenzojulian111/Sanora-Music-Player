@@ -1,0 +1,60 @@
+{
+  "musicTwoRowItemRenderer": {
+    "title": {
+      "runs": [
+        {
+          "text": "Mellow Pop Classics"
+        }
+      ]
+    },
+    "subtitle": {
+      "runs": [
+        {
+          "text": "Ed Sheeran"
+        },
+        {
+          "text": ", "
+        },
+        {
+          "text": "Avril Lavigne"
+        },
+        {
+          "text": ", "
+        },
+        {
+          "text": "Robbie Williams"
+        },
+        {
+          "text": ", "
+        },
+        {
+          "text": "Lewis Capaldi"
+        }
+      ]
+    },
+    "navigationEndpoint": {
+      "browseEndpoint": {
+        "browseId": "VLRDCLAK5uy_nDL8KeBrUagwyISwNmyEiSfYgz1gVCesg",
+        "params": "ggMEgAKPAw%3D%3D",
+        "browseEndpointContextSupportedConfigs": {
+          "browseEndpointContextMusicConfig": {
+            "pageType": "MUSIC_PAGE_TYPE_PLAYLIST"
+          }
+        }
+      }
+    },
+    "thumbnailRenderer": {
+      "musicThumbnailRenderer": {
+        "thumbnail": {
+          "thumbnails": [
+            {
+              "url": "https://yt3.googleusercontent.com/WIpNILSEB_Fs-esO3Z_jRiQgkRvHK41un394zFPHwG49pO1Kn9qVI_ud_J2BuGaoJiRVAUjOKOE9kRmN",
+              "width": 544,
+              "height": 544
+            }
+          ]
+        }
+      }
+    }
+  }
+}

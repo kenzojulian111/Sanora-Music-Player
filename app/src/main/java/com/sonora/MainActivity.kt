@@ -157,7 +157,7 @@ class MainActivity : ComponentActivity() {
                     onRefresh={model.refresh(hasPermission)},onAddFolder={folderPicker.launch(null)},onRemoveFolder=model::removeFolder,onPlay=model::play,onPlaySelection=model::playSelection,onPlayGroup=model::playGroup,onEnqueue=model::enqueue,
                     replay=model.replay,onReplayRange=model::replayRange,
                     onToggle=model::toggle,onSeek=model::seek,onNext=model::next,onPrevious=model::previous,
-                    onFavorite=model::favorite,onCreatePlaylist=model::createPlaylist,onAddToPlaylist=model::addToPlaylist,onPinPlaylist=model::pinPlaylist,onDeletePlaylist=model::deletePlaylist,
+                    onFavorite=model::favorite,onCreatePlaylist=model::createPlaylist,onAddToPlaylist=model::addToPlaylist,onPinPlaylist=model::pinPlaylist,onDeletePlaylist=model::deletePlaylist,onCreateYtmPlaylist=model::createYtmPlaylist,onAddToYtmPlaylist=model::addToYtmPlaylist,onDeleteYtmPlaylist=model::deleteYtmPlaylist,
                     onQueueSelect=model::selectQueue,onMoveQueue=model::moveQueueItem,onRepeat=model::repeat,onShuffle=model::shuffle,onBackend=model::selectBackend,
                     query=query,onQuery=model::search,searchResults=searchResults,
                     appSettings=appSettings,backupStatus=backupStatus?.let {
@@ -165,6 +165,7 @@ class MainActivity : ComponentActivity() {
                     }.orEmpty(),onAppSettings=model::updateSettings,onFullRescan=model::fullRescan,
                     onExportBackup={backupExportPicker.launch("sonora-local-backup.json")},onImportBackup={backupImportPicker.launch(arrayOf("application/json","text/json","*/*"))},
                     ytmSearch=model.ytmSearch,ytmHome=model.ytmHome,ytmBrowse=model.ytmBrowse,ytmLibrary=model.ytmLibrary,ytmExplore=model.ytmExplore,driveSearch=model.driveSearch,
+                    radio=model.radio,driveImport=model.driveImport,
                     onVisitYtmLibrary={model.refreshYtmLibrary()}, onRefreshYtmLibrary={model.refreshYtmLibrary(force=true)},
                     onRefreshYtmHome={model.refreshYtmHome()},onRefreshYtmExplore={model.refreshYtmExplore()},onLoadYtmBrowse=model::loadYtmBrowse,onEnqueueTrack=model::enqueueTrack,onFillSimilarQueue=model::fillQueueWithSimilar,
                     openNowPlayingRequest=openNowPlayingRequest)

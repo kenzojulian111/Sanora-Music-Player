@@ -49,6 +49,12 @@ import com.sonora.ui.CoverBitmap
 import com.sonora.ui.Glyph
 import com.sonora.ui.SkipButton
 import com.sonora.ui.Symbol
+import com.sonora.ui.components.backdrop.backdrops.layerBackdrop
+import com.sonora.ui.components.backdrop.backdrops.rememberLayerBackdrop
+import com.sonora.ui.components.glassIsActive
+import com.sonora.ui.glass.LiquidGlassTier
+import com.sonora.ui.glass.LocalSonoraBackdropLayer
+import com.sonora.ui.glass.SonoraLiquidGlassSurface
 import com.sonora.ui.nowplaying.PlayerArtwork
 import com.sonora.ui.nowplaying.PlayerBackdrop
 import com.sonora.ui.theme.LocalReducedEffects
@@ -113,17 +119,22 @@ internal fun LockscreenScreen(
                 )
             },
     ) {
-        if (theme == LockscreenTheme.DISC) {
-            val artwork by produceState(PlayerArtwork(), cover) {
-                value = withContext(Dispatchers.Default) { cover?.let(PlayerArtwork::from) ?: PlayerArtwork() }
+        val capture = if (android.os.Build.VERSION.SDK_INT >= 31 && !LocalReducedEffects.current && glassIsActive())
+            rememberLayerBackdrop() else null
+        Box(Modifier.matchParentSize().then(if (capture != null) Modifier.layerBackdrop(capture) else Modifier)) {
+            if (theme == LockscreenTheme.DISC) {
+                val artwork by produceState(PlayerArtwork(), cover) {
+                    value = withContext(Dispatchers.Default) { cover?.let(PlayerArtwork::from) ?: PlayerArtwork() }
+                }
+                PlayerBackdrop(artwork, Modifier.fillMaxSize())
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
+                    Color.Black.copy(alpha = .38f), Color.Black.copy(alpha = .25f), Color.Black.copy(alpha = .38f),
+                ))))
+            } else Crossfade(palette to cover, animationSpec = tween(if (LocalReducedEffects.current) 0 else 620), label = "lockscreen artwork") { (tint, artwork) ->
+                LockscreenBackdrop(tint, artwork, poster = theme == LockscreenTheme.POSTER)
             }
-            PlayerBackdrop(artwork, Modifier.fillMaxSize())
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
-                Color.Black.copy(alpha = .38f), Color.Black.copy(alpha = .25f), Color.Black.copy(alpha = .38f),
-            ))))
-        } else Crossfade(palette to cover, animationSpec = tween(if (LocalReducedEffects.current) 0 else 620), label = "lockscreen artwork") { (tint, artwork) ->
-            LockscreenBackdrop(tint, artwork, poster = theme == LockscreenTheme.POSTER)
         }
+        CompositionLocalProvider(LocalSonoraBackdropLayer provides capture) {
         BoxWithConstraints(
             Modifier.fillMaxSize()
                 .offset { IntOffset(0, offsetY.roundToInt()) }
@@ -205,6 +216,7 @@ internal fun LockscreenScreen(
             }
         }
         if (picker) LockscreenThemePicker(theme, palette, { onTheme(it); picker = false }, { picker = false })
+        }
         }
         }
     }
@@ -438,13 +450,11 @@ private fun LockTransport(
 @Composable
 private fun LockThemeButton(palette: LockscreenPalette, onClick: () -> Unit, modifier: Modifier = Modifier) {
     CompositionLocalProvider(LocalContentColor provides palette.text) {
-        Box(
-            modifier.size(40.dp).clip(CircleShape).background(palette.glass)
-                .border(0.75.dp, palette.border, CircleShape)
-                .clickable(onClickLabel = "Choose lockscreen theme", onClick = onClick)
-                .semantics { contentDescription = "Choose lockscreen theme" },
-            contentAlignment = Alignment.Center,
-        ) { Glyph(Symbol.Palette, Modifier.size(19.dp)) }
+        SonoraLiquidGlassSurface(modifier.size(44.dp), tier = LiquidGlassTier.LENS) {
+            IconButton(onClick, Modifier.align(Alignment.Center).semantics { contentDescription = "Choose lockscreen theme" }) {
+                Glyph(Symbol.Palette, Modifier.size(19.dp))
+            }
+        }
     }
 }
 
@@ -456,11 +466,10 @@ private fun LockscreenThemePicker(
     dismiss: () -> Unit,
 ) {
     Dialog(dismiss) {
-        Column(
-            Modifier.widthIn(max = 380.dp).fillMaxWidth(.92f)
-                .background(Color(0xFF141418), RoundedCornerShape(26.dp)).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
+        // A dialog has its own window, so it cannot sample the lockscreen layer.
+        SonoraLiquidGlassSurface(Modifier.widthIn(max = 380.dp).fillMaxWidth(.92f),
+            shape = RoundedCornerShape(26.dp), tier = LiquidGlassTier.SURFACE, backdrop = null) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 "Lockscreen layout",
                 color = Color.White,
@@ -487,6 +496,7 @@ private fun LockscreenThemePicker(
                     if (option == theme) Box(Modifier.size(8.dp).clip(CircleShape).background(palette.accent))
                 }
             }
+        }
         }
     }
 }

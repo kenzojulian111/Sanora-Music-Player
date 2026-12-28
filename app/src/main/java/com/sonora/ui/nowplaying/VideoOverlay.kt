@@ -1,5 +1,7 @@
 package com.sonora.ui.nowplaying
 
+import com.sonora.ui.glass.*
+
 import android.content.pm.ActivityInfo
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -177,9 +179,8 @@ private fun QualityPicker(
             Text(videoQualityLabel(height), Modifier.background(Color.Black.copy(.62f), CircleShape)
                 .padding(horizontal = 13.dp, vertical = 7.dp), color = Color.White, style = MaterialTheme.typography.labelMedium)
         }
-        DropdownMenu(
+        GlassDropdownMenu(
             expanded = expanded, onDismissRequest = { show(false) },
-            shape = RoundedCornerShape(18.dp), containerColor = Color(0xF518181D),
         ) {
             (listOf<Int?>(null) + options).forEach { option ->
                 val chosen = option == selected?.takeIf { it in options }

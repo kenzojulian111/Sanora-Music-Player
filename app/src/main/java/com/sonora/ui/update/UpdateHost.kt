@@ -1,5 +1,7 @@
 package com.sonora.ui.update
 
+import com.sonora.ui.glass.*
+
 import com.sonora.R
 import androidx.compose.ui.res.stringResource
 import android.content.ActivityNotFoundException
@@ -123,7 +125,7 @@ internal fun UpdateHost() {
             }) { release.banner?.let { key(it) { Banner(it) } } }
         }
     }
-    if (explain) AlertDialog(onDismissRequest = { explain = false }, title = { Text(stringResource(R.string.upd_allow)) },
+    if (explain) GlassAlertDialog(onDismissRequest = { explain = false }, title = { Text(stringResource(R.string.upd_allow)) },
         text = { Text(stringResource(R.string.upd_permission)) },
         confirmButton = { TextButton({
             explain = false

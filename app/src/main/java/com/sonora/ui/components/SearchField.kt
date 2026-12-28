@@ -35,7 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sonora.ui.Glyph
 import com.sonora.ui.Symbol
-import com.sonora.ui.theme.SonoraTokens
+import com.sonora.ui.glass.SonoraLiquidGlassSurface
 
 @Composable
 fun SearchField(
@@ -50,11 +50,9 @@ fun SearchField(
     val keyboardController = LocalSoftwareKeyboardController.current
     var focused by remember { mutableStateOf(false) }
     val active = focused || query.isNotEmpty()
+    SonoraLiquidGlassSurface(modifier.fillMaxWidth().heightIn(min = 52.dp)) {
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 52.dp)
-            .liquidGlass(CircleShape, SonoraTokens.SurfaceGlassLight.copy(alpha = .94f))
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
             .padding(start = 4.dp, end = if (query.isEmpty()) 18.dp else 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -103,5 +101,6 @@ fun SearchField(
                 Glyph(Symbol.Close, Modifier.size(18.dp))
             }
         }
+    }
     }
 }

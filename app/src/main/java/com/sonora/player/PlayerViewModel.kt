@@ -15,6 +15,7 @@ import com.sonora.data.history.*
 import com.sonora.qobuz.QobuzApiClient
 import com.sonora.qobuz.QobuzAuthState
 import com.sonora.ytm.*
+import com.sonora.ui.library.PlaylistWriteError
 import com.sonora.playback.*
 import com.sonora.core.audio.OutputBackend
 import kotlinx.coroutines.*
@@ -23,7 +24,11 @@ import kotlinx.coroutines.flow.*
 private const val SIMILAR_QUEUE_TARGET = 25
 
 data class LibraryState(val downloads: List<DownloadRecord> = emptyList(),val history: List<PlayHistoryEntity> = emptyList(),val favorites: Set<String> = emptySet(),val playlists: List<PlaylistEntity> = emptyList(),val playlistTracks: List<PlaylistTrackEntity> = emptyList(),val tracks: List<Track> = emptyList(),val folders: List<ScannedFolderEntity> = emptyList(),val loading: Boolean=false,val scanMessage: String="",val error: String?=null,val replayYears: List<Int> = emptyList())
-data class ReplayState(val range: ReplayRange = ReplayRange.Yearly, val summary: ReplaySummary = ReplaySummary(), val previous: ReplaySummary? = null, val ready: Boolean = false)
+data class ReplayState(
+ val range: ReplayRange = ReplayRange.Yearly, val summary: ReplaySummary = ReplaySummary(),
+ val previous: ReplaySummary? = null, val ready: Boolean = false, val asOf: java.time.LocalDate = java.time.LocalDate.now(),
+ val story: ReplayStoryStats? = null,
+)
 data class YtmSearchUiState(val query: String="",val pending: Boolean=false,val loading: Boolean=false,val songs: List<YtmSong> = emptyList(),val error: String?=null,
  val cards: List<YtmShelfItem> = emptyList())
 data class YtmHomeUiState(val sections: List<com.sonora.ytm.YtmHomeSection> = emptyList(),val loading: Boolean=false,val error: String?=null,val accountKey: String?=null)
@@ -51,6 +56,8 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
  private val ytmStore=YtmAuthStore(getApplication())
  private val ytmClient=YtmInnerTubeClient(ytmStore)
  private val ytmPlaylists=YtmPlaylistRepository(LibraryDatabase.get(application).cache(),ytmStore,ytmClient)
+ val radio = RadioRepository(ytmClient, ytmPlaylists::accountKey)
+ val driveImport = DriveImport(application, viewModelScope)
  val ytmSearch=searchQuery.youtubeCatalogue { q ->
   val directId=Regex("https://(?:(?:music[.]|www[.])?youtube[.]com/watch[?]v=|youtu[.]be/)([a-zA-Z0-9_-]{11})(?:[?&].*)?").matchEntire(q)?.groupValues?.get(1)
   val songs=mutableListOf<com.sonora.ytm.YtmSong>()
@@ -70,7 +77,7 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
    catch(e: CancellationException) {throw e}
    catch(_: Exception) { /* keep songs from ALL + SONG */ }
   }
-  YtmSearchUiState(q, songs=songs.distinctBy { it.videoId }, cards=cards)
+  YtmSearchUiState(q, songs=YtmParser.mergeSongs(songs), cards=cards)
  }.flowOn(Dispatchers.IO).stateIn(viewModelScope,SharingStarted.Lazily,YtmSearchUiState())
  // A pasted Google Drive shared-file link surfaces as one playable row;
  // a folder link lists its audio files (best effort, no API key).
@@ -119,7 +126,11 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
    val previous=mutableYtmHome.value.takeIf { it.accountKey==key } ?: YtmHomeUiState(accountKey=key)
    if(!force && previous.sections.isNotEmpty() && now-ytmHomeLoadedAt<10*60*1000) return@launch
    mutableYtmHome.value=previous.copy(loading=true,error=null)
-   runCatching {YtmParser.homeSections(ytmClient.browse("FEmusic_home"))}
+   runCatching {
+    val root = ytmClient.browse("FEmusic_home")
+    if (key == ytmPlaylists.accountKey()) radio.seed(key, YtmParser.radio(root))
+    YtmParser.homeSections(root)
+   }
     .onSuccess {ensureActive();mutableYtmHome.value=YtmHomeUiState(sections=it,accountKey=key);ytmHomeLoadedAt=System.currentTimeMillis()}
     .onFailure {ensureActive();mutableYtmHome.value=previous.copy(loading=false,error="YouTube Music home unavailable.")}
   }
@@ -302,17 +313,27 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
  // The report sheet reads the live frame counter directly. Neither clock belongs
  // in the state collected by MainActivity, even when the decoder detail is empty.
  val diagnostics=PlaybackRuntime.diagnostics.map { it.copy(detail = "", progress = null) }.distinctUntilChanged()
+ private val replayArtwork = combine(ytmLibrary, ytmHome) { library, home ->
+  val urls = mutableMapOf<String, MutableList<String>>()
+  fun collect(id: String?, url: String?) {
+   if (!id.isNullOrBlank() && !url.isNullOrBlank()) urls.getOrPut("ytm:$id") { mutableListOf() }.add(url)
+  }
+  library.liked.forEach { collect(it.videoId, it.artworkUrl) }
+  library.cachedPlaylists.forEach { row ->
+   row.songsJson?.let { json -> ytmPlaylists.decode(json).forEach { collect(it.videoId, it.artworkUrl) } }
+  }
+  home.sections.forEach { section -> section.items.forEach { collect(it.videoId, it.artworkUrl) } }
+  urls.mapValues { it.value.distinct() }
+ }.distinctUntilChanged()
+ private val replayLiveArtwork = combine(
+  playback.map { it.queue }.distinctUntilChanged(),
+  ytmHome.map { home -> replayArtistPhotos(home.sections.flatMap { it.items }) }.distinctUntilChanged(),
+ ) { queue, artists -> ReplayLiveArtwork(queue, artists) }
  private val replayRange=MutableStateFlow(ReplayRange.Yearly)
- @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
- val replay=replayRange.flatMapLatest { range ->
-  val previous = range.year?.let { ReplayRange(it - 1) }
-  val start = range.since()
-  LibraryDatabase.get(application).history().observeWindow(previous?.since() ?: start,range.until())
-   .combine(library.map { it.tracks }.distinctUntilChanged()) { events, tracks ->
-    val (current, prior) = events.partition { it.playedAtEpochMs >= start }
-    ReplayState(range, ReplayAnalytics.calculate(current, tracks, range.year ?: java.time.Year.now().value),
-     previous?.year?.let { ReplayAnalytics.calculate(prior, tracks, it) }?.takeIf { it.plays > 0 }, true)
-   }
+ val replay = LibraryDatabase.get(application).let { db ->
+  val refresh = merge(db.invalidationTracker.createFlow("playback_events").map { Unit }, application.replayCalendarChanges())
+  replayStates(replayRange, refresh, library, replayArtwork,
+   query = db.history()::eventsInWindow, liveArtwork = replayLiveArtwork)
  }.flowOn(Dispatchers.Default).stateIn(viewModelScope,SharingStarted.WhileSubscribed(replayExpirationMillis=0),ReplayState())
 
  val fallback=PlaybackRuntime.fallback.asStateFlow()
@@ -389,7 +410,7 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
   scheduleInitialScanIfNeeded()
   // StateFlow emits once on startup and again on every account change.
   // Home and Explore fetch their feeds only when the tab becomes visible.
-  viewModelScope.launch {YtmAuthStore.changes.collectLatest {refreshYtmLibrary()}}
+  viewModelScope.launch {YtmAuthStore.changes.collectLatest {radio.reset(); refreshYtmLibrary()}}
  }
  private fun scheduleInitialScanIfNeeded() {
   viewModelScope.launch(Dispatchers.IO) {
@@ -425,6 +446,31 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
  fun removeFolder(uri: String) {viewModelScope.launch {runCatching {scanner.removeFolder(uri)}.onFailure {e -> mutableLibrary.update {it.copy(error=e.message)}}}}
  fun pinPlaylist(id: String) {library.value.playlists.find {it.id==id}?.let {p -> viewModelScope.launch {dao.putPlaylist(p.copy(pinned=!p.pinned))}}}
  fun deletePlaylist(id: String) {val p=library.value.playlists.find {it.id==id} ?: return; if(p.origin!=null) return; viewModelScope.launch {dao.deletePlaylist(id)}}
+ suspend fun createYtmPlaylist(accountKey: String?, title: String, description: String): PlaylistWriteError? {
+  if (ytmPlaylists.accountKey() != accountKey) return PlaylistWriteError.ACCOUNT_CHANGED
+  YtmStreamResolver.ensureInit(getApplication())
+  val playlistId = try { YtmStreamResolver.createYtmPlaylist(title.trim()) }
+    catch (e: Exception) { return e.toPlaylistWriteError() }
+  if (description.isNotBlank()) {
+   try { YtmStreamResolver.setYtmPlaylistDescription(playlistId.removePrefix("VL"), description.trim()) }
+   catch (e: Exception) { refreshYtmLibrary(true); return PlaylistWriteError.PARTIAL }
+  }
+  refreshYtmLibrary(true)
+  return null
+ }
+ suspend fun addToYtmPlaylist(track: Track?, playlist: YtmPlaylistCache): PlaylistWriteError? {
+  val videoId = track?.let(::ytmVideoIdOf) ?: return PlaylistWriteError.LOCAL_TRACK
+  if (ytmPlaylists.accountKey() == null) return PlaylistWriteError.UNAUTHORIZED
+  YtmStreamResolver.ensureInit(getApplication())
+  return try { YtmStreamResolver.addYtmPlaylistTrack(playlist.browseId.removePrefix("VL"), videoId); refreshYtmLibrary(true); null }
+    catch (e: Exception) { e.toPlaylistWriteError() }
+ }
+ suspend fun deleteYtmPlaylist(playlist: YtmPlaylistCache): PlaylistWriteError? {
+  if (ytmPlaylists.accountKey() == null) return PlaylistWriteError.UNAUTHORIZED
+  YtmStreamResolver.ensureInit(getApplication())
+  return try { YtmStreamResolver.deleteYtmPlaylist(playlist.browseId.removePrefix("VL")); refreshYtmLibrary(true); null }
+    catch (e: Exception) { e.toPlaylistWriteError() }
+ }
  fun replayRange(range: ReplayRange) {replayRange.value=range}
  fun favorite(id: String) {viewModelScope.launch {dao.toggleFavorite(id)}}
  fun createPlaylist(name: String) {if(name.isNotBlank()) viewModelScope.launch {dao.putPlaylist(PlaylistEntity(java.util.UUID.randomUUID().toString(),name.trim()))}}
@@ -527,4 +573,22 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
 private fun parseOfflineShuffleMode(value: String?): OfflineShuffleMode = when (value?.uppercase()) {
  "BY_GENRE", "BYGENRE" -> OfflineShuffleMode.BY_GENRE
  else -> OfflineShuffleMode.RANDOM
+}
+
+/** Bare YouTube video id for YTM-sourced tracks; null for local files, which remote playlists cannot take. */
+internal fun ytmVideoIdOf(track: Track): String? =
+    track.id.removePrefix("ytm:").takeIf { track.id.startsWith("ytm:") }
+        ?: track.id.takeIf { track.uri.startsWith("ytm://") }
+
+internal fun Throwable.toPlaylistWriteError(): PlaylistWriteError = when (this) {
+    is YtmWriteException -> when (kind) {
+        YtmWriteException.Kind.UNAUTHORIZED -> PlaylistWriteError.UNAUTHORIZED
+        YtmWriteException.Kind.FORBIDDEN -> PlaylistWriteError.FORBIDDEN
+        YtmWriteException.Kind.OFFLINE -> PlaylistWriteError.OFFLINE
+        YtmWriteException.Kind.TIMEOUT -> PlaylistWriteError.TIMEOUT
+        YtmWriteException.Kind.UNCONFIRMED -> PlaylistWriteError.UNCONFIRMED
+    }
+    is java.net.SocketTimeoutException -> PlaylistWriteError.TIMEOUT
+    is java.io.IOException -> PlaylistWriteError.OFFLINE
+    else -> PlaylistWriteError.UNCONFIRMED
 }

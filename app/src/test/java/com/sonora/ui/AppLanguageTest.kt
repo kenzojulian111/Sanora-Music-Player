@@ -45,7 +45,11 @@ class AppLanguageTest {
         if (node.tagName == "string") return listOf(node.textContent)
         val items = node.getElementsByTagName("item")
         val forms = (0 until items.length).map { items.item(it) as Element }
-        assertTrue(forms.any { it.getAttribute("quantity") == "other" })
+        when (node.tagName) {
+            "plurals" -> assertTrue(forms.any { it.getAttribute("quantity") == "other" })
+            "string-array" -> assertTrue(forms.isNotEmpty())
+            else -> error("Unsupported string resource: ${node.tagName}")
+        }
         return forms.map { it.textContent }
     }
 
@@ -64,9 +68,13 @@ class AppLanguageTest {
             for ((name, source) in english) {
                 val target = translated.getValue(name)
                 assertEquals(name, source.tagName, target.tagName)
-                val expected = placeholders(variants(source).first())
-                for (value in variants(source) + variants(target)) {
+                val originals = variants(source)
+                val translations = variants(target)
+                val array = source.tagName == "string-array"
+                if (array) assertEquals("$dir/$name", originals.size, translations.size)
+                for (forms in listOf(originals, translations)) forms.forEachIndexed { index, value ->
                     assertTrue("$dir/$name", value.isNotBlank())
+                    val expected = placeholders(originals[if (array) index else 0])
                     assertEquals("$dir/$name", expected, placeholders(value))
                 }
             }

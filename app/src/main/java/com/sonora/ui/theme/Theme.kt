@@ -32,7 +32,8 @@ internal object GlassTokens {
 
 internal val LocalReducedEffects = staticCompositionLocalOf { android.os.Build.VERSION.SDK_INT < 31 }
 /** Explicit reduced-motion preference; adaptive low-frame-rate fallback is not an accessibility setting. */
-internal val LocalPersistentLyricsControls = staticCompositionLocalOf { false }
+internal val LocalReducedMotion = staticCompositionLocalOf { false }
+internal val LocalPersistentLyricsControls = LocalReducedMotion
 internal val LocalPureAmoled = staticCompositionLocalOf { false }
 internal val LocalRenderingProfile = staticCompositionLocalOf { SonoraRenderProfile.Balanced }
 
@@ -48,7 +49,7 @@ fun SonoraTheme(
     CompositionLocalProvider(LocalReducedEffects provides (
         reducedEffects || effectiveProfile == SonoraRenderProfile.Performance ||
             android.os.Build.VERSION.SDK_INT < 31 || SonoraAppMotion.systemAnimationsDisabled
-    ), LocalPersistentLyricsControls provides (reducedEffects || SonoraAppMotion.systemAnimationsDisabled),
+    ), LocalReducedMotion provides (reducedEffects || SonoraAppMotion.systemAnimationsDisabled),
         LocalPureAmoled provides pureAmoled, LocalRenderingProfile provides effectiveProfile) {
         com.sonora.ui.LanguageProvider { DarkTheme(content) }
     }

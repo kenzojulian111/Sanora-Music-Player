@@ -5,14 +5,17 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import com.sonora.ui.theme.SonoraMotion
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutLinearInEasing
-import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -54,12 +57,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.sonora.player.PlayerTheme
 import com.sonora.ui.CoverBitmap
-import com.sonora.ui.components.liquidGlass
-import com.sonora.ui.components.dockGlass
-import com.sonora.ui.components.backdrop.backdrops.rememberLayerBackdrop
+import com.sonora.ui.glass.rememberGlassCapture
+import com.sonora.ui.glass.LiquidGlassTier
+import com.sonora.ui.glass.SonoraLiquidGlassSurface
 import com.sonora.ui.components.backdrop.backdrops.layerBackdrop
 import com.sonora.ui.theme.LocalReducedEffects
 import com.sonora.ui.theme.MotionTokens
+import com.sonora.ui.theme.rememberLoopEnabled
+import com.sonora.ui.theme.rememberReduceMotionEnabled
 
 private data class DiscTexture(val edge: Int, val density: Float) {
     fun render(): ImageBitmap {
@@ -77,19 +82,81 @@ private data class DiscTexture(val edge: Int, val density: Float) {
     }
 }
 
+internal fun skipDirection(previous: Int, current: Int, count: Int): Int = when {
+    count > 2 && previous == count - 1 && current == 0 -> 1
+    count > 2 && previous == 0 && current == count - 1 -> -1
+    current < previous -> -1
+    else -> 1
+}
+
+// Index order is ambiguous with shuffle and two-track wrap. Prefer a recent user
+// gesture, expiring it if Previous only restarted the current song.
+internal class SkipFeedback {
+    private var requested = 0
+    private var requestedAt = 0L
+
+    fun request(direction: Int, now: Long) {
+        requested = direction
+        requestedAt = now
+    }
+
+    fun direction(fallback: Int, now: Long) =
+        if (requested != 0 && now - requestedAt in 0L..1500L) requested else fallback
+
+    fun clear() { requested = 0 }
+}
+
 @Composable
-internal fun PlayerCover(cover: Bitmap?, modifier: Modifier, alignment: Alignment = Alignment.Center) {
-    val reduced = LocalReducedEffects.current
+internal fun rememberSkipDirection(trackId: String?, index: Int, count: Int, feedback: SkipFeedback): Int {
+    var previous by remember { mutableIntStateOf(index) }
+    val direction = remember(trackId) {
+        feedback.direction(skipDirection(previous, index, count), android.os.SystemClock.uptimeMillis())
+    }
+    LaunchedEffect(trackId) { feedback.clear() }
+    SideEffect { previous = index }
+    return direction
+}
+
+@Composable
+internal fun PlayerCredits(
+    title: String, artist: String, modifier: Modifier, direction: Int,
+    content: @Composable (String, String) -> Unit,
+) {
+    if (rememberReduceMotionEnabled()) {
+        Box(modifier) { content(title, artist) }
+        return
+    }
+    val shift = with(LocalDensity.current) { 10.dp.roundToPx() } * direction
+    AnimatedContent(title to artist, modifier.clipToBounds(), transitionSpec = {
+        val slide = tween<androidx.compose.ui.unit.IntOffset>(SonoraMotion.Tab, easing = SonoraMotion.FluidDecelerate)
+        ((fadeIn(tween(SonoraMotion.Tab)) + slideInVertically(slide) { shift }) togetherWith
+            (fadeOut(tween(SonoraMotion.Micro)) + slideOutVertically(slide) { -shift })).using(null)
+    }, label = "player credits") { (name, byline) -> content(name, byline) }
+}
+
+@Composable
+internal fun PlayerCover(
+    cover: Bitmap?, modifier: Modifier, alignment: Alignment = Alignment.Center,
+    trackId: String? = com.sonora.ui.theme.LocalActiveTrack.current, direction: Int = LocalSkipDirection.current,
+) {
+    if (rememberReduceMotionEnabled()) {
+        CoverBitmap(cover, modifier, 0.dp, alignment)
+        return
+    }
+    val drift = with(LocalDensity.current) { 18.dp.roundToPx() } * direction
     AnimatedContent(
-        targetState = cover,
+        targetState = trackId to cover,
+        // The full-resolution image replaces the thumbnail without a second skip.
+        contentKey = { it.first ?: it.second },
         modifier = modifier,
         transitionSpec = {
-            if (reduced) fadeIn(tween(120)) togetherWith fadeOut(tween(90))
-            else (fadeIn(tween(420)) + scaleIn(tween(460), initialScale = .92f)) togetherWith
-                (fadeOut(tween(250)) + scaleOut(tween(300), targetScale = 1.04f))
+            val easing = SonoraMotion.FluidDecelerate
+            val ms = SonoraMotion.Skip
+            ((fadeIn(tween(ms, easing = easing)) + slideInHorizontally(tween(ms, easing = easing)) { drift }) togetherWith
+                (fadeOut(tween(ms, easing = easing)) + slideOutHorizontally(tween(ms, easing = easing)) { -drift })).using(null)
         },
         label = "artwork track transition",
-    ) { artwork ->
+    ) { (_, artwork) ->
         CoverBitmap(artwork, Modifier.fillMaxSize(), 0.dp, alignment)
     }
 }
@@ -99,8 +166,9 @@ internal fun platterAngle(angle: Float, elapsedNs: Long, speed: Float): Float =
 
 @Composable
 internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, trackId: String? = null, suspended: Boolean = false, wide: Boolean = false, tint: Color = Color.Transparent, progress: () -> Float = { 0f }, onPlayPause: (() -> Unit)? = null) {
-    val visible = rememberPlaybackVisible() && !suspended
     val reduced = LocalReducedEffects.current
+    val visible = rememberPlaybackVisible() && !reduced && !suspended
+    val spinningAllowed = rememberLoopEnabled(playing) && visible
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     var longPressed by remember { mutableStateOf(false) }
@@ -114,29 +182,21 @@ internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, tra
     val impulse = remember { Animatable(1f) }
     val vinylScale by animateFloatAsState(
         targetValue = if (pressed && !reduced) 0.975f else 1f,
-        animationSpec = if (!visible) tween(0) else spring(dampingRatio = 0.55f, stiffness = 500f),
+        animationSpec = if (!visible) tween(0) else SonoraMotion.TactilePress,
         label = "vinyl tap dip",
     )
     val angleState = rememberSaveable { mutableFloatStateOf(0f) }
-    // Platter spin is the Vinyl layout's core motion: it follows playback
-    // state only, not the reduced-effects gate. A visual brake/impulse layer
-    // sits on top for touch interaction — it never touches :core-audio.
     val speed = animateFloatAsState(
-        if (playing && visible) 1f else 0f,
-        when {
-            !visible || reduced -> tween(0)
-            playing -> MotionTokens.PlatterStart
-            // Non-oscillating: no reverse rotation or second spin after braking.
-            else -> tween(460, easing = LinearOutSlowInEasing)
-        }, label = "platter speed",
+        if (spinningAllowed) 1f else 0f,
+        if (spinningAllowed) MotionTokens.PlatterStart else tween(0), label = "platter speed",
     )
     val cue = animateFloatAsState(
         if (playing) 1f else 0f,
         if (reduced || !visible) tween(0) else tween(if (playing) 480 else 390), label = "tonearm cue",
     )
     val spinning by remember { derivedStateOf(structuralEqualityPolicy()) { speed.value > 0f && brake > 0f } }
-    LaunchedEffect(visible, spinning) {
-        if (spinning && visible) {
+    LaunchedEffect(spinningAllowed, spinning) {
+        if (spinning && spinningAllowed) {
             var previous = withFrameNanos { it }
             while (true) withFrameNanos { now ->
                 angleState.floatValue = platterAngle(angleState.floatValue, now - previous, speed.value * brake * impulse.value)
@@ -223,17 +283,20 @@ internal fun PlayerThemeSheet(applied: PlayerTheme, cover: Bitmap?, title: Strin
     }
     Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
         CompositionLocalProvider(LocalContentColor provides Color.White) {
-        val deckBackdrop = rememberLayerBackdrop()
+        val art = rememberAmbientArtwork(cover)
+        val deckBackdrop = rememberGlassCapture(art?.wash != null)
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         // Recording the glass itself here would create a cycle in Android's RenderNode tree.
-        Box(Modifier.matchParentSize().layerBackdrop(deckBackdrop).background(
-            Brush.verticalGradient(listOf(Color(0x22282830), Color(0x66141418)))
-        ))
+        Box(Modifier.matchParentSize().then(if (deckBackdrop != null) Modifier.layerBackdrop(deckBackdrop) else Modifier)
+            .background(Color.Black.copy(.42f))) {
+            AmbientArtworkWash(art, Modifier.fillMaxSize())
+        }
         val sheetShape = RoundedCornerShape(26.dp)
-        Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(.94f).fillMaxHeight(.92f).wrapContentHeight()
-            .dockGlass(sheetShape, deckBackdrop, allowRefraction = false).clip(sheetShape)
-            .background(Color.White.copy(alpha=.12f),sheetShape)
-            .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(.32f),Color.White.copy(.08f))), sheetShape).padding(vertical = 12.dp),
+        SonoraLiquidGlassSurface(
+            Modifier.widthIn(max = 420.dp).fillMaxWidth(.94f).fillMaxHeight(.92f).wrapContentHeight(),
+            shape = sheetShape, tier = LiquidGlassTier.SURFACE, backdrop = deckBackdrop,
+        ) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Now Playing layout", style = MaterialTheme.typography.titleMedium, color = Color.White)
             BoxWithConstraints(Modifier.weight(1f, fill = false).fillMaxWidth()) {
@@ -248,7 +311,7 @@ internal fun PlayerThemeSheet(applied: PlayerTheme, cover: Bitmap?, title: Strin
                         scaleX = if (reduced) 1f else 1f - distance * .05f
                         scaleY = scaleX
                         alpha = 1f - distance * .25f
-                    }.clip(shape).dockGlass(shape, deckBackdrop).clickable { select(index) }
+                    }.clip(shape).clickable { select(index) }
                         .border(2.dp, if (index == pager.currentPage) Color.White else Color.Transparent, shape)) {
                         CoverBitmap(cover, Modifier.fillMaxWidth().fillMaxHeight(if (theme == PlayerTheme.Default) .65f else 1f), 0.dp)
                         Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(
@@ -284,19 +347,21 @@ internal fun PlayerThemeSheet(applied: PlayerTheme, cover: Bitmap?, title: Strin
                             Text(videoNotice ?: "Music video", color=Color.White.copy(.72f), style=MaterialTheme.typography.labelSmall)
                         }
                         if (height >= 200.dp) Column(Modifier.align(Alignment.BottomStart).padding(horizontal = width * .09f).padding(bottom = height * .23f)) {
-                            Column(Modifier.liquidGlass(RoundedCornerShape(12.dp), Color(0xB818181C))
-                                .padding(horizontal = 10.dp, vertical = 7.dp)) {
-                                Text(title, maxLines = 1, style = MaterialTheme.typography.labelMedium, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                                Text(artist, maxLines = 1, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(.72f), overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            SonoraLiquidGlassSurface(shape = RoundedCornerShape(12.dp), tier = LiquidGlassTier.CHROME) {
+                                Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                    Text(title, maxLines = 1, style = MaterialTheme.typography.labelMedium, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                    Text(artist, maxLines = 1, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(.72f), overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                }
                             }
                         }
-                        if (theme != PlayerTheme.Default && theme != PlayerTheme.Video) Column(Modifier.align(Alignment.CenterEnd)
-                            .dockGlass(RoundedCornerShape(999.dp),deckBackdrop,allowRefraction=false).clip(RoundedCornerShape(999.dp))
-                            .background(Color.White.copy(.12f),RoundedCornerShape(999.dp)).padding(vertical=width*.025f),
-                            verticalArrangement=Arrangement.spacedBy(width*.025f)) {
-                            for (icon in listOf(Symbol.More, Symbol.Star, Symbol.Previous, Symbol.Play, Symbol.Next)) {
-                                Box(Modifier.size(width*.115f).liquidGlass(RoundedCornerShape(width*.06f), Color.White.copy(alpha=.10f)), contentAlignment=Alignment.Center) {
-                                    Glyph(icon, Modifier.size(width*.072f))
+                        if (theme != PlayerTheme.Default && theme != PlayerTheme.Video) {
+                            SonoraLiquidGlassSurface(Modifier.align(Alignment.CenterEnd), tier = LiquidGlassTier.LENS) {
+                                Column(Modifier.padding(vertical = width * .025f), verticalArrangement = Arrangement.spacedBy(width * .025f)) {
+                                    for (icon in listOf(Symbol.More, Symbol.Star, Symbol.Previous, Symbol.Play, Symbol.Next)) {
+                                        Box(Modifier.size(width * .115f), contentAlignment = Alignment.Center) {
+                                            Glyph(icon, Modifier.size(width * .072f))
+                                        }
+                                    }
                                 }
                             }
                         } else Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = height * .1f), horizontalArrangement = Arrangement.SpaceEvenly) {
@@ -305,16 +370,17 @@ internal fun PlayerThemeSheet(applied: PlayerTheme, cover: Bitmap?, title: Strin
                     }
                 }
             }
-            Box(Modifier.padding(horizontal = 16.dp).background(Color.White.copy(.12f), CircleShape)
-                .border(.75.dp, Color.White.copy(.18f), CircleShape).padding(3.dp)) {
-                Box(Modifier.fillMaxWidth(1f / choices.size).height(40.dp).graphicsLayer {
-                    translationX = size.width * (pager.currentPage + pager.currentPageOffsetFraction)
-                }.background(Color(0xFFE3C57E).copy(alpha=.20f), CircleShape))
-                Row {
-                    choices.forEachIndexed { index, theme ->
-                        Box(Modifier.weight(1f).height(40.dp).clip(CircleShape)
-                            .selectable(index == pager.currentPage, role = Role.RadioButton) { select(index) }, contentAlignment = Alignment.Center) {
-                            Text(theme.name, color = if (index == pager.currentPage) Color(0xFFE3C57E) else Color.White, style = MaterialTheme.typography.labelMedium, maxLines=1)
+            SonoraLiquidGlassSurface(Modifier.padding(horizontal = 16.dp), tier = LiquidGlassTier.LENS) {
+                Box(Modifier.padding(3.dp)) {
+                    Box(Modifier.fillMaxWidth(1f / choices.size).height(40.dp).graphicsLayer {
+                        translationX = size.width * (pager.currentPage + pager.currentPageOffsetFraction)
+                    }.background(Color(0xFFE3C57E).copy(alpha=.20f), CircleShape))
+                    Row {
+                        choices.forEachIndexed { index, theme ->
+                            Box(Modifier.weight(1f).height(40.dp).clip(CircleShape)
+                                .selectable(index == pager.currentPage, role = Role.RadioButton) { select(index) }, contentAlignment = Alignment.Center) {
+                                Text(theme.name, color = if (index == pager.currentPage) Color(0xFFE3C57E) else Color.White, style = MaterialTheme.typography.labelMedium, maxLines=1)
+                            }
                         }
                     }
                 }
@@ -327,5 +393,8 @@ internal fun PlayerThemeSheet(applied: PlayerTheme, cover: Bitmap?, title: Strin
         }
         }
         }
+        }
     }
 }
+
+internal val LocalSkipDirection = androidx.compose.runtime.compositionLocalOf { 1 }

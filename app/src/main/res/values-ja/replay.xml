@@ -1,0 +1,18 @@
+<resources>
+    <string name="replay_minutes_listened">合計再生時間（分）</string>
+    <string name="replay_top_genre">一番聴いたジャンル</string>
+    <string name="replay_top_artist">一番聴いたアーティスト</string>
+    <string name="replay_top_artists">よく聴いたアーティスト TOP 5</string>
+    <string name="replay_top_songs">よく聴いた曲 TOP 5</string>
+    <string name="replay_sound_status">私のリスニングタイプ</string>
+    <string name="replay_listening_age">私の音楽年齢</string>
+    <string name="replay_listening_hour">一番よく聴いた時間帯</string>
+    <string name="replay_peak_hour">"ピーク時間   /   %1$02d:00"</string>
+    <string name="replay_genre_plays">"%1$s   ·   %2$d 回再生"</string>
+    <string name="replay_intro_stats">"再生 %1$d 回   /   タグ付きの曲 %2$d 曲"</string>
+    <string name="replay_top_album">"一番聴いたアルバム   /   %1$s"</string>
+    <string name="replay_untagged">タグなし</string>
+    <string name="replay_missing_genre">再生した曲にジャンルタグがありません</string>
+    <string name="replay_missing_artist">今年聴いた曲にアーティストタグがありません</string>
+    <string name="replay_missing_tags">一致するタグがありません</string>
+</resources>

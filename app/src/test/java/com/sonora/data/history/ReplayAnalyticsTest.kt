@@ -21,7 +21,7 @@ class ReplayAnalyticsTest {
   assertEquals("REPLAY'26",wrapped.subtitle)
   assertEquals("2026-01-01T00:00+08:00[Asia/Singapore]",java.time.Instant.ofEpochMilli(wrapped.since(now)).atZone(now.zone).toString())
   assertEquals("2027-01-01T00:00+08:00[Asia/Singapore]",java.time.Instant.ofEpochMilli(wrapped.until(now)).atZone(now.zone).toString())
-  assertEquals(0L,ReplayRange.Lifetime.since(now));assertEquals(Long.MAX_VALUE,ReplayRange.Lifetime.until(now))
+  assertEquals(Long.MIN_VALUE,ReplayRange.Lifetime.since(now));assertEquals(Long.MAX_VALUE,ReplayRange.Lifetime.until(now))
  }
  @Test fun onlyMeaningfulListeningProducesEvents() {
   // Spec §7: >=30s or >=50% of duration, whichever is shorter.

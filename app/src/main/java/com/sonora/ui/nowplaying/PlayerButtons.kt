@@ -1,5 +1,6 @@
 ﻿package com.sonora.ui.nowplaying
 
+import com.sonora.ui.theme.*
 import android.content.Context
 import androidx.compose.ui.draw.blur
 import com.sonora.player.PlayerTheme
@@ -43,21 +44,18 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.stateDescription
-import com.sonora.ui.components.liquidGlass
+import com.sonora.ui.glass.LiquidGlassTier
+import com.sonora.ui.glass.SonoraLiquidGlassSurface
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.ColorFilter
@@ -70,7 +68,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
@@ -115,23 +112,9 @@ internal fun RailAction(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val reduced = LocalReducedEffects.current
-    val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
 
-    val pressTarget = if (pressed && !reduced) 0.88f else 1f
-    val reboundTarget = if (pressed && !reduced) 1.04f else 1f
     val skip = rememberSkipMotion(symbol)
-    val pressScale by animateFloatAsState(
-        targetValue = pressTarget,
-        animationSpec = if (reduced) tween(0) else MotionTokens.GlassPress,
-        label = "rail press",
-    )
-    val reboundScale by animateFloatAsState(
-        targetValue = reboundTarget,
-        animationSpec = if (reduced) tween(0) else MotionTokens.GlassRebound,
-        label = "rail rebound",
-    )
-
     val burstAnim = remember { Animatable(1f) }
     LaunchedEffect(liked) {
         if (liked && !reduced) {
@@ -147,56 +130,36 @@ internal fun RailAction(
         }
     }
 
-    Box(
+    SonoraLiquidGlassSurface(
         Modifier
-            .size(size)
+            .size(size).sonoraPressScale(interactionSource)
             .graphicsLayer {
-                scaleX = pressScale * reboundScale * burstAnim.value
+                scaleX = burstAnim.value
                 scaleY = scaleX
-            }
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.16f),
-                        Color.White.copy(alpha = 0.08f),
-                    ),
-                    startY = 0f, endY = size.value * density.density,
-                ),
-                CircleShape,
-            )
-            .border(
-                0.75.dp,
-                Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.42f),
-                        Color.White.copy(alpha = 0.12f),
-                        Color.White.copy(alpha = 0.26f),
-                    ),
-                ),
-                CircleShape,
-            )
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = { skip?.tap(); onClick() },
-            )
-            .semantics { contentDescription = description },
-        contentAlignment = Alignment.Center,
+            },
+        tier = LiquidGlassTier.LENS,
     ) {
-        CompositionLocalProvider(LocalContentColor provides tint) {
-            if (symbol == Symbol.Play || symbol == Symbol.Pause || skip != null) {
-                TransportGlyph(symbol, Modifier.size(iconSize), skip?.progress)
-            } else AnimatedContent(
-                targetState = symbol,
-                modifier = Modifier.size(iconSize),
-                transitionSpec = {
-                    if (reduced) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-                    else (fadeIn(tween(140)) + scaleIn(tween(140), initialScale = 0.72f)) togetherWith
-                        (fadeOut(tween(110)) + scaleOut(tween(110), targetScale = 1.04f))
-                },
-                label = "rail symbol",
-            ) { sym ->
-                Glyph(sym)
+        Box(Modifier.matchParentSize().clickable(interactionSource, ripple(), role = Role.Button) {
+            skip?.tap()
+            onClick()
+        }.semantics { contentDescription = description }, contentAlignment = Alignment.Center) {
+            CompositionLocalProvider(LocalContentColor provides tint) {
+                if (symbol == Symbol.Play || symbol == Symbol.Pause) {
+                    com.sonora.ui.PlayPauseGlyph(symbol == Symbol.Pause, Modifier.size(iconSize))
+                } else if (skip != null) {
+                    TransportGlyph(symbol, Modifier.size(iconSize), skip?.progress)
+                } else AnimatedContent(
+                    targetState = symbol,
+                    modifier = Modifier.size(iconSize),
+                    transitionSpec = {
+                        if (reduced) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                        else (fadeIn(tween(140)) + scaleIn(tween(140), initialScale = 0.72f)) togetherWith
+                            (fadeOut(tween(110)) + scaleOut(tween(110), targetScale = 1.04f))
+                    },
+                    label = "rail symbol",
+                ) { sym ->
+                    Glyph(sym)
+                }
             }
         }
     }
@@ -209,13 +172,12 @@ internal fun PlayerGlassCircleButton(
     tint: Color,
     content: @Composable () -> Unit,
 ) {
-    Box(
-        Modifier.size(44.dp).frostedCircle()
-            .clickable(onClick = onClick)
-            .semantics { contentDescription = description },
-        contentAlignment = Alignment.Center,
-    ) {
-        CompositionLocalProvider(LocalContentColor provides tint, content = content)
+    val presses = remember { MutableInteractionSource() }
+    SonoraLiquidGlassSurface(Modifier.size(44.dp).sonoraPressScale(presses), tier = LiquidGlassTier.LENS) {
+        Box(Modifier.matchParentSize().clickable(presses, ripple(), role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description }, contentAlignment = Alignment.Center) {
+            CompositionLocalProvider(LocalContentColor provides tint, content = content)
+        }
     }
 }
 

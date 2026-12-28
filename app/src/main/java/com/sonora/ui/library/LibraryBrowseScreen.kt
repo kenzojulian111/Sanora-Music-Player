@@ -1,5 +1,7 @@
 ﻿package com.sonora.ui.library
 
+import com.sonora.ui.theme.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.res.stringResource
 import com.sonora.R
 import androidx.compose.foundation.*
@@ -10,6 +12,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.sp
@@ -30,6 +33,10 @@ import com.sonora.data.Track
 import com.sonora.player.LibraryState
 import com.sonora.player.YtmBrowseUiState
 import com.sonora.ui.*
+import com.sonora.ui.glass.GlassAlertDialog
+import com.sonora.ui.glass.GlassDropdownMenu
+import com.sonora.ui.glass.LiquidGlassTier
+import com.sonora.ui.glass.SonoraLiquidGlassSurface
 
 @Composable
 fun LibraryBrowseScreen(
@@ -105,35 +112,43 @@ fun LibraryBrowseScreen(
     val filtered = hiResOnly && hiResAlbums.isNotEmpty()
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 16.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (showBack) SymbolButton(Symbol.Back, "Back", onBack) else Spacer(Modifier.width(12.dp))
-            Text(title, Modifier.weight(1f), style = if (showBack) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (hiResAlbums.isNotEmpty()) FilterChip(
-                selected = filtered, onClick = { hiResOnly = !filtered },
-                label = { Text("Hi-Res · ${hiResAlbums.size}", maxLines = 1) },
-                shape = RoundedCornerShape(50), border = null,
-                colors = FilterChipDefaults.filterChipColors(
-                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = .12f),
-                    labelColor = MaterialTheme.colorScheme.primary, selectedContainerColor = MaterialTheme.colorScheme.primary,
-                    selectedLabelColor = Color.Black,
-                ),
-            )
-            if (destination == "playlists") SymbolButton(Symbol.Plus, "Playlist actions", onCreate)
-            else if (destination == "playlist") {
+            if (showBack) LibraryGlassActions { SymbolButton(Symbol.Back, "Back", onBack) }
+            Text(title, Modifier.weight(1f).padding(horizontal = 12.dp),
+                style = if (showBack) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineLarge,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (destination == "playlists") {
+                SonoraLiquidGlassSurface(tier = LiquidGlassTier.CHROME) {
+                    SymbolButton(Symbol.Plus, "Playlist actions", onCreate)
+                }
+            } else if (destination == "playlist") {
                 val playlist = library.playlists.find { it.id == selection }
                 val pinned = playlist?.pinned == true
-                SymbolButton(Symbol.Pin, if (pinned) "Unpin playlist" else "Pin playlist", { selection?.let(onPin) })
-                if (playlist != null && playlist.origin == null) {
-                    Box {
+                LibraryGlassActions {
+                    SymbolButton(Symbol.Pin, if (pinned) "Unpin playlist" else "Pin playlist", { selection?.let(onPin) })
+                    if (playlist != null && playlist.origin == null) {
                         SymbolButton(Symbol.More, "Playlist options", { playlistMenu = true })
-                        DropdownMenu(playlistMenu, { playlistMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Delete playlist", color = MaterialTheme.colorScheme.error) },
-                                onClick = { playlistMenu = false; deleteFromDetail = true; pendingDelete = playlist.id to playlist.name },
-                            )
+                    }
+                }
+                if (playlist != null && playlist.origin == null) {
+                    if (playlistMenu) PlaylistOptions(playlist.name, { playlistMenu = false }) {
+                        Option("Delete playlist", destructive = true) {
+                            deleteFromDetail = true
+                            pendingDelete = playlist.id to playlist.name
                         }
                     }
                 }
-            } else SymbolButton(Symbol.Refresh, "Rescan local library", onRefresh)
+            } else LibraryGlassActions {
+                if (hiResAlbums.isNotEmpty()) FilterChip(
+                    selected = filtered, onClick = { hiResOnly = !filtered },
+                    label = { Text("Hi-Res · ${hiResAlbums.size}", maxLines = 1) },
+                    shape = CircleShape, border = null, modifier = Modifier.padding(start = 8.dp),
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = Color.Transparent, labelColor = MaterialTheme.colorScheme.primary,
+                        selectedContainerColor = MaterialTheme.colorScheme.primary, selectedLabelColor = Color.Black,
+                    ),
+                )
+                SymbolButton(Symbol.Refresh, "Rescan local library", onRefresh)
+            }
         }
         pendingDelete?.let { (id, name) ->
             DeletePlaylistDialog(name, { pendingDelete = null }) {
@@ -160,16 +175,19 @@ fun LibraryBrowseScreen(
                 }
             }
         }
-        if (destination in listOf("tracks", "liked", "album", "cueAlbum", "artist", "folder", "playlist", "ytm", "downloads")) {
+        val trackList = destination in listOf("tracks", "liked", "album", "cueAlbum", "artist", "folder", "playlist", "ytm", "downloads")
+        if (trackList) {
             Text(
                 if (destination == "ytm") "${displayed.size} tracks · YouTube Music" else "${displayed.size} tracks · On your device",
                 Modifier.padding(start = 24.dp, top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Row(Modifier.padding(horizontal = 24.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button({ onPlayGroup(displayed, false) }, enabled = displayed.isNotEmpty(), shape = RoundedCornerShape(16.dp), modifier = Modifier.weight(1f)) { Glyph(Symbol.Play, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Play all") }
-                OutlinedButton({ onPlayGroup(displayed, true) }, enabled = displayed.isNotEmpty(), shape = RoundedCornerShape(16.dp), modifier = Modifier.weight(1f)) { Glyph(Symbol.Shuffle, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Shuffle") }
+                val playPress = remember { MutableInteractionSource() }
+                Button({ onPlayGroup(displayed, false) }, interactionSource = playPress, enabled = displayed.isNotEmpty(), shape = CircleShape, modifier = Modifier.weight(1f).height(48.dp).sonoraPressScale(playPress)) { Glyph(Symbol.Play, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Play all") }
+                LibraryShuffleButton(Modifier.weight(1f), displayed.isNotEmpty()) { onPlayGroup(displayed, true) }
             }
         }
+        val rows = if (showBack && trackList) rememberDetailEntrance(displayed.isNotEmpty()).rows else null
         when (destination) {
             "albums", "cue" -> {
                 if (groups.isEmpty()) EmptyCollection(if (destination == "cue") stringResource(R.string.no_cue) else stringResource(R.string.no_albums), stringResource(R.string.album_help), onAddFolder)
@@ -182,13 +200,15 @@ fun LibraryBrowseScreen(
                     Column(Modifier.fillMaxSize()) {
                         Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 4.dp), horizontalArrangement = Arrangement.End) {
                             Box {
-                                Surface(onClick = { sortMenu = true }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceVariant) {
-                                    Row(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SonoraLiquidGlassSurface(tier = LiquidGlassTier.LENS) {
+                                    Row(Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button) { sortMenu = true }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Glyph(Symbol.Sort, Modifier.size(15.dp))
                                         Text(albumSort, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                                     }
                                 }
-                                DropdownMenu(sortMenu, { sortMenu = false }) {
+                                GlassDropdownMenu(sortMenu, { sortMenu = false }) {
                                     listOf("A-Z", "Recently Added", "Year", "Bit Depth").forEach { option ->
                                         DropdownMenuItem(text = { Text(option) }, onClick = { albumSort = option; sortMenu = false })
                                     }
@@ -292,9 +312,9 @@ fun LibraryBrowseScreen(
             else -> if (displayed.isEmpty()) {
                 EmptyCollection(if (destination == "liked") stringResource(R.string.favorites_empty) else stringResource(R.string.nothing_here), if (destination == "liked") stringResource(R.string.star_help) else stringResource(R.string.playlist_help), if (destination in listOf("tracks", "folder")) onAddFolder else null)
             } else LazyColumn(contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = LocalDockClearance.current)) {
-                items(displayed, key = { it.id }, contentType = { "track" }) { track ->
+                itemsIndexed(displayed, key = { _, track -> track.id }, contentType = { _, _ -> "track" }) { index, track ->
                     val active = track.id == currentId
-                    LocalTrackRow(track, active, active && playing, if (destination == "ytm") "YTM" else "LOCAL") {
+                    LocalTrackRow(track, active, active && playing, if (destination == "ytm") "YTM" else "LOCAL", rows?.getOrNull(index) ?: Modifier) {
                         onPlay(displayed, track.id)
                     }
                 }
@@ -304,9 +324,9 @@ fun LibraryBrowseScreen(
 }
 
 @Composable
-fun LocalTrackRow(track: Track, active: Boolean, playing: Boolean, source: String = "LOCAL", onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        CompactCover(track, active && playing)
+fun LocalTrackRow(track: Track, active: Boolean, playing: Boolean, source: String = "LOCAL", modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Row(modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        CompactCover(track, playing, active)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
             Text("${track.artist} · ${track.formatLabel()}", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -361,7 +381,7 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.searchResultsItems(
 
 @Composable
 internal fun DeletePlaylistDialog(name: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Delete playlist?") },
         text = { Text("\"$name\" and its song list will be deleted. Your original music files stay in your library.") },

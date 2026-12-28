@@ -1,0 +1,208 @@
+{
+  "items": [
+    {
+      "musicNavigationButtonRenderer": {
+        "buttonText": {
+          "runs": [
+            {
+              "text": "Chill"
+            }
+          ]
+        },
+        "clickCommand": {
+          "browseEndpoint": {
+            "browseId": "FEmusic_moods_and_genres_category",
+            "params": "ggMPOg1uX1JOQWZFeDByc2Jm"
+          }
+        }
+      }
+    },
+    {
+      "musicNavigationButtonRenderer": {
+        "buttonText": {
+          "runs": [
+            {
+              "text": "Commute"
+            }
+          ]
+        },
+        "clickCommand": {
+          "browseEndpoint": {
+            "browseId": "FEmusic_moods_and_genres_category",
+            "params": "ggMPOg1uX044Z2o5WERLckpU"
+          }
+        }
+      }
+    },
+    {
+      "musicNavigationButtonRenderer": {
+        "buttonText": {
+          "runs": [
+            {
+              "text": "Energy Boosters"
+            }
+          ]
+        },
+        "clickCommand": {
+          "browseEndpoint": {
+            "browseId": "FEmusic_moods_and_genres_category",
+            "params": "ggMPOg1uX2lRZUZiMnNrQnJW"
+          }
+        }
+      }
+    },
+    {
+      "musicNavigationButtonRenderer": {
+        "buttonText": {
+          "runs": [
+            {
+              "text": "Feel Good"
+            }
+          ]
+        },
+        "clickCommand": {
+          "browseEndpoint": {
+            "browseId": "FEmusic_moods_and_genres_category",
+            "params": "ggMPOg1uXzZQbDB5eThLRTQ3"
+          }
+        }
+      }
+    },
+    {
+      "musicNavigationButtonRenderer": {
+        "buttonText": {
+          "runs": [
+            {
+              "text": "Focus"
+            }
+          ]
+        },
+        "clickCommand": {
+          "browseEndpoint": {
+            "browseId": "FEmusic_moods_and_genres_category",
+            "params": "ggMPOg1uX0NvNGNhWThMYWRh"
+          }
+        }
+      }
+    },
+    {
+      "musicNavigationButtonRenderer": {
+        "buttonText": {
+          "runs": [
+            {
+              "text": "Halloween"
+            }
+          ]
+        },
+        "clickCommand": {
+          "browseEndpoint": {
+            "browseId": "FEmusic_moods_and_genres_category",
+            "params": "ggMPOg1uX0VzUzRpMkExMENQ"
+          }
+        }
+      }
+    },
+    {
+      "musicNavigationButtonRenderer": {
+        "buttonText": {
+          "runs": [
+            {
+              "text": "Party"
+            }
+          ]
+        },
+        "clickCommand": {
+          "browseEndpoint": {
+            "browseId": "FEmusic_moods_and_genres_category",
+            "params": "ggMPOg1uX2w1aW1CRDFTSUNo"
+          }
+        }
+      }
+    },
+    {
+      "musicNavigationButtonRenderer": {
+        "buttonText": {
+          "runs": [
+            {
+              "text": "Pride"
+            }
+          ]
+        },
+        "clickCommand": {
+          "browseEndpoint": {
+            "browseId": "FEmusic_moods_and_genres_category",
+            "params": "ggMPOg1uX1YzRjl4a2NKajkx"
+          }
+        }
+      }
+    },
+    {
+      "musicNavigationButtonRenderer": {
+        "buttonText": {
+          "runs": [
+            {
+              "text": "Romance"
+            }
+          ]
+        },
+        "clickCommand": {
+          "browseEndpoint": {
+            "browseId": "FEmusic_moods_and_genres_category",
+            "params": "ggMPOg1uX1JCQnB2QXVYVEIz"
+          }
+        }
+      }
+    },
+    {
+      "musicNavigationButtonRenderer": {
+        "buttonText": {
+          "runs": [
+            {
+              "text": "Sad"
+            }
+          ]
+        },
+        "clickCommand": {
+          "browseEndpoint": {
+            "browseId": "FEmusic_moods_and_genres_category",
+            "params": "ggMPOg1uX3NISTh4UmtWcFgz"
+          }
+        }
+      }
+    },
+    {
+      "musicNavigationButtonRenderer": {
+        "buttonText": {
+          "runs": [
+            {
+              "text": "Sleep"
+            }
+          ]
+        },
+        "clickCommand": {
+          "browseEndpoint": {
+            "browseId": "FEmusic_moods_and_genres_category",
+            "params": "ggMPOg1uX1MxaFQ3Z0JMZkN4"
+          }
+        }
+      }
+    },
+    {
+      "musicNavigationButtonRenderer": {
+        "buttonText": {
+          "runs": [
+            {
+              "text": "Workout"
+            }
+          ]
+        },
+        "clickCommand": {
+          "browseEndpoint": {
+            "browseId": "FEmusic_moods_and_genres_category",
+            "params": "ggMPOg1uXzIxYkNac21YZ2Z0"
+          }
+        }
+      }
+    }
+  ]
+}

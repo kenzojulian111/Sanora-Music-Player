@@ -1,0 +1,18 @@
+<resources>
+    <string name="replay_minutes_listened">Waktu Dengar (Menit)</string>
+    <string name="replay_top_genre">Genre Teratas Saya</string>
+    <string name="replay_top_artist">Artis Teratas Saya</string>
+    <string name="replay_top_artists">5 Artis Teratas Saya</string>
+    <string name="replay_top_songs">5 Lagu Teratas Saya</string>
+    <string name="replay_sound_status">Profil Musik Saya</string>
+    <string name="replay_listening_age">Usia Musik Saya</string>
+    <string name="replay_listening_hour">Jam Favorit Saya</string>
+    <string name="replay_peak_hour">"Jam puncak   /   %1$02d:00"</string>
+    <string name="replay_genre_plays">"%1$s   ·   %2$d kali diputar"</string>
+    <string name="replay_intro_stats">"%1$d pemutaran   /   %2$d lagu bertag"</string>
+    <string name="replay_top_album">"Album Teratas   /   %1$s"</string>
+    <string name="replay_untagged">Tanpa tag</string>
+    <string name="replay_missing_genre">Lagu yang diputar tidak punya tag genre</string>
+    <string name="replay_missing_artist">Tidak ada tag artis tahun ini</string>
+    <string name="replay_missing_tags">Tidak ada tag yang cocok</string>
+</resources>

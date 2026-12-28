@@ -8,8 +8,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.withSave
 import com.sonora.R
+import com.sonora.data.Track
 import com.sonora.data.history.*
-import com.sonora.ui.ArtworkLoader
 import java.util.Locale
 import kotlin.math.sin
 
@@ -23,20 +23,15 @@ internal fun ReplaySummary.covers(): List<ReplayRank> {
     return (ranked.distinctBy { it.track?.artworkUri ?: it.track?.id } + ranked)
         .distinctBy { it.track?.id }.take(4)
 }
-internal fun String?.replayLocal() = this?.takeIf {
-    it.startsWith("content://") || it.startsWith("file://") || it.startsWith('/')
-}
-internal fun com.sonora.data.Track.replayLocal() = copy(artworkUri = artworkUri.replayLocal())
-internal typealias Covers = Map<String, Bitmap?>
-internal suspend fun ReplaySummary.loadArt(context: Context): Covers {
-    val large = (covers() + listOfNotNull(songs.firstOrNull(),artists.firstOrNull())).mapNotNull { it.track?.id }.toSet()
-    val tracks = (covers() + artists + songs.take(1)).mapNotNull { it.track }.distinctBy { it.id }
-    return tracks.associate { t ->
-        // Preserve the original key for disk cache hits, strip remote sources before decoding.
-        val key = "${t.uri}:${t.modified}:${t.pictureOffset}:${t.pictureLength}:${t.artworkUri}"
-        val size = if (t.id in large) 720 else 144
-        val image = ArtworkLoader.load(context.contentResolver, context, t, key, size)
-        t.id to if (image?.config == Bitmap.Config.HARDWARE) image.copy(Bitmap.Config.ARGB_8888, false) else image
+// A song, album and artist can share a representative track but have different covers.
+internal typealias Covers = Map<List<Track>, Bitmap?>
+internal suspend fun ReplaySummary.loadArt(context: Context, highlights: List<ReplayRank> = emptyList()): Covers {
+    val large = (covers() + listOfNotNull(songs.firstOrNull(), artists.firstOrNull())).map { it.artworkCandidates }.toSet()
+    val ranks = (covers() + artists + songs + genres.take(1) + albums.take(1) + highlights)
+        .filter { it.artworkCandidates.isNotEmpty() }.distinctBy { it.artworkCandidates }
+    return ranks.associate { rank ->
+        val image = rank.loadCover(context, if (rank.artworkCandidates in large) 720 else if (rank in highlights) 420 else 144)
+        rank.artworkCandidates to if (image?.config == Bitmap.Config.HARDWARE) image.copy(Bitmap.Config.ARGB_8888, false) else image
     }
 }
 
@@ -100,20 +95,28 @@ internal fun Canvas.aura(theme: ReplayThemeSpec) {
 }
 
 /** Fixed design coordinates keep preview, file and collector slide aligned. */
-internal class ReplayPoster(val s: ReplaySummary, val theme: ReplayThemeSpec, val spot: Spotlight, val art: Covers, appContext: Context) {
+internal data class RankLine(val name: String, val baseline: Int) {
+    val size = 40
+    val width = 384
+}
+internal fun rankLine(index: Int, name: String) = RankLine(name, 1090 + index * 78)
+
+internal class ReplayPoster(val s: ReplaySummary, val theme: ReplayThemeSpec, val spot: Spotlight, val art: Covers, appContext: Context,
+                            identity: ReplayIdentity? = null, showName: Boolean = true, private val avatar: Bitmap? = null) {
     private val logo: Bitmap? by lazy { appLogoBitmap(appContext, 112) }
     private val colors = theme.palette
     private val artist = s.artists.firstOrNull()
-    private val signature = ReplayYear(theme.year).signature
+    private val footer = replayFooter(ReplayYear(theme.year).signature, identity, showName)
+    fun drawFooter(canvas: Canvas, y: Float) = canvas.drawReplayFooter(footer, logo, avatar, y, accent = colors[2])
     private val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { typeface = Typeface.DEFAULT_BOLD }
-    private fun Canvas.line(value: String?, x: Int, y: Int, size: Int, width: Int, tint: Int = Color.WHITE, center: Boolean = false) {
+    private fun Canvas.line(value: String?, x: Int, y: Int, size: Int, width: Int, tint: Int = Color.WHITE, center: Boolean = false, shrink: Boolean = true) {
         paint.shader = null
         paint.color = tint
         paint.textAlign = if (center) Paint.Align.CENTER else Paint.Align.LEFT
         paint.textSize = size.toFloat()
         val raw = (value ?: "—").take(256).replace('\n',' ').replace('\r',' ')
         val length = paint.measureText(raw)
-        if (length > width) paint.textSize *= (width / length).coerceAtLeast(.69f)
+        if (shrink && length > width) paint.textSize *= (width / length).coerceAtLeast(.69f)
         drawText(TextUtils.ellipsize(raw,paint,width.toFloat(),TextUtils.TruncateAt.END).toString(), x.toFloat(), y.toFloat(), paint)
     }
     private fun Canvas.cover(rank: ReplayRank?, x: Float, y: Float, edge: Float, round: Boolean = false) = withSave {
@@ -123,7 +126,7 @@ internal class ReplayPoster(val s: ReplaySummary, val theme: ReplayThemeSpec, va
         paint.color = Color.WHITE
         drawRoundRect(RectF(rect).apply { inset(-5f,-5f) },r+5,r+5,paint)
         clipPath(Path().apply { addRoundRect(rect,r,r,Path.Direction.CW) })
-        val image = art[rank?.track?.id]
+        val image = art[rank?.artworkCandidates]
         if (image == null) {
             drawColor(INK)
             for (i in 1..12) {
@@ -202,9 +205,10 @@ internal class ReplayPoster(val s: ReplaySummary, val theme: ReplayThemeSpec, va
                         val x = 68+col*484
                         line(if (col==0) "Top Artists" else "Top Songs",x,989,60,448)
                         if (ranks.isEmpty()) line("No tags",x,1090,40,440)
-                        ranks.forEachIndexed { i, rank ->
-                            line("0${i+1}",x,1090+i*78,32,56,colors[1])
-                            line(rank.name,x+66,1090+i*78,40,384)
+                        ranks.take(5).forEachIndexed { i, rank ->
+                            val row = rankLine(i, rank.name)
+                            line("0${i+1}",x,row.baseline,32,56,colors[1])
+                            line(row.name,x+66,row.baseline,row.size,row.width,shrink=false)
                         }
                     }
                     field("Minutes Listened",s.listenedMs.minutes(),68,1540)
@@ -237,7 +241,7 @@ internal class ReplayPoster(val s: ReplaySummary, val theme: ReplayThemeSpec, va
                     line(spot.comparison(),68,1358,33,445,colors[3])
                     field("Listening Ritual",listOfNotNull(s.peakHour?.let { "%02d:00".format(Locale.US,it) },s.profile.format).joinToString(" · ").ifEmpty { "—" },68,1490,940)
                 }
-                Poster.Artist -> withSave { rotate(-4f,540f,920f); drawBitmap(collector(),120f,340f,null) }
+                Poster.Artist -> drawBitmap(collector(),120f,340f,null)
                 Poster.Number -> {
                     line(spot.label,540,1020,70,930,center=true)
                     line(spot.number?.toString(),540,1440,460,962,center=true)
@@ -248,8 +252,7 @@ internal class ReplayPoster(val s: ReplaySummary, val theme: ReplayThemeSpec, va
             paint.shader = null
             paint.color = 0xFFE3C57E.toInt()
             drawRect(68f,1730f,1012f,1733f,paint)
-            logo?.let { drawBitmap(it, null, RectF(68f,1788f,124f,1844f), paint) }
-            line(signature,144,1832,40,820)
+            drawFooter(this, 1816f)
         }
         return image
     }

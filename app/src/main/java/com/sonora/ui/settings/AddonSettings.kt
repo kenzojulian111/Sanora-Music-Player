@@ -1,5 +1,7 @@
 package com.sonora.ui.settings
 
+import com.sonora.ui.glass.*
+
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import com.sonora.R
@@ -10,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -153,7 +154,7 @@ internal fun AddonSettings() {
                                         ?: options.first().label + " ▾",
                                 )
                             }
-                            DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                            GlassDropdownMenu(expanded, onDismissRequest = { expanded = false }) {
                                 options.forEach { option ->
                                     DropdownMenuItem(
                                         text = { Text(option.label) },

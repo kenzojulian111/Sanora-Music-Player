@@ -1,9 +1,12 @@
 package com.sonora.ui.library
 
+import com.sonora.ui.glass.*
+
 import androidx.compose.ui.res.stringResource
 import com.sonora.R
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -23,7 +26,7 @@ import com.sonora.ui.Symbol
 import com.sonora.playback.DriveLink
 import com.sonora.playback.DriveSources
 import com.sonora.player.YtmSearchUiState
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FiniteAnimationSpec
 import com.sonora.ui.time
 import com.sonora.ytm.YtmSong
 
@@ -120,9 +123,12 @@ internal fun LazyListScope.driveItems(
 }
 
 internal fun LazyListScope.youtubeItems(
-    state: ResultSections, active: Boolean, onPlayYtmSong: (YtmSong) -> Unit,
+    state: ResultSections, active: Boolean, fade: FiniteAnimationSpec<Float>?, onPlayYtmSong: (YtmSong) -> Unit,
     onCard: (com.sonora.data.RecentSearch) -> Unit, showAll: Boolean, toggleAll: () -> Unit,
 ) {
+    val resultFade: LazyItemScope.() -> Modifier = {
+        Modifier.animateItem(fadeInSpec = fade, placementSpec = null, fadeOutSpec = fade)
+    }
     val ytmState = state.youtube
     val waiting = ytmState.pending || state.isYtmLoading
     val cards = if (waiting) emptyList() else ytmState.cards.mapNotNull { it.searchItem() }.distinctBy { it.stableId }
@@ -138,31 +144,33 @@ internal fun LazyListScope.youtubeItems(
         }
     }
     items(cards.take(cardLimit), key = { "card:" + it.stableId }) { card ->
-        Box(Modifier.animateItem(placementSpec = null).padding(horizontal = 24.dp)) { SearchItemRow(card, { onCard(card) }) }
+        Box(resultFade().padding(horizontal = 24.dp)) { SearchItemRow(card, { onCard(card) }) }
     }
     when {
         state.isYtmLoading -> item(key = "ytm-loading") {
-            Box(Modifier.animateItem(fadeOutSpec = tween(130), placementSpec = null)) {
-                SearchSkeleton(active)
-            }
+            Box(resultFade()) { SearchSkeleton(active, state.skeletonRows) }
         }
         waiting -> Unit
         ytmState.error != null -> item(key = "ytm-error") {
-            Text(stringResource(R.string.search_error), Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(R.string.search_error), resultFade().padding(horizontal = 24.dp), style = MaterialTheme.typography.bodySmall)
         }
         songs.isNotEmpty() -> items(songs, key = { "ytm:" + it.videoId }) { song ->
             val track = song.toTrack()
             val context = LocalContext.current
             Row(
-                Modifier.animateItem(fadeInSpec = tween(150), placementSpec = null).fillMaxWidth().clickable { onPlayYtmSong(song) }
+                resultFade().fillMaxWidth().clickable { onPlayYtmSong(song) }
                     .padding(horizontal = 24.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                com.sonora.ui.CoverArt(track, Modifier.size(48.dp), cornerRadius = 10.dp, pixels = 160)
+                Box {
+                    com.sonora.ui.CoverArt(track, Modifier.size(48.dp), cornerRadius = 10.dp, pixels = 160)
+                    if (track.id == com.sonora.ui.theme.LocalActiveTrack.current) com.sonora.ui.theme.MiniEqualizer(Modifier.align(Alignment.Center))
+                }
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                     Text(
-                        song.artist + if (song.isVideo) " · Video" else "",
+                        (if (song.hasArtist) song.artist else stringResource(R.string.unknown_artist)) +
+                            if (song.isVideo) " · Video" else "",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodySmall,
@@ -184,7 +192,7 @@ internal fun LazyListScope.youtubeItems(
         cards.isEmpty() -> item(key = "ytm-empty") {
             Text(
                 stringResource(R.string.no_ytm),
-                Modifier.padding(horizontal = 24.dp),
+                resultFade().padding(horizontal = 24.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -243,7 +251,7 @@ internal fun DriveImportSection(onPlayDrive: (String, String?) -> Unit, onOpenFo
 internal fun DriveImportDialog(onDismiss: () -> Unit, onPlayDrive: (String, String?) -> Unit, onOpenFolder: (String) -> Unit = {}) {
     var link by rememberSaveable { mutableStateOf("") }
     var error by rememberSaveable { mutableStateOf<Int?>(null) }
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.import_drive)) },
         text = {

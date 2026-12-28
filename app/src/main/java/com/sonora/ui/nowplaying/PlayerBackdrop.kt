@@ -108,7 +108,7 @@ internal fun blurredArtworkPixels(cover: Bitmap): IntArray {
 }
 
 /** Separable box blur, two passes handled by the caller. O(w*h) per pass. */
-private fun boxBlur(pixels: IntArray, w: Int, h: Int, radius: Int) {
+internal fun boxBlur(pixels: IntArray, w: Int, h: Int, radius: Int) {
     val tmp = IntArray(pixels.size)
     val div = (radius * 2 + 1).toFloat()
     for (y in 0 until h) {
@@ -167,7 +167,7 @@ internal fun rememberAmbientArtwork(cover: Bitmap?): PlayerArtwork? {
 @Composable
 internal fun AmbientArtworkWash(artwork: PlayerArtwork?, modifier: Modifier = Modifier, alpha: Float = .45f, scale: Float = 1.3f) {
     val saturation = remember { androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(1.3f) } }
-    Crossfade(artwork, modifier, tween(300), label = "ambient artwork wash") { art ->
+    Crossfade(artwork, modifier, tween(motionDuration(SonoraMotion.Ambient, LocalReducedEffects.current)), label = "ambient artwork wash") { art ->
         art?.wash?.let { wash ->
             Image(
                 wash.asImageBitmap(), null,
@@ -185,7 +185,7 @@ internal fun PlayerBackdrop(artwork: PlayerArtwork, modifier: Modifier = Modifie
     // Layer 0: full-bleed blurred artwork over the canvas colour. No opaque
     // dominant-colour fill anywhere: controls sit directly on the wash.
     Crossfade(artwork, modifier.background(com.sonora.ui.theme.SonoraTokens.Canvas),
-        tween(if (reduced) 120 else GlassTokens.tintMillis), label = "artwork backdrop") { art ->
+        tween(motionDuration(SonoraMotion.Ambient, reduced)), label = "artwork backdrop") { art ->
         Box(Modifier.fillMaxSize()) {
             art.wash?.let {
                 val wash = Modifier.matchParentSize()

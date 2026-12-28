@@ -25,6 +25,9 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.util.lerp
 import androidx.core.content.edit
 import com.sonora.ui.components.topChromeInsets
+import com.sonora.ui.components.FloatingMenuState
+import com.sonora.ui.components.backdrop.backdrops.layerBackdrop
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
@@ -47,7 +50,8 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.stateDescription
-import com.sonora.ui.components.liquidGlass
+import com.sonora.ui.glass.*
+import com.sonora.ui.replay.ReplayIdentity
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -84,6 +88,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import com.sonora.ui.theme.LocalReducedEffects
+import com.sonora.ui.theme.SonoraMotion
 import com.sonora.ui.theme.MotionTokens
 import com.sonora.ui.theme.LocalPersistentLyricsControls
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -119,6 +124,9 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
  positionMs: () -> Long = { p.positionMs },
  theme: PlayerTheme = PlayerTheme.Default, onTheme: (PlayerTheme) -> Unit = {},
  offlineShuffleMode: OfflineShuffleMode = OfflineShuffleMode.RANDOM,
+ direction: Int = 1,
+ menuLinks: PlayerMenuLinks = PlayerMenuLinks(),
+ lyricIdentity: ReplayIdentity? = null,
 ) {
  val host = androidx.activity.compose.LocalActivity.current
  val context = LocalContext.current.applicationContext
@@ -137,7 +145,12 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
   }
  }
  var styles by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
- var moreActions by remember(p.currentId) { mutableStateOf(false) }
+ val reducedMenuMotion = rememberUpdatedState(com.sonora.ui.theme.rememberReduceMotionEnabled())
+ // A song change removes the overlay and cancels any pending exit action for its previous owner.
+ val menu = remember(p.currentId, track?.id) { FloatingMenuState { reducedMenuMotion.value } }
+ val moreActions = menu.mounted
+ val menuBackdrop = rememberGlassCapture(moreActions)
+ var songInfo by remember(p.currentId) { mutableStateOf(false) }
  val videoNotice = remember(track) {
   when {
    track?.isYtmMusicVideo() == true -> null
@@ -168,7 +181,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
    if(remove) db.deleteReading(entry) else db.saveReading(entry.copy(kana=kana))
    revision++; editing=null
   } }
-  AlertDialog(onDismissRequest={editing=null},title={Text(entry.token)},text={OutlinedTextField(kana,{kana=it.take(80)},label={Text("Kana for this song")})},
+  GlassAlertDialog(onDismissRequest={editing=null},title={Text(entry.token)},text={OutlinedTextField(kana,{kana=it.take(80)},label={Text("Kana for this song")})},
    confirmButton={TextButton({save(false)}, enabled=kana.isNotBlank() && kana.all {it in 'ぁ'..'ん'||it in 'ァ'..'ン'||it=='ー'||it.code in 0x4E00..0x9FFF}) { Text("Save") }},
    dismissButton={TextButton({if(entry.kana.isEmpty()) editing=null else save(true)}) { Text(if(entry.kana.isEmpty()) "Cancel" else "Reset") }})
  }
@@ -243,22 +256,8 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
  }
  val offsetMs = timing.delayMs.toLong()
  var showTiming by remember(timingKey) { mutableStateOf(false) }
- val trackMenu: @Composable () -> Unit = {
-  DropdownMenu(expanded=moreActions, onDismissRequest={ moreActions=false }, containerColor=Color(0xF018181D)) {
-   DropdownMenuItem(text={ Text("Player style") }, onClick={ moreActions=false; styles=true }, leadingIcon={ Glyph(Symbol.Palette) })
-   if (track != null) DropdownMenuItem(text={ Text("Search lyrics manually") },
-    onClick={ moreActions=false; manual=true }, leadingIcon={ Glyph(Symbol.Search) })
-   DropdownMenuItem(text={ Text("Lyrics timing") }, enabled=lyrics.synced && track != null,
-    onClick={ moreActions=false; showTiming=true }, leadingIcon={ Glyph(Symbol.History) })
-   DropdownMenuItem(text={ Text("Add to playlist") }, onClick={ moreActions=false; onMore() }, leadingIcon={ Glyph(Symbol.Plus) })
-   if (track?.uri?.startsWith("ytm://") == true) DropdownMenuItem(text={ Text("Download for offline") }, onClick={
-    moreActions=false; com.sonora.data.YtmDownloadWorker.enqueue(context, track)
-    android.widget.Toast.makeText(context, "Download queued", android.widget.Toast.LENGTH_SHORT).show()
-   }, leadingIcon={ Glyph(Symbol.Download) })
-  }
- }
- if (showTiming) ModalBottomSheet(onDismissRequest={ showTiming=false },
-  sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true), containerColor=Color(0xF016161A), contentColor=Color.White) {
+ if (songInfo && track != null) PlayerSongInfo(track) { songInfo = false }
+ if (showTiming) GlassModalSheet({ showTiming=false }) {
   Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(16.dp)) {
    LyricsTimingControls(timing, spanMs) {
     timing = it
@@ -279,9 +278,8 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
    revision++
   }
  }
- if (providers) ModalBottomSheet(onDismissRequest={ providers=false;request=null },
-  sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),containerColor=Color.Transparent,contentColor=Color.White,dragHandle=null) {
-  Column(Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(topStart=28.dp,topEnd=28.dp),Color(0xF016161A))
+ if (providers) GlassModalSheet({ providers=false;request=null }, showHandle = false) {
+  Column(Modifier.fillMaxWidth()
    .verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal=22.dp,vertical=12.dp)) {
    Box(Modifier.align(Alignment.CenterHorizontally).padding(bottom=18.dp).size(36.dp,4.dp).background(Color.White.copy(alpha=.45f),CircleShape))
    Text("Lyrics provider", style=MaterialTheme.typography.headlineSmall, color=Color.White)
@@ -360,20 +358,29 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
  val lines = remember(lyrics.lines, timing, originMs, spanMs) {
   timing.copy(delayMs=0).applyTo(lyrics.lines, originMs, spanMs)
  }
+ val selection = remember(p.currentId, track?.id, lyrics.source, lines) { LyricSelectionState() }
  val active by remember(lines, lyrics.synced, positionMs, offsetMs) {
-  derivedStateOf(structuralEqualityPolicy()) {
-   if (lyrics.synced) LrcParser.activeIndex(lines, effectiveLyricsPositionMs(positionMs(), offsetMs)) else -1
-  }
+  activeLyricIndex(lines, lyrics.synced, positionMs, offsetMs)
  }
  val white=Color(0xFFF9F8FC);val muted=white.copy(alpha=if (theme == PlayerTheme.Vinyl || theme == PlayerTheme.Cassette) .84f else .65f)
- val reducedMotion = com.sonora.ui.theme.LocalReducedEffects.current
+ val reducedMotion = reducedMenuMotion.value
+ val playerVisible = !selection.preview && !styles && !moreActions && !songInfo && !manual && !providers && !showTiming && editing == null
+ val loopsEnabled = com.sonora.ui.theme.rememberLoopEnabled(p.playing && playerVisible && section == 0) && !LocalReducedEffects.current
+ val moving = loopsEnabled && !p.buffering
  val reducedLyricsMotion = LocalPersistentLyricsControls.current
  val dismiss = motion::close
- androidx.activity.compose.BackHandler { if(section != 0) section=0 else dismiss() }
+ androidx.activity.compose.BackHandler {
+  when {
+   selection.preview -> selection.preview = false
+   selection.selecting -> selection.cancel()
+   section != 0 -> section = 0
+   else -> dismiss()
+  }
+ }
  // The header can collapse the player even when synced lyrics are mid-song.
  // Leave gestures in the scrolling area to the list and its nested scroll connection.
  VideoFullscreenEffect(fullscreen) { fullscreen = false }
- val dragHandle = Modifier.playerSheetGestures(motion) { true }
+ val dragHandle = if (selection.selecting) Modifier else Modifier.playerSheetGestures(motion) { true }
  val sheetScrollConnection = remember(motion) {
   object : NestedScrollConnection {
    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
@@ -393,20 +400,30 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
    }
   }
  }
- CompositionLocalProvider(LocalContentColor provides white) {
- Box(Modifier.fillMaxSize().then(if (fullscreen) Modifier else Modifier.nestedScroll(sheetScrollConnection).playerSheetGestures(motion))
+ CompositionLocalProvider(LocalContentColor provides white,
+  com.sonora.ui.components.LocalGlassAmbient provides palette.accent.copy(.13f)) {
+ CompositionLocalProvider(LocalSkipDirection provides direction, com.sonora.ui.theme.LocalActiveTrack provides p.currentId,
+  com.sonora.ui.theme.LocalMotionActive provides (playerVisible && com.sonora.ui.theme.LocalMotionActive.current)) {
+ Box(Modifier.fillMaxSize().then(if (fullscreen || selection.selecting) Modifier else Modifier.nestedScroll(sheetScrollConnection).playerSheetGestures(motion))
   .onSizeChanged { motion.height = it.height.coerceAtLeast(1).toFloat() }.graphicsLayer {
   val progress = motion.progress
   translationY = (1f - progress) * motion.travel
   alpha = playerFade(progress, 0f, if (reducedMotion || section != 0 || theme == PlayerTheme.Video) .25f else .08f)
   shape=RoundedCornerShape(28.dp * (1f - progress))
   clip=true
- }) {
-  if (theme != PlayerTheme.Cassette || section == 1 || section == 3) PlayerBackdrop(artwork, Modifier.fillMaxSize().graphicsLayer { alpha = (motion.progress * 1.65f).coerceAtMost(1f) },
+ }.then(if (moreActions || selection.preview) Modifier.clearAndSetSemantics { } else Modifier)
+  .then(if (menuBackdrop != null) Modifier.layerBackdrop(menuBackdrop) else Modifier)) {
+  val showBackdrop = theme != PlayerTheme.Cassette || section == 1 || section == 3
+  val artLayer = rememberGlassCapture(showBackdrop)
+  if (showBackdrop) {
+   PlayerBackdrop(artwork, Modifier.fillMaxSize().then(if (artLayer != null) Modifier.layerBackdrop(artLayer) else Modifier)
+    .graphicsLayer { alpha = motion.progress },
    lyrics = section == 1, portraitPoster = theme == PlayerTheme.Poster && !landscape && section != 1 && section != 3,
-   drift = if (theme != PlayerTheme.Default || section != 0 || styles) null else {
+   drift = if (theme != PlayerTheme.Default || !moving) null else {
     { kotlin.math.sin(positionMs() * Math.PI / 16000.0).toFloat() * motion.progress }
    })
+  }
+  CompositionLocalProvider(LocalSonoraBackdropLayer provides artLayer) {
    AnimatedContent(
     targetState=(if(section==2 || section==4) 0 else section) to theme,
     modifier = Modifier.graphicsLayer {
@@ -426,9 +443,9 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
     },
     label="now-playing-queue-transition",
    ) { (page, layout) ->
-   if(page==3 || page==1) QueueCanvas(p,track,queueTracks,liked,onFavorite,{ moreActions=true },trackMenu,onSeek,onToggle,onPrevious,onNext,onShuffle,onRepeat,onQueue,onMoveQueue,autoPlay,onAutoPlay,{section=if(page==1) 0 else 1},{section=if(page==3) 0 else 3},white,muted,dragHandle,if(page==1) lines else null,active,positionMs,{ innerListAtTop = it },signal.outputName(),
+   if(page==3 || page==1) QueueCanvas(p,track,queueTracks,liked,onFavorite,menu,onSeek,onToggle,onPrevious,onNext,onShuffle,onRepeat,onQueue,onMoveQueue,autoPlay,onAutoPlay,{section=if(page==1) 0 else 1},{section=if(page==3) 0 else 3},white,muted,dragHandle,if(page==1) lines else null,if (selection.selecting) -1 else active,positionMs,{ innerListAtTop = it },signal.outputName(),
     lyrics,mode,{ mode=modes[(modes.indexOf(mode)+1)%3]; prefs.edit { putString("readingMode",mode) } },{ token -> track?.id?.let { id -> editorScope.launch { val entries=db.readings(id); if(p.currentId==id) editing=entries.find {it.token==token} ?: ReadingOverride(id,token,"") } } },{failed=null;manual=true},manual || providers || styles || moreActions || showTiming || editing != null,offlineShuffleMode,
-    offsetMs=offsetMs, lyricCredit=when {
+    selection=selection, offsetMs=offsetMs, lyricCredit=when {
      overrideMeta?.sourceId?.startsWith("local:") == true -> "Imported lyrics"
      overrideMeta?.isManual == true -> "LRCLIB · Manual selection"
      else -> null
@@ -507,8 +524,8 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
    } == true
    val cover: @Composable () -> Unit = {
     // Artwork breath (spec §8.2): full size playing, eased down paused.
-    val breathScale by animateFloatAsState(if (reducedMotion || p.playing) 1f else .89f,
-     com.sonora.ui.theme.SonoraMotion.springFluid<Float>(), label = "artwork breath")
+    val breathScale by animateFloatAsState(if (p.playing) 1f else .935f,
+     if (reducedMotion) androidx.compose.animation.core.snap() else SonoraMotion.GlassGlide, label = "artwork breath")
 
     if (curved) Box(Modifier.width(pane).height(hero)) {
      val seamClip = remember(artSeamPath) {
@@ -573,6 +590,8 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
         val mini = motion.miniCover
         val t = if (mini.isEmpty || reducedMotion) 1f else motion.progress
         val start = mini.width / size.width.coerceAtLeast(1f)
+        shadowElevation = (3f + 15f * ((breathScale - .935f) / .065f).coerceIn(0f, 1f)).dp.toPx() * t
+        shape = RoundedCornerShape(18.dp)
         val zoom = lerp(start, breathScale, t)
         scaleX = zoom / lerp(start / widthFraction, 1f, t)
         scaleY = zoom / lerp(start / heightFraction, 1f, t)
@@ -628,25 +647,23 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
      }
    }
    val more: @Composable () -> Unit = {
-     Box {
-      PlayerGlassCircleButton({ moreActions = true }, "Track options", white) { Glyph(Symbol.More,Modifier.size(21.dp)) }
-      trackMenu()
+     PlayerMenuAnchor(menu) { show ->
+      PlayerGlassCircleButton(show, stringResource(R.string.menu_track_options), white) { Glyph(Symbol.More,Modifier.size(21.dp)) }
      }
    }
    val transport: @Composable () -> Unit = {
       Row(Modifier.padding(horizontal=4.dp, vertical=2.dp),
        verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(4.dp)) {
        SkipButton(Symbol.Previous, onPrevious, 27.dp)
-       IconButton(onToggle, Modifier.semantics { contentDescription=if(p.playing) "Pause playback" else "Start playback" }) { Glyph(if(p.playing) Symbol.Pause else Symbol.Play, Modifier.size(34.dp)) }
+       PlayPauseButton(p.playing, onToggle, Modifier, 34.dp)
        SkipButton(Symbol.Next, onNext, 27.dp)
       }
    }
    val posterRail: @Composable () -> Unit = {
     Column(horizontalAlignment=Alignment.CenterHorizontally, verticalArrangement=Arrangement.spacedBy(8.dp)) {
      RailAction(Symbol.Album,"Player layout",{styles=true},size=42.dp)
-     Box {
-      RailAction(Symbol.More,"Track options",{moreActions=true},size=42.dp)
-      trackMenu()
+     PlayerMenuAnchor(menu) { show ->
+      RailAction(Symbol.More, stringResource(R.string.menu_track_options), show, size=42.dp)
      }
       RailAction(Symbol.Star,if(liked) "Remove from liked music" else "Like track",onFavorite,if(liked) Color(0xFFE3C57E) else white,size=42.dp)
       RailAction(Symbol.Previous,"Previous track",onPrevious,size=42.dp)
@@ -665,9 +682,8 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
       Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.SpaceBetween) {
        RailAction(Symbol.Album, "Player layout", { styles = true }, size = buttonSize, iconSize = iconSize)
-       Box {
-        RailAction(Symbol.More, "Track options", { moreActions = true }, size = buttonSize, iconSize = iconSize)
-        trackMenu()
+       PlayerMenuAnchor(menu) { show ->
+        RailAction(Symbol.More, stringResource(R.string.menu_track_options), show, size = buttonSize, iconSize = iconSize)
        }
        RailAction(Symbol.Star, if (liked) "Remove from liked music" else "Like track", onFavorite,
                   if (liked) Color(0xFFE3C57E) else white, size = buttonSize, iconSize = iconSize, liked = liked)
@@ -703,21 +719,17 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
      val metadata: @Composable () -> Unit = {
      Row(Modifier.fillMaxWidth().padding(end = if (!wide && rail && !poster) 56.dp else 0.dp)
       .padding(vertical=if (wide) 0.dp else 6.dp), verticalAlignment=Alignment.CenterVertically) {
-     AnimatedContent(p.title to p.artist, Modifier.weight(1f).padding(end=8.dp), transitionSpec = {
-      if (reducedMotion) fadeIn(tween(120)) togetherWith fadeOut(tween(90))
-      else if (poster) fadeIn(tween(120)) togetherWith fadeOut(tween(90))
-      else (fadeIn(tween(190, 30)) + slideInVertically(tween(220)) { it / 7 }) togetherWith
-       (fadeOut(tween(110)) + slideOutVertically(tween(130)) { -it / 10 })
-     }, label="player credits") { (title, artist) ->
+     PlayerCredits(p.title, p.artist, Modifier.weight(1f).padding(end=8.dp), direction) { title, artist ->
        Column {
         val reveal = if (poster && !reducedMotion) rememberPosterReveal() else null
         var titleOverflow by remember(title) { mutableStateOf(false) }
-         Text(title, Modifier.then(if(videoLayout) Modifier.videoTitleFade() else if(titleOverflow) Modifier.textRightEdgeFade() else Modifier).posterLine(reveal, false).basicMarquee(),
+         Text(title, Modifier.then(if(videoLayout) Modifier.videoTitleFade() else if(titleOverflow) Modifier.textRightEdgeFade() else Modifier).posterLine(reveal, false)
+          .then(if (moving) Modifier.basicMarquee() else Modifier),
           style=if (poster && !wide) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleLarge, fontWeight=FontWeight.Bold,
             fontSize=if (poster) 21.sp else if (wideVinyl || layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette) 22.sp else 20.sp,
            maxLines=1, color=white,
           onTextLayout={ titleOverflow=it.didOverflowWidth })
-        Text(artist, Modifier.posterLine(reveal, true).basicMarquee(initialDelayMillis=2400), style=MaterialTheme.typography.titleMedium,
+        Text(artist, Modifier.posterLine(reveal, true).then(if (moving) Modifier.basicMarquee(initialDelayMillis=2400) else Modifier), style=MaterialTheme.typography.titleMedium,
         fontSize=if (layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette || poster) 14.sp else 18.sp, fontWeight=FontWeight.Medium, maxLines=1, color=muted)
         if (poster || layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette) {
          Text(playingFrom, Modifier.padding(top=2.dp),
@@ -813,7 +825,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
     }
     if ((!wide || videoLayout) && !rail) Row(Modifier.fillMaxWidth().padding(horizontal=10.dp, vertical=4.dp),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically) {
      SkipButton(Symbol.Previous, onPrevious, 34.dp, Modifier.size(58.dp))
-     IconButton(onToggle,Modifier.size(72.dp).semantics {contentDescription=if(p.playing) "Pause playback" else "Start playback"}) {Glyph(if(p.playing) Symbol.Pause else Symbol.Play,Modifier.size(48.dp))}
+     PlayPauseButton(p.playing, onToggle, Modifier.size(72.dp), 48.dp)
      SkipButton(Symbol.Next, onNext, 34.dp, Modifier.size(58.dp))
     }
      if (layout != PlayerTheme.Vinyl && layout != PlayerTheme.Cassette) Box { HardwareVolume(compact=widePoster) }
@@ -830,7 +842,10 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
      Text(if (videoEngine != null) "$outputLabel · Media3 (not Direct USB)" else outputLabel, Modifier.align(Alignment.CenterHorizontally).clickable { section=4 }.padding(horizontal=8.dp),
       style=MaterialTheme.typography.labelSmall, color=muted, maxLines=1, overflow=TextOverflow.Ellipsis)
     }
-    if(p.buffering) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (p.buffering) {
+     if (loopsEnabled) LinearProgressIndicator(Modifier.fillMaxWidth())
+     else Spacer(Modifier.fillMaxWidth().height(4.dp).progressSemantics().background(muted))
+    }
     p.error?.let {Text(it,color=Color(0xFFFFA4A4))}
    }
    }
@@ -840,9 +855,8 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
      Column(horizontalAlignment=Alignment.CenterHorizontally, verticalArrangement=Arrangement.spacedBy(spacing)) {
       if (badge) HiResMark(Modifier.align(Alignment.End))
       RailAction(Symbol.Album, "Player layout", { styles = true }, size = 42.dp)
-      Box {
-       RailAction(Symbol.More, "Track options", { moreActions = true }, size = 42.dp)
-       trackMenu()
+      PlayerMenuAnchor(menu) { show ->
+       RailAction(Symbol.More, stringResource(R.string.menu_track_options), show, size = 42.dp)
       }
       RailAction(Symbol.Star, if (liked) "Remove from liked music" else "Like track", onFavorite,
                  if (liked) Color(0xFFE3C57E) else white, size = 42.dp, liked = liked)
@@ -880,6 +894,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
       onFavorite = onFavorite,
       onExit = dismiss,
       onLayoutSwitch = { styles = true },
+      menu = menu,
       onOpenLyrics = { section = 1 },
       onOpenOutput = { section = 2 },
       onOpenQueue = { section = 3 },
@@ -920,7 +935,8 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
       Box(Modifier.width(36.dp).height(4.dp).clip(CircleShape).background(white.copy(alpha=.28f)))
      }
      Row(Modifier.fillMaxWidth().padding(horizontal=if (wide) 8.dp else 16.dp,vertical=if (wide) 0.dp else 4.dp),verticalAlignment=Alignment.CenterVertically) {
-      IconButton(dismiss, Modifier.size(48.dp).semantics { contentDescription="Close Now Playing" }) {
+      SonoraLiquidGlassSurface(tier = LiquidGlassTier.LENS) {
+       IconButton(dismiss, Modifier.size(48.dp).semantics { contentDescription="Close Now Playing" }) {
        Glyph(Symbol.Down, Modifier.size(21.dp).graphicsLayer {
         shadowElevation = 8.dp.toPx()
         ambientShadowColor = Color.Black.copy(alpha = .45f)
@@ -928,6 +944,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
         shape = CircleShape
         clip = false
        })
+       }
       }
       if (layout == PlayerTheme.Default || layout == PlayerTheme.Video) {
        var playingFromOverflow by remember(playingFrom) { mutableStateOf(false) }
@@ -935,9 +952,9 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
         style=MaterialTheme.typography.labelMedium.copy(shadow=Shadow(Color.Black.copy(alpha=.85f), Offset(0f,1.5f), 7f)),
         maxLines=1,overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center,color=muted,onTextLayout={playingFromOverflow=it.didOverflowWidth})
        if (layout == PlayerTheme.Default && hiResNow) HiResMark(Modifier.padding(end = 8.dp))
-       IconButton({ styles = true }, Modifier.size(48.dp).frostedCircle().semantics { contentDescription = "Player layout" }) {
-         Glyph(Symbol.Album, Modifier.size(21.dp))
-        }
+       SonoraLiquidGlassSurface(tier = LiquidGlassTier.LENS) {
+        SymbolButton(Symbol.Album, "Player layout", { styles = true })
+       }
       } else {
        Spacer(Modifier.weight(1f))
       }
@@ -948,9 +965,37 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
   }
  }
  }
-  if(styles) PlayerThemeSheet(theme, bitmap, p.title, p.artist, videoNotice, { styles=false }) { styles=false; onTheme(it) }
+ }
+ // Sibling of the player so its gestures and backdrop never include the open menu.
+ if (moreActions) PlayerOverflowMenu(menu, menuBackdrop, track, theme, lyrics.synced, liked, autoPlay, menuLinks) { action, stage ->
+  when (action) {
+   PlayerAction.Like -> onFavorite()
+   PlayerAction.Share -> sharePlayerTrack(host ?: context, p.title, p.artist, track)
+   PlayerAction.Style -> styles = true
+   PlayerAction.Video -> onTheme(PlayerTheme.Video)
+   PlayerAction.Playlist -> onMore()
+   PlayerAction.Radio -> onAutoPlay(true)
+   PlayerAction.Next -> menuLinks.enqueue?.invoke(true)
+   PlayerAction.Queue -> menuLinks.enqueue?.invoke(false)
+   PlayerAction.Download -> if (showExistingDownload(menuLinks.downloaded, stage)) menuLinks.openDownloads?.invoke()
+    else if (track?.streamVideoId != null) {
+     YtmDownloadWorker.enqueue(context, track, retry = stage is DownloadStage.Failed)
+     android.widget.Toast.makeText(context, R.string.menu_queued, android.widget.Toast.LENGTH_SHORT).show()
+    }
+   PlayerAction.Album -> menuLinks.openAlbum?.invoke()
+   PlayerAction.Artist -> menuLinks.openArtist?.invoke()
+   PlayerAction.Info -> songInfo = true
+   PlayerAction.Search -> manual = true
+   PlayerAction.Timing -> showTiming = true
+  }
+ }
+ key(selection) {
+  LyricCardPreview(selection, lines, track, bitmap, track?.title ?: p.title, track?.artist ?: p.artist, lyricIdentity)
+ }
+ if(styles) PlayerThemeSheet(theme, bitmap, p.title, p.artist, videoNotice, { styles=false }) { styles=false; onTheme(it) }
  if(section==2) SignalPathSheet(signal,onBackend,track?.bitrate) { section=0 }
-  if(section==4) AudioOutputSheet(signal,onBackend,track?.bitrate) { section=0 }
+ if(section==4) AudioOutputSheet(signal,onBackend,track?.bitrate) { section=0 }
+ }
 }
 
 

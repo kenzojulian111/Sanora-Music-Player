@@ -1,0 +1,195 @@
+{
+  "musicCardShelfRenderer": {
+    "title": {
+      "runs": [
+        {
+          "text": "iroha(sasaki)",
+          "navigationEndpoint": {
+            "browseEndpoint": {
+              "browseId": "UCzVgUgRZ9bpvHVzGfEm7g0w",
+              "browseEndpointContextSupportedConfigs": {
+                "browseEndpointContextMusicConfig": {
+                  "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "subtitle": {
+      "runs": [
+        {
+          "text": "Artist"
+        },
+        {
+          "text": " • "
+        },
+        {
+          "text": "568K monthly audience"
+        }
+      ]
+    },
+    "contents": [
+      {
+        "musicResponsiveListItemRenderer": {
+          "playlistItemData": {
+            "videoId": "Yp4IjHEqSRo"
+          },
+          "flexColumns": [
+            {
+              "musicResponsiveListItemFlexColumnRenderer": {
+                "text": {
+                  "runs": [
+                    {
+                      "text": "影見 - Kagemi (feat. HATSUNE MIKU)",
+                      "navigationEndpoint": {
+                        "watchEndpoint": {
+                          "videoId": "Yp4IjHEqSRo"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "musicResponsiveListItemFlexColumnRenderer": {
+                "text": {
+                  "runs": [
+                    {
+                      "text": "Song"
+                    },
+                    {
+                      "text": " • "
+                    },
+                    {
+                      "text": "4:30"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "musicResponsiveListItemFlexColumnRenderer": {
+                "text": {
+                  "runs": [
+                    {
+                      "text": "4.7K plays"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "musicResponsiveListItemRenderer": {
+          "playlistItemData": {
+            "videoId": "VO8Z3hoTk7M"
+          },
+          "flexColumns": [
+            {
+              "musicResponsiveListItemFlexColumnRenderer": {
+                "text": {
+                  "runs": [
+                    {
+                      "text": "はなゆりかご - hanayurikago (feat. Hatsune Miku)",
+                      "navigationEndpoint": {
+                        "watchEndpoint": {
+                          "videoId": "VO8Z3hoTk7M"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "musicResponsiveListItemFlexColumnRenderer": {
+                "text": {
+                  "runs": [
+                    {
+                      "text": "Song"
+                    },
+                    {
+                      "text": " • "
+                    },
+                    {
+                      "text": "5:01"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "musicResponsiveListItemFlexColumnRenderer": {
+                "text": {
+                  "runs": [
+                    {
+                      "text": "34K plays"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "musicResponsiveListItemRenderer": {
+          "playlistItemData": {
+            "videoId": "dEeYiUu5Wsw"
+          },
+          "flexColumns": [
+            {
+              "musicResponsiveListItemFlexColumnRenderer": {
+                "text": {
+                  "runs": [
+                    {
+                      "text": "炉心融解 (feat. MAYU)",
+                      "navigationEndpoint": {
+                        "watchEndpoint": {
+                          "videoId": "dEeYiUu5Wsw"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "musicResponsiveListItemFlexColumnRenderer": {
+                "text": {
+                  "runs": [
+                    {
+                      "text": "Song"
+                    },
+                    {
+                      "text": " • "
+                    },
+                    {
+                      "text": "5:31"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "musicResponsiveListItemFlexColumnRenderer": {
+                "text": {
+                  "runs": [
+                    {
+                      "text": "167K plays"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

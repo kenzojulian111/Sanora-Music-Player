@@ -23,6 +23,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.util.lerp
 import com.sonora.ui.time
 
 internal fun Modifier.textEdgeFade() = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
@@ -71,6 +72,8 @@ internal fun PosterCurvedSeekbar(
     }
     val seek by rememberUpdatedState(onSeek)
     var preview by remember(id, durationMs) { mutableStateOf<Long?>(null) }
+    val dragging by remember(id, durationMs) { derivedStateOf { preview != null } }
+    val pressure by rememberScrubPressure(dragging)
     val shown = remember(position, id, durationMs) {
         derivedStateOf { (preview ?: position()).coerceIn(0, durationMs.coerceAtLeast(0)) }
     }
@@ -115,14 +118,16 @@ internal fun PosterCurvedSeekbar(
         }) {
         Spacer(Modifier.matchParentSize().clipToBounds().drawWithCache {
             val played = androidx.compose.ui.graphics.Path()
-            val trackStroke = androidx.compose.ui.graphics.drawscope.Stroke(2.5.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
-            val fillStroke = androidx.compose.ui.graphics.drawscope.Stroke(3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+            val trackStroke = Stroke(lerp(2.5.dp.toPx(), 5.dp.toPx(), pressure), cap = StrokeCap.Round)
+            val fillStroke = Stroke(lerp(3.dp.toPx(), 6.dp.toPx(), pressure), cap = StrokeCap.Round)
+            val radius = lerp(2.dp.toPx(), 6.dp.toPx(), pressure)
             onDrawBehind {
                 val fraction = shown.value.toFloat() / durationMs.coerceAtLeast(1L)
                 drawPath(seamPath, Color.White.copy(alpha = .34f), style = trackStroke)
                 played.reset()
                 measure.getSegment(0f, pathLength * fraction, played, true)
                 drawPath(played, Color.White, style = fillStroke)
+                if (pathLength > 0f && durationMs > 0L) drawCircle(Color.White, radius, measure.getPosition(pathLength * fraction))
             }
         })
         val density = LocalDensity.current

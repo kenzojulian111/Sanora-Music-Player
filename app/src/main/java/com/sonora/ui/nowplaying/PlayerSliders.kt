@@ -31,6 +31,9 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.sonora.ui.Glyph
 import com.sonora.ui.Symbol
 import com.sonora.ui.time
+import com.sonora.ui.theme.LocalReducedEffects
+import com.sonora.ui.theme.SonoraMotion
+import androidx.compose.ui.util.lerp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
@@ -71,7 +74,7 @@ internal fun PlayerProgress(
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val control = preview ?: pending ?: if (atEnd) end else elapsed * 1000L
             ElasticSlider("Playback position", control.toFloat() / end, duration > 0, modifier = if (compact) Modifier.height(32.dp) else Modifier, tint = tint,
-                playhead = { shown.value.toFloat() / end },
+                playhead = { shown.value.toFloat() / end }, scrubbing = preview != null,
                 idleThickness = 6.dp, activeThickness = 10.dp,
                 onChange = { value ->
                     val target = (value.toDouble() * end).toLong()
@@ -147,27 +150,36 @@ internal fun HardwareVolume(compact: Boolean = false) {
     }
 }
 
+@Composable
+internal fun rememberScrubPressure(active: Boolean) = animateFloatAsState(
+    if (active) 1f else 0f,
+    if (com.sonora.ui.theme.rememberReduceMotionEnabled()) snap() else SonoraMotion.GlassGlide,
+    label = "seek track and thumb",
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ElasticSlider(
     label: String, value: Float, enabled: Boolean, modifier: Modifier = Modifier,
-    playhead: (() -> Float)? = null, tint: Color = Color.White,
+    playhead: (() -> Float)? = null, tint: Color = Color.White, scrubbing: Boolean = false,
     idleThickness: androidx.compose.ui.unit.Dp = 6.dp, activeThickness: androidx.compose.ui.unit.Dp = 10.dp,
     onChange: (Float) -> Unit, onFinish: () -> Unit,
 ) {
     val touch = remember { MutableInteractionSource() }
     val dragged by touch.collectIsDraggedAsState()
     val pressed by touch.collectIsPressedAsState()
-    val expand by animateFloatAsState(if (dragged || pressed) 1f else 0f, tween(120), label = "slider thickness")
+    val reduced = LocalReducedEffects.current
+    val tracking = scrubbing || pressed || dragged
+    val pressure by rememberScrubPressure(tracking)
     var pull by remember { mutableFloatStateOf(0f) }
-    val stretch by animateFloatAsState(pull, if (dragged) snap() else spring(.94f, 640f), label = "slider stretch")
+    val stretch by animateFloatAsState(if (reduced) 0f else pull,
+        if (tracking || reduced) snap() else SonoraMotion.GlassGlide, label = "slider stretch")
     val currentValue by rememberUpdatedState(value)
     val currentPlayhead by rememberUpdatedState(playhead)
     val fill = remember { Animatable(Snapshot.withoutReadObservation { playhead?.invoke() ?: value }) }
-    val tracking = pressed || dragged
-    LaunchedEffect(tracking) {
+    LaunchedEffect(tracking, reduced) {
         snapshotFlow { currentPlayhead?.invoke() ?: currentValue }.collectLatest { target ->
-            if (tracking || (abs(target - fill.value) > .05f && currentPlayhead != null)) fill.snapTo(target)
+            if (tracking || reduced || (abs(target - fill.value) > .05f && currentPlayhead != null)) fill.snapTo(target)
             else fill.animateTo(target, tween(120, easing = LinearEasing))
         }
     }
@@ -194,7 +206,7 @@ private fun ElasticSlider(
                     val over = x - x.coerceIn(0f, size.width.toFloat())
                     pull = if (dragged) over * .55f / (1f + abs(over) * .55f / reach) else 0f
                     // The Material slider only starts a drag on its thumb, and
-                    // SONORA draws no thumb: scrub from anywhere on the track.
+                    // SONORA draws its own thumb: scrub from anywhere on the track.
                     val fraction = (x / width).coerceIn(0f, 1f).let { if (rtl) 1f - it else it }
                     if (fraction != lastFraction) { lastFraction = fraction; currentOnChange(fraction) }
                 }
@@ -209,7 +221,7 @@ private fun ElasticSlider(
                 scaleX = 1f + abs(stretch) / size.width.coerceAtLeast(1f)
                 scaleY = 1f - .18f * abs(stretch) / 20.dp.toPx()
             }) {
-                val thickness = (idleThickness + (activeThickness - idleThickness) * expand).toPx()
+                val thickness = lerp(idleThickness.toPx(), activeThickness.toPx(), pressure)
                 val fraction = if (tracking) currentPlayhead?.invoke() ?: value else fill.value
                 val start = thickness / 2
                 val end = size.width - start
@@ -224,6 +236,7 @@ private fun ElasticSlider(
                 if ((to - from).getDistance() * fraction >= thickness * 1.5f) {
                     drawLine(tint, from, thumb, thickness, StrokeCap.Round)
                 }
+                if (playhead != null) drawCircle(tint, lerp(3.dp.toPx(), 7.dp.toPx(), pressure), thumb)
             }
         })
 }

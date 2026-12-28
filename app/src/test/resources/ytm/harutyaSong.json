@@ -1,0 +1,79 @@
+{
+  "musicResponsiveListItemRenderer": {
+    "playlistItemData": {
+      "videoId": "cghVIHPyUsc"
+    },
+    "flexColumns": [
+      {
+        "musicResponsiveListItemFlexColumnRenderer": {
+          "text": {
+            "runs": [
+              {
+                "text": "想い(Acoustic Ver.) - Omoi (Acoustic Ver.)",
+                "navigationEndpoint": {
+                  "watchEndpoint": {
+                    "videoId": "cghVIHPyUsc"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "musicResponsiveListItemFlexColumnRenderer": {
+          "text": {
+            "runs": [
+              {
+                "text": "Harutya",
+                "navigationEndpoint": {
+                  "browseEndpoint": {
+                    "browseId": "UCCyZBc2s46o1VY5pdxPFG5Q",
+                    "browseEndpointContextSupportedConfigs": {
+                      "browseEndpointContextMusicConfig": {
+                        "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "text": " • "
+              },
+              {
+                "text": "Omoi (Acoustic Ver.)",
+                "navigationEndpoint": {
+                  "browseEndpoint": {
+                    "browseId": "MPREb_v2Wxj3DAXSY",
+                    "browseEndpointContextSupportedConfigs": {
+                      "browseEndpointContextMusicConfig": {
+                        "pageType": "MUSIC_PAGE_TYPE_ALBUM"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "text": " • "
+              },
+              {
+                "text": "3:45"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "musicResponsiveListItemFlexColumnRenderer": {
+          "text": {
+            "runs": [
+              {
+                "text": "663K plays"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

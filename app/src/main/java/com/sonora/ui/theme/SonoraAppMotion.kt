@@ -27,14 +27,11 @@ object SonoraAppMotion {
 
     /** True when Android asks apps to disable motion; effects must also be removed. */
     val systemAnimationsDisabled: Boolean
-        get() = systemScale == 0f
+        get() = reduceMotion(systemScale)
 
     val durationScale: MotionDurationScale = object : MotionDurationScale {
         override val scaleFactor: Float
-            // The system zero-scale setting selects SONORA's reduced-effects
-            // path. Keep the recomposer alive for its short opacity fades;
-            // individual motion-heavy effects are disabled by that path.
-            get() = (if (systemScale == 0f) 1f else systemScale) / speed.coerceAtLeast(0.1f)
+            get() = systemScale / speed.coerceAtLeast(0.1f)
     }
 
     /** Keeps [systemScale] in step with Android's animator duration setting. */

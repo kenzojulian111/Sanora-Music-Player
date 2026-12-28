@@ -14,11 +14,13 @@ internal fun cleanReplay(directory: File, now: Long = System.currentTimeMillis()
         }
 }
 
-@Synchronized internal fun writeReplayFile(directory: File, name: String, encode: (java.io.OutputStream) -> Boolean): File {
-    val file = File(directory,replayFilename(name))
+@Synchronized internal fun writeCardFile(directory: File, filename: String, encode: (java.io.OutputStream) -> Boolean): File {
+    require(filename.endsWith(".png") && '/' !in filename && '\\' !in filename)
+    val file = File(directory, filename)
+    if (!file.createNewFile()) throw java.io.IOException("Card file already exists")
     var complete = false
     try {
-        file.outputStream().buffered().use { if (!encode(it)) throw java.io.IOException("Could not encode Replay PNG") }
+        file.outputStream().buffered().use { if (!encode(it)) throw java.io.IOException("Could not encode PNG") }
         complete = true
         cleanReplay(directory)
         return file

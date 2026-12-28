@@ -1,6 +1,7 @@
 package com.sonora.data.history
 
 import androidx.room.*
+import com.sonora.data.DownloadRecord
 import com.sonora.data.Track
 import com.sonora.ui.library.hasCover
 import kotlinx.coroutines.flow.Flow
@@ -24,7 +25,7 @@ data class PlaybackHistoryEntity(@PrimaryKey val eventId: String,val trackId: St
  @Query("SELECT * FROM playback_events WHERE playedAtEpochMs >= :since ORDER BY playedAtEpochMs DESC")
  fun observe(since: Long): Flow<List<PlaybackHistoryEntity>>
  @Query("SELECT * FROM playback_events WHERE playedAtEpochMs >= :since AND playedAtEpochMs < :until ORDER BY playedAtEpochMs DESC, eventId")
- fun observeWindow(since: Long, until: Long): Flow<List<PlaybackHistoryEntity>>
+ suspend fun eventsInWindow(since: Long, until: Long): List<PlaybackHistoryEntity>
  @Query("SELECT * FROM playback_events ORDER BY playedAtEpochMs DESC") suspend fun allEvents(): List<PlaybackHistoryEntity>
  @Query("DELETE FROM playback_events") suspend fun clearEvents()
  @Upsert suspend fun putAll(events: List<PlaybackHistoryEntity>)
@@ -35,36 +36,58 @@ data class ReplayRange(val year: Int?, val period: Period = if (year == null) Pe
  enum class Period { Weekly, Monthly, Yearly, Lifetime }
  val label: String get() = period.name
  val subtitle: String get() = when (period) {
-  Period.Yearly -> "REPLAY'" + year.toString().takeLast(2)
+  Period.Yearly -> year?.let { "REPLAY'" + it.toString().takeLast(2) } ?: "This year"
   Period.Monthly -> "This month"
   Period.Weekly -> "This week"
   Period.Lifetime -> "All time"
  }
- private fun start(now: ZonedDateTime): LocalDate = when (period) {
-  Period.Weekly -> now.toLocalDate().with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-  Period.Monthly -> now.toLocalDate().withDayOfMonth(1)
-  Period.Yearly -> LocalDate.of(requireNotNull(year), 1, 1)
+ private fun start(now: LocalDate): LocalDate = when (period) {
+  Period.Weekly -> now.with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+  Period.Monthly -> now.withDayOfMonth(1)
+  Period.Yearly -> LocalDate.of(year ?: now.year, 1, 1)
   Period.Lifetime -> LocalDate.ofEpochDay(0)
  }
  fun since(now: ZonedDateTime=ZonedDateTime.now()): Long =
-  if (period == Period.Lifetime) 0 else start(now).atStartOfDay(now.zone).toInstant().toEpochMilli()
+  if (period == Period.Lifetime) Long.MIN_VALUE else start(now.toLocalDate()).atStartOfDay(now.zone).toInstant().toEpochMilli()
  fun until(now: ZonedDateTime=ZonedDateTime.now()): Long {
+  val date = now.toLocalDate()
   val end = when (period) {
-   Period.Weekly -> start(now).plusWeeks(1)
-   Period.Monthly -> start(now).plusMonths(1)
-   Period.Yearly -> start(now).plusYears(1)
+   Period.Weekly -> start(date).plusWeeks(1)
+   Period.Monthly -> start(date).plusMonths(1)
+   Period.Yearly -> start(date).plusYears(1)
    Period.Lifetime -> return Long.MAX_VALUE
   }
   return end.atStartOfDay(now.zone).toInstant().toEpochMilli()
  }
+ fun rangeLabel(now: ZonedDateTime=ZonedDateTime.now(), locale: java.util.Locale=java.util.Locale.getDefault()) =
+  rangeLabel(now.toLocalDate(), locale)
+ fun rangeLabel(now: LocalDate, locale: java.util.Locale=java.util.Locale.getDefault()): String {
+  return when (period) {
+   Period.Weekly -> {
+    val monday = start(now)
+    val day = java.time.format.DateTimeFormatter.ofPattern("MMM d", locale)
+    val end = when {
+     monday == now -> ""
+     monday.month == now.month -> "\u2013${now.dayOfMonth}"
+     else -> "\u2013${day.format(now)}"
+    }
+    "THIS WEEK \u00b7 ${day.format(monday)}$end"
+   }
+   Period.Monthly -> "THIS MONTH \u00b7 " + java.time.format.DateTimeFormatter.ofPattern("MMM yyyy", locale).format(start(now))
+   Period.Yearly -> "THIS YEAR \u00b7 ${(year ?: now.year)}"
+   Period.Lifetime -> "ALL TIME"
+  }
+ }
  companion object {
   val Weekly = ReplayRange(null, Period.Weekly)
   val Monthly = ReplayRange(null, Period.Monthly)
-  val Yearly: ReplayRange get() = ReplayRange(Year.now().value)
+  // Only an explicit year opens a Story. The statistics tab follows the device calendar.
+  val Yearly = ReplayRange(null, Period.Yearly)
   val Lifetime = ReplayRange(null)
  }
 }
-data class ReplayRank(val name: String,val subtitle: String,val listenedMs: Long,val plays: Int,val track: Track?)
+data class ReplayRank(val name: String,val subtitle: String,val listenedMs: Long,val plays: Int,val track: Track?,
+ val artworkCandidates: List<Track> = listOfNotNull(track))
 data class ReplaySummary(val listenedMs: Long=0,val plays: Int=0,val songs: List<ReplayRank> = emptyList(),
  val artists: List<ReplayRank> = emptyList(),val albums: List<ReplayRank> = emptyList(),val genres: List<ReplayRank> = emptyList(),
  val distinctSongs: Int=0,val distinctArtists: Int=0,val distinctAlbums: Int=0,val peakHour: Int?=null,
@@ -77,12 +100,25 @@ object ReplayAnalytics {
   var ms = 0L
   var plays = 0
   fun add(amount: Long) { ms += amount; plays++ }
-  fun rank() = ReplayRank(name, subtitle, ms, plays, track)
+  private val artwork = ReplayArtwork()
+  fun record(t: Track, event: PlaybackHistoryEntity) {
+   add(event.listenedDurationMs)
+   artwork.add(t, event)
+  }
+  fun rank(sources: ReplayCoverSources, artist: Boolean) =
+   ReplayRank(name, subtitle, ms, plays, track, artwork.candidates(sources, name.takeIf { artist }))
  }
- private fun Map<*, Total>.top() = values.sortedWith(compareByDescending<Total> { it.plays }
-  .thenByDescending { it.ms }.thenBy { it.name }.thenBy { it.track?.id }).take(5).map { it.rank() }
+ private fun Map<*, Total>.top(sources: ReplayCoverSources, artist: Boolean = false) = values.sortedWith(compareByDescending<Total> { it.plays }
+  .thenByDescending { it.ms }.thenBy { it.name }.thenBy { it.track?.id }).take(5).map { it.rank(sources, artist) }
 
- fun calculate(events: List<PlaybackHistoryEntity>,tracks: List<Track>, year: Int = Year.now().value): ReplaySummary {
+ fun calculate(events: List<PlaybackHistoryEntity>,tracks: List<Track>, year: Int = Year.now().value,
+               artworkCache: Map<String, List<String>> = emptyMap(), downloads: List<DownloadRecord> = emptyList(),
+               liveArtwork: ReplayLiveArtwork = ReplayLiveArtwork()): ReplaySummary =
+  aggregate(events, tracks, year, artworkCache, downloads, liveArtwork, null)
+
+ internal fun aggregate(events: List<PlaybackHistoryEntity>, tracks: List<Track>, year: Int,
+    artworkCache: Map<String, List<String>>, downloads: List<DownloadRecord>, liveArtwork: ReplayLiveArtwork,
+    calendar: StoryCalendar?): ReplaySummary {
   if (events.isEmpty()) return ReplaySummary()
   val byId = tracks.associateBy { it.id }
   val songs = mutableMapOf<String,Total>()
@@ -112,7 +148,9 @@ object ReplayAnalytics {
    first = minOf(first ?: Long.MAX_VALUE, event.playedAtEpochMs)
    if (event.hourOfDay in hours.indices) hours[event.hourOfDay] += ms
    if (event.dateKey.isNotBlank()) days[event.dateKey] = (days[event.dateKey] ?: 0) + ms
-   val t = local ?: event.streamedTrack() ?: continue
+   val resolved = local ?: event.streamedTrack()
+   calendar?.record(event, resolved)
+   val t = resolved ?: continue
    classified++
    val streamedTrack = t.folder == "Streamed"
    if (streamedTrack) streamed++ else if (t.mimeType?.contains("flac", true) == true) flac++
@@ -129,14 +167,14 @@ object ReplayAnalytics {
      if ((current == null || !current.hasCover()) && candidate.hasCover()) track = candidate
     }
     val songTotal = songs.getOrPut(t.id) { Total(t.title.tag().ifBlank { "Unknown title" }, artist.ifBlank { "Unknown artist" }, t) }
-    songTotal.upgrade(t); songTotal.add(ms)
+    songTotal.upgrade(t); songTotal.record(t, event)
     if (artist.isNotBlank() && !artist.equals("Unknown artist",true)) {
      val artistTotal = artists.getOrPut(artist.lowercase()) { Total(artist,"",t) }
-     artistTotal.upgrade(t); artistTotal.add(ms)
+     artistTotal.upgrade(t); artistTotal.record(t, event)
     }
     if (album.isNotBlank() && !album.equals("Unknown album",true)) {
      val albumTotal = albums.getOrPut(album.lowercase() to albumArtist.lowercase()) { Total(album,albumArtist,t) }
-     albumTotal.upgrade(t); albumTotal.add(ms)
+     albumTotal.upgrade(t); albumTotal.record(t, event)
     }
    if (genre.isNotBlank() && !genre.equals("Unknown genre",true))
     genres.getOrPut(genre.lowercase()) { Total(genre,"",t) }.add(ms)
@@ -149,8 +187,9 @@ object ReplayAnalytics {
    longest = maxOf(longest,streak)
   }
   val peak = days.maxByOrNull { it.value }
-  return ReplaySummary(listenedMs=listened, plays=plays, songs=songs.top(), artists=artists.top(),
-   albums=albums.top(), genres=genres.top(), distinctSongs=songs.size, distinctArtists=artists.size,
+  val sources = ReplayCoverSources(byId, downloads, artworkCache, liveArtwork)
+  return ReplaySummary(listenedMs=listened, plays=plays, songs=songs.top(sources), artists=artists.top(sources, artist=true),
+   albums=albums.top(sources), genres=genres.top(sources), distinctSongs=songs.size, distinctArtists=artists.size,
    distinctAlbums=albums.size, peakHour=hours.indices.maxByOrNull { hours[it] }?.takeIf { hours[it]>0 },
    peakDay=peak?.key, peakDayMs=peak?.value ?: 0, classifiedPlays=classified, streamedPlays=streamed,
    localFlacPlays=flac, hiResPlays=hiRes, topCodec=codecs.maxByOrNull {it.value}?.key,

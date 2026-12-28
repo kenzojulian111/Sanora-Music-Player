@@ -18,6 +18,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -43,6 +45,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,9 +55,12 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.sonora.R
 import com.sonora.ui.Glyph
 import com.sonora.ui.Symbol
-import com.sonora.ui.components.liquidGlass
+import com.sonora.ui.glass.LiquidGlassTier
+import com.sonora.ui.glass.SonoraLiquidGlassSurface
+import com.sonora.ui.components.FloatingMenuState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -89,11 +97,13 @@ internal fun CassetteLandscapeDeck(
     onFavorite: () -> Unit,
     onExit: () -> Unit,
     onLayoutSwitch: () -> Unit,
+    menu: FloatingMenuState,
     onOpenLyrics: () -> Unit,
     onOpenOutput: () -> Unit,
     onOpenQueue: () -> Unit,
 ) {
-    val visible = rememberPlaybackVisible()
+    val visible = rememberPlaybackVisible() && com.sonora.ui.theme.LocalMotionActive.current
+    val running = com.sonora.ui.theme.rememberLoopEnabled(playing) && visible
     val currentPos = rememberUpdatedState(positionMsProvider)
     val currentOnSeek = rememberUpdatedState(onSeek)
     val scrub = remember(title, durationMs) { mutableFloatStateOf(-1f) }
@@ -103,8 +113,8 @@ internal fun CassetteLandscapeDeck(
     val leftAngle = remember { mutableFloatStateOf(0f) }
     val rightAngle = remember { mutableFloatStateOf(0f) }
     val phase = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(visible, playing, progress) {
-        if (!visible || !playing) return@LaunchedEffect
+    LaunchedEffect(running, progress) {
+        if (!running) return@LaunchedEffect
         var last = withFrameNanos { it }
         while (true) withFrameNanos { now ->
             val dt = ((now - last) / 1_000_000_000f).coerceIn(0f, .05f)
@@ -209,26 +219,33 @@ internal fun CassetteLandscapeDeck(
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = 12.dp)
         ) {
-            Row(
-                Modifier.liquidGlass(CircleShape, Color(0xCC181820))
-                    .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onExit, Modifier.size(38.dp)) { Glyph(Symbol.Down, Modifier.size(18.dp)) }
-                IconButton(onLayoutSwitch, Modifier.size(38.dp)) { Glyph(Symbol.Album, Modifier.size(18.dp)) }
-                IconButton(onPrevious, Modifier.size(38.dp)) { Glyph(Symbol.Previous, Modifier.size(18.dp)) }
-                IconButton(onToggle, Modifier.size(38.dp)) { Glyph(if (playing) Symbol.Pause else Symbol.Play, Modifier.size(18.dp)) }
-                IconButton(onNext, Modifier.size(38.dp)) { Glyph(Symbol.Next, Modifier.size(18.dp)) }
-                IconButton(onFavorite, Modifier.size(38.dp)) {
-                    CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides if (liked) Color(0xFFE3C57E) else Color.White) {
-                        Glyph(Symbol.Star, Modifier.size(18.dp))
+            SonoraLiquidGlassSurface(tier = LiquidGlassTier.LENS) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onExit, Modifier.size(38.dp)) { Glyph(Symbol.Down, Modifier.size(18.dp)) }
+                    IconButton(onLayoutSwitch, Modifier.size(38.dp)) { Glyph(Symbol.Album, Modifier.size(18.dp)) }
+                    PlayerMenuAnchor(menu) { show ->
+                        val label = stringResource(R.string.menu_track_options)
+                        IconButton(show, Modifier.size(38.dp).semantics { contentDescription = label }) {
+                            Glyph(Symbol.More, Modifier.size(18.dp))
+                        }
                     }
+                    com.sonora.ui.SkipButton(Symbol.Previous, onPrevious, 18.dp, Modifier.size(38.dp))
+                    com.sonora.ui.PlayPauseButton(playing, onToggle, Modifier.size(38.dp), 18.dp)
+                    com.sonora.ui.SkipButton(Symbol.Next, onNext, 18.dp, Modifier.size(38.dp))
+                    IconButton(onFavorite, Modifier.size(38.dp)) {
+                        CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides if (liked) Color(0xFFE3C57E) else Color.White) {
+                            Glyph(Symbol.Star, Modifier.size(18.dp))
+                        }
+                    }
+                    IconButton(onOpenLyrics, Modifier.size(38.dp)) { Glyph(Symbol.Lyrics, Modifier.size(18.dp)) }
+                    IconButton(onOpenOutput, Modifier.size(38.dp)) { Glyph(Symbol.Route, Modifier.size(18.dp)) }
+                    IconButton(onOpenQueue, Modifier.size(38.dp)) { Glyph(Symbol.Queue, Modifier.size(18.dp)) }
                 }
-                IconButton(onOpenLyrics, Modifier.size(38.dp)) { Glyph(Symbol.Lyrics, Modifier.size(18.dp)) }
-                IconButton(onOpenOutput, Modifier.size(38.dp)) { Glyph(Symbol.Route, Modifier.size(18.dp)) }
-                IconButton(onOpenQueue, Modifier.size(38.dp)) { Glyph(Symbol.Queue, Modifier.size(18.dp)) }
             }
         }
     }

@@ -1,5 +1,7 @@
 package com.sonora.ui.library
 
+import com.sonora.ui.glass.*
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -161,7 +163,7 @@ internal fun ImportedPlaylists(
     if (expanded) {
         val results = searching && selected == null
         val detail = if (results) matches else rows.filter { it.playlistId == current?.playlistId }
-        AlertDialog(onDismissRequest = { expanded = false }, title = { Text(if (results) "Imported songs" else current?.title.orEmpty()) },
+        GlassAlertDialog(onDismissRequest = { expanded = false }, title = { Text(if (results) "Imported songs" else current?.title.orEmpty()) },
             text = { LazyColumn(Modifier.heightIn(max = 460.dp)) {
                 items(detail, key = { it.id }) { trackRow(it) }
             } }, confirmButton = { TextButton({ expanded = false }) { Text("Done") } })

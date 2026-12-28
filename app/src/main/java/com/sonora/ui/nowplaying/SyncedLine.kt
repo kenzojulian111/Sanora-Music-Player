@@ -1,15 +1,19 @@
 package com.sonora.ui.nowplaying
 
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -19,6 +23,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.ResolvedTextDirection
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -30,9 +35,14 @@ import androidx.compose.ui.graphics.layer.CompositingStrategy as LayerCompositin
 import androidx.compose.ui.text.drawText
 import com.sonora.data.LyricLine
 import com.sonora.data.WordTiming
+import com.sonora.R
+import com.sonora.ui.theme.SonoraMotion
+import com.sonora.ui.theme.SonoraTokens
+import com.sonora.ui.theme.LocalReducedEffects
+import com.sonora.ui.theme.rememberReduceMotionEnabled
 import kotlin.math.abs
 import kotlin.math.sin
-import kotlin.math.pow
+import kotlin.math.roundToInt
 
 internal class LyricsFrameClock(initialPositionMs: Long) {
     val position = mutableLongStateOf(initialPositionMs)
@@ -106,91 +116,83 @@ internal fun rememberLyricsFrameClock(
     return clock
 }
 
+/** A maximum of 21 render effects per list, shared by all visible rows. */
+internal class LyricBlurCache(private val density: Float) {
+    private val effects = mutableMapOf<Int, BlurEffect>()
+
+    fun effect(dp: Float): BlurEffect? {
+        val step = (dp * 5).roundToInt().coerceIn(0, 21)
+        if (step == 0) return null
+        return effects.getOrPut(step) {
+            val px = step * density / 5f
+            BlurEffect(px, px, TileMode.Decal)
+        }
+    }
+}
+
+@Composable
+internal fun rememberLyricBlur(visible: Boolean): LyricBlurCache? {
+    if (!visible || android.os.Build.VERSION.SDK_INT < 31 || LocalReducedEffects.current || rememberReduceMotionEnabled()) return null
+    val density = LocalDensity.current.density
+    return remember(density) { LyricBlurCache(density) }
+}
+
+/** Reduce the pinned list to the rows actually exposed between header and dock. */
+@Composable
+internal fun rememberVisibleLyrics(state: LazyListState, clippedHeight: State<Int>? = null) =
+    remember(state, clippedHeight) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            val info = state.layoutInfo
+            val height = clippedHeight?.value ?: info.viewportSize.height
+            val top = info.viewportStartOffset + (info.viewportSize.height - height) * LYRIC_ANCHOR
+            val rows = info.visibleItemsInfo
+            val first = rows.firstOrNull { it.offset + it.size > top }
+            val last = rows.lastOrNull { it.offset < top + height }
+            if (height <= 0 || first == null || last == null) IntRange.EMPTY else first.index..last.index
+        }
+    }
+
 @Composable
 internal fun SyncedLine(
     line: LyricLine, next: Long?, reading: String?, synced: Boolean, active: Boolean,
-    highlighted: Boolean, position: () -> Long, frameClock: LyricsFrameClock? = null, lag: () -> Float,
-    listState: LazyListState, itemIndex: Int, focused: Boolean, browsing: Boolean,
-    visibleHeightPx: (() -> Int)? = null,
-    seek: () -> Unit,
+    focusIndex: Int, position: () -> Long, frameClock: LyricsFrameClock?, itemIndex: Int,
+    browsing: Boolean, visible: Boolean, blurCache: LyricBlurCache?, visibleItems: () -> IntRange,
+    selection: LyricSelectionState? = null, toggle: (() -> Unit)? = null, seek: () -> Unit,
 ) {
-    val reduced = com.sonora.ui.theme.LocalPersistentLyricsControls.current
-    val density = LocalDensity.current
-    val focusMix = animateFloatAsState(if (focused) 1f else 0f,
-        tween(if (reduced) 0 else 400, easing = lyricGlide), label = "lyric focus")
-    val browseMix = animateFloatAsState(if (browsing) 1f else 0f,
-        tween(if (reduced) 0 else 240, easing = lyricGlide), label = "lyric browsing")
-    // Quantized blur cache: a fresh BlurEffect per frame forces RenderEffect
-    // re-allocation on the render thread (the 200ms spikes measured on device).
-    val blurCache = remember { mutableMapOf<Int, BlurEffect>() }
-    Column(Modifier.fillMaxWidth().clickable(enabled=synced, onClick=seek)
-        .semantics { if (synced) selected = highlighted }
-        .wrapContentWidth(androidx.compose.ui.Alignment.Start).graphicsLayer {
-        clip = false
-        // Depth cue = distance blur + alpha + scale. The compositing
-        // strategy is picked below once the blur amount is known: rows with
-        // no visible blur skip the offscreen buffer entirely.
+    val reduced = rememberReduceMotionEnabled() || !visible
+    val selecting = selection?.selecting == true
+    val chosen = selection != null && itemIndex in selection
+    val highlighted = if (selecting) chosen else itemIndex == focusIndex
+    val depth = lyricDepth(itemIndex, focusIndex, browsing, selecting, chosen, blurCache != null && !reduced)
+    val duration = if (reduced) 0 else LYRIC_DEPTH_MS
+    val opacity = animateFloatAsState(depth.alpha, tween(duration, easing = SonoraMotion.FluidDecelerate), label = "lyric alpha")
+    val scale = animateFloatAsState(depth.scale, tween(duration, easing = SonoraMotion.FluidDecelerate), label = "lyric scale")
+    val blur = animateDpAsState(depth.blurDp.dp, tween(duration, easing = SonoraMotion.FluidDecelerate), label = "lyric blur")
+    val shape = RoundedCornerShape(14.dp)
+    val decoration = if (chosen) Modifier.background(SonoraTokens.AccentContainer, shape)
+        .border(SonoraTokens.AccentBorderWidth, SonoraTokens.AccentBorder, shape) else Modifier
+    // combinedClickable provides the platform LongPress haptic on a successful hold.
+    val actions = if ((synced || toggle != null) && remember(line.text) { selectableLyric(line.text) }) Modifier
+        .clip(shape)
+        .combinedClickable(
+            onLongClickLabel = if (toggle != null) stringResource(R.string.lyric_select) else null,
+            onLongClick = toggle,
+            onClick = { if (selection?.selecting == true) toggle?.invoke() else if (synced) seek() },
+        ).semantics { if (selecting || synced) selected = highlighted } else Modifier
+    Column(Modifier.fillMaxWidth().graphicsLayer {
         transformOrigin = TransformOrigin(0f, .5f)
-        translationY = if (reduced) 0f else lag()
-        val info = listState.layoutInfo
-        val viewportHeight = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1)
-        // Focal point for the depth ramp only. The list itself centres the
-        // active row (see QueueCanvas padding); this must track the row's
-        // actual on-screen centre, so measure it from the viewport, not the
-        // content padding (which is 0 once the row is scrolled into place).
-        val focalY = viewportHeight * .5f
-        val row = info.visibleItemsInfo.firstOrNull { it.index == itemIndex }
-        val itemY = row?.let { it.offset - info.viewportStartOffset + it.size / 2f } ?: focalY
-        val focus = focusMix.value.coerceIn(0f, 1f)
-        // The selected/active line itself is always solid white; the
-        // 42% unsung dimming lives only inside the word sweep below.
-        val selectedLine = active && highlighted
-        var targetBlur = 0f
-        var targetAlpha = 1f
-        var targetScale = 1f
-        // Keep the incoming line's depth until its focus animation has actually settled.
-        if (focus < 1f && row != null) {
-            if (itemY >= focalY) {
-                val t = ((itemY - focalY) / (viewportHeight - focalY).coerceAtLeast(1f)).coerceIn(0f, 1f)
-                targetBlur = 14f * t.pow(1.35f)
-                targetAlpha = .75f + (.14f - .75f) * t.pow(.8f)
-                targetScale = 1f + (.96f - 1f) * t
-            } else {
-                val tUp = ((focalY - itemY) / focalY.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                targetBlur = 6f * tUp
-                targetAlpha = .42f + (.12f - .42f) * tUp
-                targetScale = .99f + (.98f - .99f) * tUp
-            }
-        }
-        val browse = browseMix.value
-        targetAlpha += (.75f - targetAlpha) * browse
-        if (browsing) targetBlur += (.5f - targetBlur) * .72f
-        val blurDp = targetBlur * (1f - focus)
-        val visibleHeight = visibleHeightPx?.invoke() ?: 0
-        val fade = if (visibleHeight > 0 && !selectedLine) {
-            val y = itemY + translationY - (viewportHeight - visibleHeight) / 2f
-            val top = y / minOf(40.dp.toPx(), visibleHeight * .25f)
-            val bottom = (visibleHeight - y) / minOf(88.dp.toPx(), visibleHeight * .4f)
-            minOf(top, bottom).coerceIn(0f, 1f)
-        } else 1f
-        alpha = if (selectedLine) 1f else fade * (targetAlpha + (1f - targetAlpha) * focus)
-        scaleX = targetScale + (1.02f - targetScale) * focus
-        scaleY = targetScale + (1.02f - targetScale) * focus
-        // Sub-visible blur (<0.75dp) is skipped: a RenderEffect costs the same
-        // as a strong one but reads as sharp anyway. The selected line is
-        // always solid and sharp, so it never pays for an offscreen buffer.
-        val useBlur = !selectedLine && !reduced && android.os.Build.VERSION.SDK_INT >= 31 && blurDp > .75f
-        compositingStrategy = if (useBlur) CompositingStrategy.Offscreen else CompositingStrategy.ModulateAlpha
-        renderEffect = if (useBlur) {
-            val px = with(density) { blurDp.dp.toPx() }
-            val key = (px * 4f).toInt()
-            blurCache.getOrPut(key) { BlurEffect(px, px, TileMode.Decal) }
-        } else null
-    }.padding(horizontal=24.dp, vertical=6.dp)) {
+        alpha = opacity.value
+        scaleX = scale.value
+        scaleY = scale.value
+        // Keep the effect attached until its animated radius reaches zero, including on focus.
+        val shouldBlur = !reduced && blurCache != null && itemIndex in visibleItems()
+        renderEffect = if (shouldBlur) blurCache.effect(blur.value.value) else null
+        compositingStrategy = if (renderEffect == null) CompositingStrategy.ModulateAlpha else CompositingStrategy.Offscreen
+    }.then(decoration).then(actions).padding(horizontal = 24.dp, vertical = 6.dp)) {
         if (line.text.isNotBlank()) {
             val style = com.sonora.ui.theme.SonoraTextStyles.lyricActive
             var layout by remember(line) { mutableStateOf<TextLayoutResult?>(null) }
-            val sweep = if (active && line.hasTrueWordSync) Modifier
+            val sweep = if (active && visible && !selecting && line.hasTrueWordSync) Modifier
                 .graphicsLayer {
                     compositingStrategy = CompositingStrategy.Offscreen
                     transformOrigin = TransformOrigin(0f, .5f)
@@ -231,24 +233,19 @@ internal fun SyncedLine(
             else Modifier
             Text(line.text, Modifier.fillMaxWidth().then(sweep), style=style, color=Color.White,
                 onTextLayout={ layout = it })
-            Crossfade(reading, animationSpec = tween(160), label = "reading mode") { text ->
-                if (text != null) Text(text, Modifier.fillMaxWidth().graphicsLayer {
-                    compositingStrategy = CompositingStrategy.ModulateAlpha
-                    if (active && line.hasTrueWordSync && !reduced) {
-                        val now = frameClock?.position?.longValue ?: position()
-                        val first = line.wordTimings.firstOrNull()?.startMs ?: line.timeMs
-                        val last = line.wordTimings.lastOrNull()?.endMs ?: first
-                        val progress = ((now-first).toFloat()/(last-first).coerceAtLeast(1L)).coerceIn(0f,1f)
-                        alpha = .55f + .30f * progress
-                    } else alpha = .55f
-                }, style=com.sonora.ui.theme.SonoraTextStyles.lyricSecondary, color=Color.White)
+            if (!reading.isNullOrBlank()) {
+                Text(reading, Modifier.fillMaxWidth(), style = com.sonora.ui.theme.SonoraTextStyles.lyricSecondary,
+                    color = Color.White.copy(alpha = .82f))
             }
         }
-        if (active && next != null) {
+        if (next != null) {
             val end = line.marks.lastOrNull()?.takeIf { it.offset == line.text.length }?.timeMs
                 ?: if (line.text.isBlank()) line.timeMs else line.timeMs + 6000L
             if (next > end && next - end >= 4000L) {
-                InterludeCountdown(position, end, next)
+                // Reserve the dots for this gap so the countdown cannot move the line's anchor.
+                Box(Modifier.height(38.dp)) {
+                    if (active && visible && !selecting) InterludeCountdown(position, end, next)
+                }
             }
         }
     }

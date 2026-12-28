@@ -15,8 +15,6 @@ import com.sonora.player.LibraryState
 import com.sonora.player.PlayerTheme
 import com.sonora.player.SonoraSettings
 import com.sonora.ui.SonoraAppScaffold
-import com.sonora.ui.library.LocalFilter
-import com.sonora.ui.library.albumKey
 import com.sonora.ui.library.searchResultsItems
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.room.Room
@@ -67,30 +65,19 @@ class PlaybackUiTest {
             .forEach { ui.onAllNodesWithText(it, substring = true).assertCountEquals(0) }
     }
 
-    @Test fun localSearchExpandsAlbumsAndFindsPlaylistByName() {
-        val tracks = List(4) { song.copy(id = "song$it", album = "Release $it") }
-        val bonus = tracks.first().copy(id = "bonus", bitDepth = 24, sampleRate = 96000)
-        val library = LibraryState(tracks = tracks + bonus, playlists = listOf(PlaylistEntity("set", "Release mix")))
-        val albumGroups = library.tracks.groupBy(::albumKey)
-        val filter = mutableStateOf(LocalFilter.All)
-        var opened: Pair<String, String?>? = null
+    @Test fun localSearchShowsFlatSongResultsWithoutCollectionFilters() {
+        val tracks = List(4) { song.copy(id = "song$it", title = "Song $it", album = "Release $it") }
+        var selected: Pair<List<Track>, String>? = null
         ui.setContent { SonoraTheme {
             LazyColumn {
-                searchResultsItems("Release", tracks, library, albumGroups, null, false,
-                    { page, id -> opened = page to id }, { _, _ -> }, filter.value, { filter.value = it })
+                searchResultsItems(tracks, null, false) { songs, id -> selected = songs to id }
             }
         } }
+        ui.onNodeWithText("Albums").assertDoesNotExist()
+        ui.onNodeWithText("Playlists").assertDoesNotExist()
         ui.onNodeWithText("Release 3").assertDoesNotExist()
-        ui.onNode(hasText("Release 0") and hasText("MIX")).assertIsDisplayed()
-        ui.onNode(hasText("Albums") and isNotSelected()).performClick()
-        ui.onNodeWithText("Albums").assertIsSelected()
-        ui.onNodeWithText("Release 3").performClick()
-        Assert.assertEquals("album" to albumKey(tracks.last()), opened)
-        ui.onNode(hasScrollToIndexAction() and hasAnyAncestor(hasScrollToIndexAction()))
-            .performScrollToNode(hasText("Playlists"))
-        ui.onNodeWithText("Playlists").performClick().assertIsSelected()
-        ui.onNodeWithText("Release mix").performClick()
-        Assert.assertEquals("playlist" to "set", opened)
+        ui.onNodeWithText("Song 3").performClick()
+        Assert.assertEquals(tracks to "song3", selected)
     }
 
     @OptIn(ExperimentalTestApi::class)
@@ -617,29 +604,35 @@ class PlaybackUiTest {
     }
     @Test fun playlistKeepsOrderAndPinnedPlayUsesTheWholeList() {
         val tracks = List(24) { song.copy(id = "$it", title = "Track $it", trackNumber = 24-it) }
-        val library = LibraryState(tracks = tracks, playlists = listOf(PlaylistEntity("list", "My playlist")),
+        val library = LibraryState(tracks = tracks + song, playlists = listOf(PlaylistEntity("list", "My playlist")),
             favorites = setOf("0"), playlistTracks = tracks.mapIndexed { i,t -> PlaylistTrackEntity("list",t.id,i) })
         val toggled = mutableListOf<String>()
         var queued = emptyList<Track>()
+        var added: Pair<String, String>? = null
         ui.setContent { SonoraTheme {
             com.sonora.ui.library.CollectionDetailScreen("playlist", "list", library, null, {}, { _,_ -> },
-                { group,_ -> queued = group }, { _,_ -> }, {}, { toggled += it }, {})
+                { group,_ -> queued = group }, { _,_ -> }, {}, { toggled += it },
+                { playlist, track -> added = playlist to track }, {})
         } }
-        ui.onNodeWithContentDescription("Add collection to favorites").performClick()
+        ui.onNodeWithContentDescription("More collection options").performClick()
+        ui.onNodeWithText("Add collection to favorites").performClick()
         Assert.assertEquals(tracks.drop(1).map { it.id }, toggled)
         val play = ui.onNodeWithText("Play")
         val expanded = play.fetchSemanticsNode().boundsInRoot
-        ui.onNodeWithText("Track 0").performTouchInput { swipeUp(startY = centerY, endY = -1200f) }
+        ui.onNode(hasScrollToIndexAction()).performScrollToIndex(12)
         val pinned = play.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val search = ui.onNodeWithContentDescription("Search in My playlist").fetchSemanticsNode().boundsInRoot
-        Assert.assertTrue(pinned.width < expanded.width && pinned.top < expanded.top)
-        Assert.assertTrue(pinned.right <= search.left)
-        Assert.assertEquals(search.center.y, pinned.center.y, 2f)
-        ui.onNodeWithContentDescription("Shuffle My playlist").assertDoesNotExist()
+        Assert.assertTrue(pinned.top < expanded.top && pinned.top >= search.bottom)
+        Assert.assertEquals(expanded.width, pinned.width, 2f)
+        val shuffle = ui.onNodeWithText("Shuffle").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        Assert.assertEquals(pinned.center.y, shuffle.center.y, 2f)
+        ui.onNodeWithContentDescription("Add song").performClick()
+        ui.onNodeWithText(song.title).performClick()
+        Assert.assertEquals("list" to song.id, added)
         play.performClick()
         Assert.assertEquals(tracks, queued)
         ui.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
-        ui.onNodeWithContentDescription("Shuffle My playlist").assertIsDisplayed()
+        ui.onNodeWithText("Shuffle").assertIsDisplayed()
         Assert.assertEquals(expanded.width, play.fetchSemanticsNode().boundsInRoot.width, 2f)
     }
 
@@ -705,7 +698,7 @@ class PlaybackUiTest {
         ui.runOnIdle { Assert.assertTrue(closed) }
     }
     @Test fun editProfile() {
-        ui.setContent {SonoraTheme {ProfilePopoverSheet("Local Listener",null,false,"",{},{},{},{},{},{})}}
+        ui.setContent {SonoraTheme {ProfilePopoverSheet("Local Listener",null,false,"",{},{},{},{},{}, androidx.compose.runtime.remember { com.sonora.ui.profile.ProfileMenuState().apply { show(null) } })}}
         ui.onNodeWithText("Local Listener").assertIsDisplayed()
         ui.onNodeWithContentDescription("Edit local profile").performClick()
         ui.onNode(hasSetTextAction()).assertIsDisplayed()

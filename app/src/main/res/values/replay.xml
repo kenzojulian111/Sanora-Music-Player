@@ -1,0 +1,18 @@
+<resources>
+    <string name="replay_minutes_listened">Minutes Listened</string>
+    <string name="replay_top_genre">My Top Genre</string>
+    <string name="replay_top_artist">My Top Artist</string>
+    <string name="replay_top_artists">My Top 5 Artists</string>
+    <string name="replay_top_songs">My Top 5 Songs</string>
+    <string name="replay_sound_status">My Sound Status</string>
+    <string name="replay_listening_age">My Listening Age</string>
+    <string name="replay_listening_hour">My Peak Listening Hour</string>
+    <string name="replay_peak_hour">"Peak hour   /   %1$02d:00"</string>
+    <string name="replay_genre_plays">"%1$s   ·   %2$d plays"</string>
+    <string name="replay_intro_stats">"%1$d plays   /   %2$d tagged songs"</string>
+    <string name="replay_top_album">"Top Album   /   %1$s"</string>
+    <string name="replay_untagged">Untagged</string>
+    <string name="replay_missing_genre">No genre tags for these plays</string>
+    <string name="replay_missing_artist">No artist tags this year</string>
+    <string name="replay_missing_tags">No matching tags</string>
+</resources>

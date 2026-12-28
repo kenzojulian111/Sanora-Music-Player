@@ -1,5 +1,7 @@
 package com.sonora.ui.nowplaying
 
+import com.sonora.ui.glass.*
+
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.*
@@ -120,7 +122,7 @@ fun SquigEqualizerSheet(signal:AudioSignalPathDiagnostics, close:()->Unit) {
             status="Saved APO file"
         }
     }
-    ModalBottomSheet(onDismissRequest=close,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),containerColor=Color(0xFF111113)) {
+    GlassModalSheet(close) {
         Column(Modifier.fillMaxWidth().padding(horizontal=18.dp).imePadding(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Text("EQ Advanced",style=MaterialTheme.typography.headlineMedium)
             Text(if(ready) signal.outputName()+" · $rate Hz" else "Preview · $rate Hz · Play native FLAC to save",style=MaterialTheme.typography.bodySmall)

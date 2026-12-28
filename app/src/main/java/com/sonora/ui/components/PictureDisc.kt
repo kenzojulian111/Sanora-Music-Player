@@ -2,7 +2,6 @@ package com.sonora.ui.components
 
 import android.graphics.Bitmap
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
@@ -31,7 +30,7 @@ import com.sonora.ui.nowplaying.rememberPlaybackVisible
 import com.sonora.ui.theme.LocalReducedEffects
 import com.sonora.ui.theme.MotionTokens
 import com.sonora.ui.theme.SonoraAccent
-import com.sonora.ui.theme.SonoraAppMotion
+import com.sonora.ui.theme.rememberLoopEnabled
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -71,17 +70,14 @@ internal fun PictureDisc(
     val reduced = LocalReducedEffects.current
     val density = LocalDensity.current
     val angle = remember { mutableFloatStateOf(0f) }
-    // A visible keyguard can remain STARTED. Older Android releases and the
-    // adaptive graphics fallback still support a simple layer transform.
-    if (rememberPlaybackVisible() && !SonoraAppMotion.systemAnimationsDisabled) {
-        val speed = animateFloatAsState(
-            if (playing) 1f else 0f,
-            if (reduced) tween(0) else if (playing) MotionTokens.PlatterStart
-            else tween(420, easing = LinearOutSlowInEasing), // no reverse spring on pause
-            label = "picture disc speed",
-        )
-        val spinning by remember { derivedStateOf(structuralEqualityPolicy()) { speed.value > 0f } }
-        if (spinning) LaunchedEffect(Unit) {
+    val spinning = rememberPlaybackVisible() && rememberLoopEnabled(playing)
+    val speed = animateFloatAsState(
+        if (spinning) 1f else 0f,
+        if (!spinning || reduced) tween(0) else MotionTokens.PlatterStart,
+        label = "picture disc speed",
+    )
+    LaunchedEffect(spinning) {
+        if (spinning) {
             var previous = withFrameNanos { it }
             val advance: (Long) -> Unit = { now ->
                 angle.floatValue = platterAngle(angle.floatValue, now - previous, speed.value)

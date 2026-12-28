@@ -3,10 +3,14 @@ package com.sonora.ui
 import androidx.compose.ui.res.stringResource
 import com.sonora.R
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.*
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.updateTransition
+import androidx.compose.ui.graphics.TransformOrigin
+import com.sonora.ui.theme.*
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.core.content.edit
 import androidx.compose.animation.fadeIn
@@ -48,10 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.semantics.clearAndSetSemantics
 
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.graphics.Brush
 
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -73,6 +74,8 @@ import com.sonora.ytm.YtmAuthStore
 import com.sonora.ytm.YtmInnerTubeClient
 import com.sonora.ytm.YtmParser
 import com.sonora.ytm.YtmStreamResolver
+import com.sonora.player.ytmVideoIdOf
+import com.sonora.ui.settings.YtmSignInDialog
 import com.sonora.player.ReplayState
 import com.sonora.player.YtmBrowseUiState
 import com.sonora.player.YtmExploreUiState
@@ -82,12 +85,16 @@ import com.sonora.player.YtmSearchUiState
 import com.sonora.player.LibraryState
 import com.sonora.player.SonoraSettings
 import com.sonora.playback.PlaybackState
-import com.sonora.ui.profile.ProfilePopoverSheet
+import com.sonora.ui.profile.*
 import com.sonora.ui.settings.SettingsScreen
 import com.sonora.ui.theme.GlassTokens
 import com.sonora.ui.theme.LocalReducedEffects
 import com.sonora.ui.theme.SonoraTokens
-import com.sonora.ui.components.dockGlass
+import com.sonora.ui.glass.*
+import com.sonora.ui.components.LocalGlassAmbient
+import com.sonora.ui.components.glassIsActive
+import com.sonora.ui.components.miniPlayerProgress
+import com.sonora.ui.components.rememberGlassAmbient
 import com.sonora.ui.components.topChromeInsets
 import com.sonora.ui.home.HomeScreen
 import com.sonora.ui.library.*
@@ -102,8 +109,6 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -111,11 +116,10 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.selection.selectableGroup
 import kotlin.math.roundToInt
 
-internal val panelEasing = CubicBezierEasing(.215f, .61f, .355f, 1f)
-internal val sheetSpring = spring<Float>(dampingRatio = GlassTokens.damping, stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow)
+internal val panelEasing = SonoraMotion.FluidDecelerate
 
 internal val LocalDockClearance = compositionLocalOf { 148.dp }
-private val dockTint = SonoraTokens.SurfaceGlassLight.copy(alpha = .72f)
+private val capsuleShape = RoundedCornerShape(percent = 50)
 
 private data class SonoraRoute(val root: Int, val destination: String?, val selection: String?, val wrapped: Boolean) : java.io.Serializable
 
@@ -142,6 +146,8 @@ fun SonoraAppScaffold(
     ytmLibrary: StateFlow<YtmLibraryUiState> = MutableStateFlow(YtmLibraryUiState()),
     ytmExplore: StateFlow<YtmExploreUiState> = MutableStateFlow(YtmExploreUiState()),
     driveSearch: StateFlow<com.sonora.player.DriveSearchUiState> = MutableStateFlow(com.sonora.player.DriveSearchUiState()),
+    radio: com.sonora.player.RadioRepository? = null,
+    driveImport: com.sonora.data.DriveImport? = null,
     onRefreshYtmHome: () -> Unit = {}, onRefreshYtmLibrary: () -> Unit = {}, onRefreshYtmExplore: () -> Unit = {},
     onLoadYtmBrowse: (String, String?) -> Unit = { _, _ -> },
     onEnqueueTrack: (Track, Boolean) -> Unit = { _, _ -> },
@@ -149,16 +155,19 @@ fun SonoraAppScaffold(
     openNowPlayingRequest: Int = 0,
     onVisitYtmLibrary: () -> Unit = onRefreshYtmLibrary,
     onDeletePlaylist: (String) -> Unit = {},
+    onCreateYtmPlaylist: suspend (String?, String, String) -> com.sonora.ui.library.PlaylistWriteError? = { _, _, _ -> com.sonora.ui.library.PlaylistWriteError.UNAVAILABLE },
+    onAddToYtmPlaylist: suspend (com.sonora.data.Track?, com.sonora.data.YtmPlaylistCache) -> com.sonora.ui.library.PlaylistWriteError? = { _, _ -> com.sonora.ui.library.PlaylistWriteError.UNAVAILABLE },
+    onDeleteYtmPlaylist: suspend (com.sonora.data.YtmPlaylistCache) -> com.sonora.ui.library.PlaylistWriteError? = { _ -> com.sonora.ui.library.PlaylistWriteError.UNAVAILABLE },
 ) {
     val context = LocalContext.current
     val backdrop = rememberLayerBackdrop()
     val effects = !LocalReducedEffects.current
+    val resumed = glassIsActive()
+    val capturePage = effects && resumed && android.os.Build.VERSION.SDK_INT >= 31
     val profilePrefs = remember(context) { context.getSharedPreferences("sonora_local_profile", android.content.Context.MODE_PRIVATE) }
-    // A literal "null" got saved as the display name by an earlier build; never show it.
-    var profileName by rememberSaveable { mutableStateOf(
-        profilePrefs.getString("displayName", "Local Listener")?.takeIf { it.isNotBlank() && it != "null" } ?: "Local Listener"
-    ) }
+    var customProfileName by remember(profilePrefs) { mutableStateOf(profilePrefs.readCustomProfileName()) }
     var profileAvatar by rememberSaveable { mutableStateOf(profilePrefs.getString("avatarUri", null)) }
+    val showReplayName = rememberSaveable { mutableStateOf(true) }
     val pageState = rememberSaveableStateHolder()
     var savedRoot by rememberSaveable { mutableIntStateOf(BottomTab.Home.rootId) }
     var pages by rememberSaveable { mutableStateOf(emptyList<SonoraRoute>()) }
@@ -169,6 +178,13 @@ fun SonoraAppScaffold(
     val migrate = restoredTab.clearQuery || searchPage >= 0
     val stack = if (migrate) pages.drop(searchPage + 1).map { it.copy(root = root.rootId) } else pages
     val current = stack.lastOrNull() ?: SonoraRoute(root.rootId, null, null, false)
+    // Keep scroll and one-shot entrances while a detail is covered by another page.
+    // A later visit after a pop gets a fresh detail, while tab roots stay saved.
+    var previousStack by remember { mutableStateOf(stack) }
+    LaunchedEffect(stack) {
+        for (removed in previousStack - stack.toSet()) pageState.removeState(removed)
+        previousStack = stack
+    }
     val searchQuery = if (restoredTab.clearQuery) "" else query
     if (migrate) LaunchedEffect(Unit) {
         if (restoredTab.clearQuery) onQuery("")
@@ -181,8 +197,9 @@ fun SonoraAppScaffold(
     var autoplay by rememberSaveable { mutableStateOf(false) }
     var autoplayQueuedFor by rememberSaveable { mutableStateOf<String?>(null) }
     var create by remember { mutableStateOf(false) }
-    var more by remember { mutableStateOf(false) }
-    var profile by remember { mutableStateOf(false) }
+    var playlistTrack by remember { mutableStateOf<Track?>(null) }
+    val menu = remember { ProfileMenuState() }
+    val profile = menu.mounted
     var signalInfo by remember { mutableStateOf<Track?>(null) }
     var removeFolder by remember { mutableStateOf<String?>(null) }
     // Position ticks belong to the progress indicator and expanded player only.
@@ -199,6 +216,7 @@ fun SonoraAppScaffold(
             ?: library.tracks.find { it.id == playback.currentId } ?: active
     }
     val thumbnail = key(playback.currentId) { rememberCoverBitmap(track, 320) }
+    val ambient = if (resumed) rememberGlassAmbient(thumbnail) else Color.Transparent
     val density = LocalDensity.current
     val forward = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
     var dockHeight by remember { mutableIntStateOf(0) }
@@ -234,15 +252,21 @@ fun SonoraAppScaffold(
     fun back() {
         if (pages.isEmpty()) selectTab(BottomTab.Home) else pages = pages.dropLast(1)
     }
-    BackHandler(pages.isNotEmpty() || root != BottomTab.Home) { back() }
+    val reduced = rememberReduceMotionEnabled()
+    BackHandler(!now && !profile && pages.isEmpty() && root != BottomTab.Home) { back() }
     var playlistActions by remember { mutableStateOf(false) }
     var spotifyImport by remember { mutableStateOf(false) }
+    var showYtmSignIn by remember { mutableStateOf(false) }
     val ytmSearchState by ytmSearch.collectAsStateWithLifecycle()
     val ytmHomeState by ytmHome.collectAsStateWithLifecycle()
     val rawYtmBrowseState by ytmBrowse.collectAsStateWithLifecycle()
     val rawYtmLibraryState by ytmLibrary.collectAsStateWithLifecycle()
     val ytmExploreState by ytmExplore.collectAsStateWithLifecycle()
     val driveSearchState by driveSearch.collectAsStateWithLifecycle()
+    val radioSource = radio ?: remember(context) {
+        val store = YtmAuthStore(context)
+        com.sonora.player.RadioRepository(YtmInnerTubeClient(store)) { null }
+    }
     // Sign-in and account switches already trigger a library sync in the model.
     LaunchedEffect(current.root, current.destination) {
         if ((current.destination == null && root == BottomTab.Library) || current.destination == "playlists") onVisitYtmLibrary()
@@ -251,6 +275,10 @@ fun SonoraAppScaffold(
     val scaffoldScope = rememberCoroutineScope()
     val ytmClient = remember(context) { YtmInnerTubeClient(ytmStore) }
     val authRevision by YtmAuthStore.changes.collectAsStateWithLifecycle()
+    var radioMix by remember(authRevision) { mutableStateOf<com.sonora.ytm.Mix?>(null) }
+    LaunchedEffect(current.destination, authRevision) {
+        if (current.destination == "radioMix" && radioMix == null) back()
+    }
     // Drop the old identity immediately on switch. The initial read and each
     // subsequent refresh can involve the Android keystore and disk I/O.
     val activeProfile by key(authRevision) {
@@ -280,32 +308,43 @@ fun SonoraAppScaffold(
         ?: YtmLibraryUiState(accountKey = currentYtmKey)
     val ytmBrowseState = if (rawYtmBrowseState.browseId?.startsWith("VL") == true && rawYtmBrowseState.accountKey != currentYtmKey)
         YtmBrowseUiState(browseId = rawYtmBrowseState.browseId, loading = true) else rawYtmBrowseState
-    // The active YouTube Music account is the single source of truth for the
-    // profile header; the persisted local name/avatar apply only when signed out.
-    // Treat the default "Local Listener"/"@local-audiophile" strings as unset so
-    // an active account is never masked by a stale local default.
-    val ytmAccountName = if (ytmSignedIn) activeProfile?.first?.name ?: activeProfile?.second?.name else null
-    val ytmAccountHandle = if (ytmSignedIn) activeProfile?.second?.handle?.takeIf { it.isNotBlank() } else null
-    val ytmAccountAvatar = if (ytmSignedIn) activeProfile?.second?.avatarUrl else null
-    val profileDisplayName = if (ytmSignedIn && ytmAccountName != null) ytmAccountName else profileName
-
-    val profileAvatarUri = if (ytmSignedIn && ytmAccountAvatar != null) ytmAccountAvatar else profileAvatar
-    // Auto-backfill: refresh an active signed-in account's avatar/handle once
-    // when it is still blank, silently failing when offline.
+    val channel = activeProfile?.second?.takeIf { ytmSignedIn }
+    val ytmAccountAvatar = channel?.avatarUrl
+    val accountName = activeProfile?.first?.name?.takeIf { ytmSignedIn }
+    val resolvedName = resolveActiveProfileDisplayName(customProfileName, channel?.name, accountName)
+    val profileDisplayName = resolvedName.displayName
+    val ytmAccountHandle = channel?.handle.publicProfileHandle()
+    val identity = remember(resolvedName, profileAvatar, ytmAccountHandle, ytmAccountAvatar) {
+        com.sonora.ui.replay.replayIdentity(resolvedName.customName, profileAvatar,
+            resolvedName.ytmName, handle = ytmAccountHandle, avatar = ytmAccountAvatar)
+    }
+    // The narrow lyric footer prefers the handle even if Replay hid it as a duplicate.
+    val lyricIdentity = remember(identity, resolvedName.customName, ytmAccountHandle, ytmAccountAvatar) {
+        if (resolvedName.customName != null || ytmAccountHandle == null) identity
+        else identity?.copy(handle = ytmAccountHandle)
+            ?: com.sonora.ui.replay.replayIdentity(null, null, profile = ytmAccountHandle, avatar = ytmAccountAvatar)
+    }
+    val profileAvatarUri = ytmAccountAvatar ?: profileAvatar
+    // The account menu may have been unavailable during sign-in.
     val profileAttempts = remember { mutableMapOf<String, Long>() }
-    LaunchedEffect(currentYtmKey, ytmAccountAvatar) {
+    LaunchedEffect(currentYtmKey, ytmAccountAvatar, ytmAccountHandle, resolvedName.ytmName) {
         val accountKey = currentYtmKey ?: return@LaunchedEffect
         val session = activeProfile?.first ?: return@LaunchedEffect
         val profile = activeProfile?.second ?: return@LaunchedEffect
         val now = android.os.SystemClock.elapsedRealtime()
-        if (!ytmAccountAvatar.isNullOrBlank() || now < (profileAttempts[accountKey] ?: 0L)) return@LaunchedEffect
+        if (!ytmAccountAvatar.isNullOrBlank() && resolvedName.ytmName != null && ytmAccountHandle != null) return@LaunchedEffect
+        if (now < (profileAttempts[accountKey] ?: 0L)) return@LaunchedEffect
         profileAttempts[accountKey] = now + 300_000L
         val revision = authRevision
         try {
             withContext(Dispatchers.IO) {
                 val account = YtmParser.parseAccount(ytmClient.accountMenu()) ?: return@withContext
                 if (YtmAuthStore.changes.value != revision) return@withContext
-                val updated = profile.copy(avatarUrl = account.artworkUrl, handle = account.email.ifBlank { profile.handle })
+                val updated = profile.copy(
+                    name = account.name.ifBlank { profile.name },
+                    avatarUrl = account.artworkUrl ?: profile.avatarUrl,
+                    handle = account.handle.publicProfileHandle() ?: profile.handle,
+                )
                 if (updated != profile) ytmStore.updateProfile(session.accountId, updated)
             }
         } catch (cancel: kotlinx.coroutines.CancellationException) {
@@ -315,14 +354,11 @@ fun SonoraAppScaffold(
             return@LaunchedEffect
         }
     }
-    var ytmSessions by remember { mutableStateOf<List<YtmAccountSession>>(emptyList()) }
-    var ytmActiveAccountId by remember { mutableStateOf<String?>(null) }
-    suspend fun reloadYtmSessions() {
-        val loaded = withContext(Dispatchers.IO) { ytmStore.sessions() to ytmStore.activeAccountId() }
-        ytmSessions = loaded.first
-        ytmActiveAccountId = loaded.second
+    val ytmSessions by key(profile, authRevision) {
+        produceState<List<YtmAccountSession>?>(null) {
+            if (profile) value = withContext(Dispatchers.IO) { ytmStore.sessions() }
+        }
     }
-    LaunchedEffect(profile) { if (profile) reloadYtmSessions() }
     fun openYtmBrowse(browseId: String, params: String? = null) {
         onLoadYtmBrowse(browseId, params)
         open("ytm", browseId)
@@ -357,25 +393,15 @@ fun SonoraAppScaffold(
             onPlaySelection(listOf(track), track.id)
         }
     }
-    var navCollapsed by remember { mutableStateOf(false) }
-    val navDensity = androidx.compose.ui.platform.LocalDensity.current
-    val navScroll = remember(navDensity) {
-        val collapsePx = with(navDensity) { 12.dp.toPx() }
-        val expandPx = with(navDensity) { 8.dp.toPx() }
-        object : NestedScrollConnection {
-            var accumulated = 0f
-            override fun onPreScroll(available: androidx.compose.ui.geometry.Offset, source: NestedScrollSource): androidx.compose.ui.geometry.Offset {
-                if (source != NestedScrollSource.UserInput) return androidx.compose.ui.geometry.Offset.Zero
-                if (available.y != 0f && accumulated != 0f && (available.y < 0) != (accumulated < 0)) accumulated = 0f
-                accumulated += available.y
-                if (accumulated < -collapsePx) { navCollapsed = true; accumulated = 0f }
-                else if (accumulated > expandPx) { navCollapsed = false; accumulated = 0f }
-                return androidx.compose.ui.geometry.Offset.Zero
-            }
-        }
-    }
-    LaunchedEffect(current.root, current.destination, current.wrapped) { navCollapsed = false }
+    val navScroll = remember(density.density) { DockScroll(density.density) }
+    val dialog = profile || create || playlistActions || spotifyImport || showYtmSignIn ||
+        playlistTrack != null || signalInfo != null || removeFolder != null
+    LaunchedEffect(current, dialog, playback.currentId != null) { navScroll.expand() }
     val motion = rememberPlayerMotion(now) { now = it }
+    val skipFeedback = remember { SkipFeedback() }
+    val skipDirection = rememberSkipDirection(playback.currentId, playback.queueIndex, playback.queue.size, skipFeedback)
+    fun next() { skipFeedback.request(1, android.os.SystemClock.uptimeMillis()); onNext() }
+    fun previous() { skipFeedback.request(-1, android.os.SystemClock.uptimeMillis()); onPrevious() }
     val drawCatalog by remember(motion) { derivedStateOf { motion.progress < 1f } }
     LaunchedEffect(openNowPlayingRequest) { if (openNowPlayingRequest > 0) motion.open() }
     LaunchedEffect(playback.currentId != null) {
@@ -384,8 +410,9 @@ fun SonoraAppScaffold(
             motion.close()
         }
     }
+    CompositionLocalProvider(LocalGlassAmbient provides ambient) {
     Surface(
-        Modifier.fillMaxSize().onSizeChanged { motion.height = it.height.coerceAtLeast(1).toFloat() },
+        Modifier.fillMaxSize().profileBackdrop(menu).onSizeChanged { motion.height = it.height.coerceAtLeast(1).toFloat() },
         color = MaterialTheme.colorScheme.background,
         contentColor = MaterialTheme.colorScheme.onBackground,
     ) {
@@ -394,47 +421,79 @@ fun SonoraAppScaffold(
             .drawWithContent { if (drawCatalog) drawContent() }) {
             CompositionLocalProvider(LocalDockClearance provides with(density) { dockHeight.toDp() }) {
                 Box(Modifier.fillMaxSize().graphicsLayer {
-                    val scale = if (effects) 1f - .045f * motion.progress else 1f
+                    val scale = if (effects && !reduced) 1f - .045f * motion.progress else 1f
                     scaleX = scale
                     scaleY = scale
-                }.then(if (effects) Modifier.layerBackdrop(backdrop) else Modifier)
+                // Record the page once. Scrims, floating controls and the profile stay outside.
+                }.then(if (capturePage) Modifier.layerBackdrop(backdrop) else Modifier)
                     .nestedScroll(navScroll).background(MaterialTheme.colorScheme.background).topChromeInsets()) {
                     androidx.compose.animation.SharedTransitionLayout {
                     val shared = this
-                    AnimatedContent(
-                        targetState = current,
+                    val navigation = updateTransition(current to stack.size, label = "catalog")
+                    navigation.AnimatedContent(
+                        contentKey = { it.first },
                         transitionSpec = {
-                            val direction = forward * when {
-                                initialState.root != targetState.root -> targetState.root.compareTo(initialState.root)
-                                initialState.wrapped || targetState.destination == null && !targetState.wrapped -> -1
-                                else -> 1
-                            }
-                            if (!effects) fadeIn(tween(120)) togetherWith fadeOut(tween(90))
-                            else (fadeIn(tween(300)) + slideInHorizontally(tween(340)) { direction * it / 12 } + scaleIn(tween(340), initialScale = .975f)) togetherWith
-                                (fadeOut(tween(180)) + slideOutHorizontally(tween(220)) { -direction * it / 20 } + scaleOut(tween(220), targetScale = .99f))
+                            val from = initialState.first
+                            val to = targetState.first
+                            val enter = SonoraMotion.FluidDecelerate
+                            val exit = SonoraMotion.QuickExit
+                            val tab = SonoraMotion.Tab
+                            val direction = forward * tabDirection(tabPosition(from.root), tabPosition(to.root))
+                            val origin = TransformOrigin(.9f, .95f)
+                            val searchY = with(density) { 16.dp.roundToPx() }
+                            val tabIn = with(density) { 14.dp.roundToPx() }
+                            val tabOut = with(density) { 10.dp.roundToPx() }
+                            when {
+                                reduced -> EnterTransition.None togetherWith ExitTransition.None
+                                direction != 0 && to.root == BottomTab.Search.rootId ->
+                                    (fadeIn(tween(tab, easing = enter)) + scaleIn(tween(tab, easing = enter), .96f, origin) +
+                                        slideInVertically(tween(tab, easing = enter)) { searchY }) togetherWith fadeOut(tween(tab))
+                                direction != 0 && from.root == BottomTab.Search.rootId ->
+                                    (fadeIn(tween(tab)) togetherWith (fadeOut(tween(tab, easing = exit)) +
+                                        scaleOut(tween(tab), .96f, origin) + slideOutVertically(tween(tab)) { searchY }))
+                                        .apply { targetContentZIndex = -1f }
+                                direction != 0 -> (fadeIn(tween(tab, easing = enter)) +
+                                    slideInHorizontally(tween(tab, easing = enter)) { direction * tabIn } +
+                                    scaleIn(tween(tab, easing = enter), .985f)) togetherWith
+                                    (fadeOut(tween(SonoraMotion.Micro, easing = exit)) +
+                                        slideOutHorizontally(tween(SonoraMotion.Micro, easing = exit)) { -direction * tabOut })
+                                else -> detailTransition(targetState.second > initialState.second, forward, reduced)
+                            }.using(null)
                         },
-                        label = "root-page-transition",
-                    ) { route ->
+                    ) { (route, depth) ->
                         val page = this
-                        CompositionLocalProvider(LocalAlbumMotion provides if (effects) AlbumMotion(shared, page) else null) {
+                        val dim by navigation.animateFloat({ tween(motionDuration(SonoraMotion.Detail, reduced), easing = SonoraMotion.FluidDecelerate) }, label = "depth") {
+                            if (!reduced && it.first.root == route.root && it.second > depth) .35f else 0f
+                        }
+                        val active = route == current && !now && !dialog
+                        CompositionLocalProvider(
+                            LocalMotionActive provides active,
+                            LocalCatalogPlaying provides (active && playback.playing),
+                            LocalActiveTrack provides playback.currentId,
+                            LocalAlbumMotion provides if (effects && !reduced) AlbumMotion(shared, page) else null,
+                        ) {
+                        val gesture = if (depth > 0) Modifier.detailBackPreview(active, ::back) else Modifier
+                        Box(Modifier.fillMaxSize().then(gesture).background(MaterialTheme.colorScheme.background).drawWithContent {
+                            drawContent()
+                            if (dim > 0f) drawRect(Color.Black, alpha = dim)
+                        }) {
                         val content = @Composable {
                             when {
                                 route.wrapped -> {
                                     val stats by replay.collectAsStateWithLifecycle()
                                     if (stats.ready && stats.range.year != null) {
-                                        com.sonora.ui.replay.ReplayDeck(stats, library.replayYears, onReplayRange, { back() })
-                                    } else if (stats.ready) ReplayScreen(stats.summary, stats.range, { range ->
-                                        onReplayRange(if (range.year == null) range else ReplayRange(ReplayYear.latest(library.replayYears).year))
-                                    }, { back() },
-                                        { onPlayGroup(it, false) }, { profile = true }, profileDisplayName, profileAvatarUri,
-                                        inventoryTracks = library.tracks.size,
+                                        com.sonora.ui.replay.ReplayDeck(stats, library.replayYears, onReplayRange, { back() }, identity,
+                                            showName = showReplayName, reducedEffects = appSettings.reducedEffects)
+                                    } else if (stats.ready) ReplayScreen(stats.summary, stats.range, onReplayRange, { back() },
+                                        { onPlayGroup(it, false) }, { menu.show(null) }, profileDisplayName, profileAvatarUri,
+                                        asOf = stats.asOf, shareIdentity = identity, showName = showReplayName, inventoryTracks = library.tracks.size,
                                         inventoryAlbums = library.tracks.distinctBy { com.sonora.ui.library.albumKey(it) }.size,
                                         inventoryHiRes = library.tracks.count { it.isHiRes })
                                 }
                                 route.destination == "settings" -> SettingsScreen(
                                     library, signal, appSettings, backupStatus, { back() }, onAppSettings, onBackend,
                                     onRefresh, onFullRescan, onAddFolder, onRemoveFolder, onExportBackup, onImportBackup,
-                                    profileDisplayName, profileAvatarUri, { profile = true }, { openWrapped() }, track?.bitrate,
+                                    profileDisplayName, profileAvatarUri, { menu.show(null) }, { openWrapped() }, track?.bitrate,
                                     profileHandle = ytmAccountHandle,
                                 )
                                 route.destination in listOf("album", "cueAlbum", "playlist", "liked") -> CollectionDetailScreen(
@@ -448,6 +507,7 @@ fun SonoraAppScaffold(
                                     onEnqueue = onEnqueue,
                                     onInfo = { signalInfo = it },
                                     onFavorite = onFavorite,
+                                    onAddToPlaylist = onAddToPlaylist,
                                     onCreatePlaylist = { create = true },
                                 )
                                 route.destination == "playlists" -> AllPlaylistsScreen(library, ytmLibraryState, { back() },
@@ -459,23 +519,33 @@ fun SonoraAppScaffold(
                                     ImportedPlaylists(initialPlaylistId = route.selection) { onPlaySelection(listOf(it), it.id) }
                                 }
                                 route.destination == "ytm" && route.selection?.startsWith("VL") == true -> YtmPlaylistDetailScreen(
-                                    ytmBrowseState, ytmLibraryState.cachedPlaylists.find { it.browseId == route.selection }, { back() },
-                                    { route.selection?.let { onLoadYtmBrowse(it, null) } }, onPlaySelection, onPlayGroup, onEnqueueTrack)
+                                    ytmBrowseState.takeIf { it.browseId == route.selection }
+                                        ?: YtmBrowseUiState(browseId = route.selection, loading = true),
+                                    ytmLibraryState.cachedPlaylists.find { it.browseId == route.selection }, { back() },
+                                    { onLoadYtmBrowse(route.selection, null) }, onPlaySelection, onPlayGroup, onEnqueueTrack,
+                                    onDeleteYtmPlaylist = onDeleteYtmPlaylist)
                                 route.destination == "downloads" -> DownloadsScreen(
                                     onBack = { back() },
                                     onPlay = { tracks, id -> onPlaySelection(tracks, id) },
                                     onPlayGroup = onPlayGroup,
                                     onAddFolder = onAddFolder,
                                 )
+                                route.root == BottomTab.Radio.rootId && (route.destination == null || route.destination == "radioMix") ->
+                                    RadioScreen(radioSource, currentYtmKey, library, ytmLibraryState,
+                                        profileAvatarUri, menu::show, { showYtmSignIn = true },
+                                        playback.currentId, playback.playing, playback.queue, onPlayGroup, onPlaySelection,
+                                        if (route.destination == "radioMix") radioMix else null,
+                                        { radioMix = it; open("radioMix", it.key) }, { back() }, onRefreshYtmLibrary)
                                 route.destination == null && route.root == BottomTab.Search.rootId -> SearchScreen(
                                     query = searchQuery, onQuery = onQuery, focusRequester = searchFocus, onRefresh = onRefresh,
-                                    active = route == current && !now,
+                                    active = active,
                                     catalogue = ytmExploreState, onRetry = onRefreshYtmExplore, onYtmMood = ::openYtmBrowse,
                                     library = library, searchResults = searchResults, currentId = playback.currentId,
                                     onOpen = ::open, onPlay = onPlaySelection,
                                     playing = playback.playing && !now, pauseLocal = { if (playback.playing) onToggle() },
                                     ytmSearchState = ytmSearchState, onPlayYtmSong = { playYtmSong(it) },
                                     driveSearchState = driveSearchState, onPlayDrive = { id, name -> playDrive(id, name) },
+                                    driveImport = driveImport,
                                 )
                                 route.destination != null || route.root == BottomTab.Albums.rootId -> LibraryBrowseScreen(
                                     route.destination ?: "albums", route.selection,
@@ -486,14 +556,14 @@ fun SonoraAppScaffold(
                                     playing = playback.playing && !now, showBack = route.destination != null,
                                     ytmBrowseState = ytmBrowseState,
                                 )
-                                route.root == BottomTab.Home.rootId -> HomeScreen(library, { year -> openWrapped(ReplayRange(year)) }, { profile = true }, { onPlayGroup(it, false) }, onPlay, { open("album", it) }, onEnqueue, { signalInfo = it },
+                                route.root == BottomTab.Home.rootId -> HomeScreen(library, { year -> openWrapped(ReplayRange(year)) }, menu::show, { onPlayGroup(it, false) }, onPlay, { open("album", it) }, onEnqueue, { signalInfo = it },
                                     onAddFolder, profileAvatarUri, playback.currentId, playback.playing && !now, { selectTab(BottomTab.Albums) },
                                     ytmSections = ytmHomeState.sections.takeIf { ytmHomeState.accountKey == currentYtmKey }.orEmpty(), ytmLibrary = ytmLibraryState,
                                     onPlayYtmSong = { playYtmSong(it) }, onEnqueueYtm = onEnqueueTrack,
                                     onYtmBrowse = { openYtmBrowse(it) })
                                 else -> LibraryHome(library, { section -> open(listOf("tracks", "albums", "artists", "folders", "cue", "downloads")[section]) },
                                     { if (ytmSignedIn) openYtmBrowse("VLLM") else open("liked") }, { open("playlist", it) }, { playlistActions = true }, { open("playlists") }, { onPlaySelection(listOf(it), it.id) },
-                                    { openWrapped(ReplayRange.Lifetime) }, { profile = true }, profileDisplayName, profileAvatarUri,
+                                    { openWrapped(ReplayRange.Lifetime) }, menu::show, profileDisplayName, profileAvatarUri,
                                     profileHandle = ytmAccountHandle, ytm = ytmLibraryState, onYtm = { openYtmBrowse(it) }, onRefreshYtm = onRefreshYtmLibrary, onLegacy = { open("legacyPlaylist", it) }, onDeletePlaylist = onDeletePlaylist)
                             }
                         }
@@ -503,7 +573,8 @@ fun SonoraAppScaffold(
                             CompositionLocalProvider(LocalDockClearance provides with(density) { rootDockHeight.toDp() }) {
                                 pageState.SaveableStateProvider(route.root, content)
                             }
-                        } else content()
+                        } else pageState.SaveableStateProvider(route, content)
+                        }
                         }
                     }
                     }
@@ -521,7 +592,7 @@ fun SonoraAppScaffold(
                         dockHeight = it.height
                         if (showNavigation) rootDockHeight = it.height
                     }
-                    .navigationBarsPadding().padding(top = 12.dp, bottom = 6.dp),
+                    .navigationBarsPadding().padding(top = 12.dp, bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (library.loading) Column(Modifier.padding(horizontal = 24.dp, vertical = 4.dp)) {
@@ -529,19 +600,21 @@ fun SonoraAppScaffold(
                     LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                 }
                 library.error?.let { Text(it, Modifier.padding(horizontal = 24.dp, vertical = 6.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                if (playback.currentId != null) MiniPlayerBar(
-                    playback, thumbnail, motion::open, onToggle, onNext, backdrop, motion, onPrevious,
-                    coverModifier = Modifier.onGloballyPositioned { motion.miniCover = it.boundsInRoot() },
-                    positionMs = { playbackState.value.positionMs },
-                    expandProgress = { motion.progress },
-                )
-                // Bottom nav + detached search pill hide on sub-routes (spec §5.1).
-                if (showNavigation) {
-                    FloatingNavigation(root, backdrop, collapsed = navCollapsed && root != BottomTab.Search, onExpand = { navCollapsed = false }) {
-                        if (it == BottomTab.Search && root == it) {
-                            searchFocus.requestFocus()
-                            keyboard?.show()
-                        } else selectTab(it)
+                CompositionLocalProvider(LocalSonoraBackdropLayer provides backdrop.takeIf { capturePage },
+                    LocalMotionActive provides (!now && !dialog)) {
+                    BottomChrome(root, backdrop, showNavigation, playback.currentId != null,
+                        compact = navScroll.compact && !dialog, reducedEffects = appSettings.reducedEffects,
+                        onExpand = navScroll::expand, onSelect = {
+                            if (it == BottomTab.Search && root == it) {
+                                searchFocus.requestFocus()
+                                keyboard?.show()
+                            } else selectTab(it)
+                        }) { placement, shrink, nextVisibility ->
+                        MiniPlayerBar(playback, thumbnail, motion::open, onToggle, ::next, backdrop, motion, ::previous,
+                            direction = skipDirection,
+                            modifier = placement, shrink = shrink, nextVisibility = nextVisibility,
+                            coverModifier = Modifier.onGloballyPositioned { motion.miniCover = it.boundsInRoot() },
+                            positionMs = { playbackState.value.positionMs }, expandProgress = { motion.progress })
                     }
                 }
             }
@@ -550,117 +623,184 @@ fun SonoraAppScaffold(
         }
     }
     if (now) {
+        val libraryTrack = remember(track, library.tracks) { library.tracks.firstOrNull { it.id == track?.id } }
+        val browsable = libraryTrack?.takeIf { root != BottomTab.Search || it.uri.isLocalUri() }
+        val cloudTrack = track?.let(::ytmVideoIdOf) != null && ytmSignedIn
+        LaunchedEffect(cloudTrack, currentYtmKey) { if (cloudTrack) onVisitYtmLibrary() }
+        val downloaded = remember(track, library.downloads) {
+            val videoId = track?.streamVideoId
+            track?.isDownloaded == true || library.downloads.any {
+                it.uri == track?.uri || (videoId != null && it.videoId == videoId)
+            }
+        }
+        fun browse(destination: String, selection: String? = null) {
+            motion.close()
+            open(destination, selection)
+        }
+        CompositionLocalProvider(LocalMotionActive provides !dialog) {
         NowPlayingScreen(playback, track, signal, playback.currentId in library.favorites,
-            { playback.currentId?.let(onFavorite) }, { more = true }, motion, onToggle, onSeek, onNext, onPrevious, onRepeat, onShuffle, onBackend, onQueueSelect, library.tracks,
-            onMoveQueue = onMoveQueue, autoPlay = autoplay, onAutoPlay = { on -> autoplay = on; if (on) onFillSimilarQueue() },
+            { playback.currentId?.let(onFavorite) }, { playlistTrack = track }, motion, onToggle, onSeek, ::next, ::previous, onRepeat, onShuffle, onBackend, onQueueSelect, library.tracks,
+            direction = skipDirection,
+            onMoveQueue = onMoveQueue, autoPlay = autoplay, onAutoPlay = { on ->
+                autoplay = on
+                // The end-of-queue effect must not request a second batch for this seed.
+                if (on) { autoplayQueuedFor = playback.currentId; onFillSimilarQueue() }
+            },
             theme = appSettings.playerTheme, onTheme = { onAppSettings(appSettings.copy(playerTheme = it)) },
             dynamicArtworkTint = appSettings.dynamicArtworkTint,
             showTechnicalSpecs = appSettings.showTechnicalSpecs,
             showReplayGainInfo = appSettings.showReplayGainInfo, thumbnail = thumbnail,
             positionMs = { playbackState.value.positionMs },
             offlineShuffleMode = appSettings.offlineShuffleMode,
+            lyricIdentity = lyricIdentity,
+            menuLinks = PlayerMenuLinks(
+                enqueue = track?.let { song -> { next -> onEnqueueTrack(song, next) } },
+                canAddToPlaylist = libraryTrack != null || (cloudTrack && ytmLibraryState.cachedPlaylists.isNotEmpty()),
+                openAlbum = browsable?.takeIf { it.album.isNotBlank() && it.album == track?.album }?.let { song ->
+                    { browse("album", albumKey(song)) }
+                },
+                openArtist = browsable?.takeIf { it.artist.isNotBlank() && it.artist == track?.artist }?.let { song ->
+                    { browse("artist", song.artist) }
+                },
+                openDownloads = { browse("downloads") },
+                downloaded = downloaded,
+            ),
         )
+        }
     }
     if (playlistActions) PlaylistActionSheet(ytmSignedIn, { playlistActions = false }, { create = true }, { spotifyImport = true }, onRefreshYtmLibrary)
     if (spotifyImport) SpotifyImportSheet({ spotifyImport = false }) { id -> spotifyImport = false; open("playlist", id) }
     if (create) {
-        var name by remember { mutableStateOf("") }
-        AlertDialog(onDismissRequest = { create = false }, title = { Text(stringResource(R.string.new_playlist)) },
-            text = { OutlinedTextField(name, { name = it }, label = { Text(stringResource(R.string.playlist_name)) }, singleLine = true) },
-            confirmButton = { TextButton({ onCreatePlaylist(name); create = false }, enabled = name.isNotBlank()) { Text(stringResource(R.string.create)) } },
-            dismissButton = { Row {
-                TextButton({ create = false; spotifyImport = true }) { Text(stringResource(R.string.import_spotify)) }
-                TextButton({ create = false }) { Text(stringResource(R.string.cancel)) }
-            } })
+        CreatePlaylistDialog(
+            accountKey = rawYtmLibraryState.accountKey,
+            remoteAvailable = true,
+            onLocal = { name -> onCreatePlaylist(name); create = false },
+            onRemote = { key, title, description -> onCreateYtmPlaylist(key, title, description) },
+            onSignIn = { showYtmSignIn = true },
+            onImport = { create = false; spotifyImport = true },
+            onDismiss = { create = false },
+        )
     }
-    if (more) AlertDialog(onDismissRequest = { more = false }, title = { Text(stringResource(R.string.add_playlist)) }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            if (library.playlists.isEmpty()) Text(stringResource(R.string.collect_tracks), style = MaterialTheme.typography.bodyMedium)
-            library.playlists.forEach { p -> TextButton({ playback.currentId?.let { onAddToPlaylist(p.id, it) }; more = false }) { Text(p.name) } }
-        }
-    }, confirmButton = { TextButton({ more = false; create = true }) { Text(stringResource(R.string.new_playlist)) } }, dismissButton = { TextButton({ more = false }) { Text(stringResource(R.string.done)) } })
-    if (profile) ProfilePopoverSheet(
-        profileDisplayName, profileAvatarUri, library.loading, library.scanMessage,
-        handle = ytmAccountHandle.orEmpty(),
-        onNameChange = { value -> profileName = value; profilePrefs.edit { putString("displayName", value) } },
-        onAvatarChange = { value -> profileAvatar = value; profilePrefs.edit { putString("avatarUri", value) } },
-        onWrapped = { profile = false; openWrapped() },
-        onRescan = { onRefresh() },
-        onSettings = { profile = false; open("settings") },
-        onDismiss = { profile = false },
-        ytmSessions = ytmSessions,
-        ytmActiveAccountId = ytmActiveAccountId,
-        onSelectYtmAccount = { accountId, profileId ->
-            scaffoldScope.launch {
-                withContext(Dispatchers.IO) { ytmStore.select(accountId, profileId) }
-                YtmStreamResolver.onSessionChanged()
-                reloadYtmSessions()
-            }
-        },
-        onAddYtmAccount = { profile = false; open("settings") },
-        onManageYtmAccounts = { profile = false; open("settings") },
+    if (showYtmSignIn) YtmSignInDialog(
+        store = ytmStore, client = ytmClient, initialCookie = activeProfile?.first?.cookie,
+        onDismiss = { showYtmSignIn = false },
+        onSuccess = { showYtmSignIn = false; onRefreshYtmLibrary() },
     )
+    // Pin the selected song even if the queue advances while the picker is open.
+    playlistTrack?.let { songTrack ->
+        val localPlaylists = remember(songTrack.id, library.tracks, library.playlists) {
+            if (library.tracks.any { it.id == songTrack.id }) library.playlists.filter { it.origin == null } else emptyList()
+        }
+        AddToPlaylistDialog(
+            local = localPlaylists,
+            remote = if (ytmSignedIn) ytmLibraryState.cachedPlaylists else emptyList(),
+            canAddRemote = ytmVideoIdOf(songTrack) != null,
+            onLocal = { onAddToPlaylist(it, songTrack.id) },
+            onRemote = { playlist -> onAddToYtmPlaylist(songTrack, playlist) },
+            onCreate = { create = true },
+            onDismiss = { playlistTrack = null },
+        )
+    }
+    if (profile) CompositionLocalProvider(LocalSonoraBackdropLayer provides backdrop.takeIf { capturePage }) {
+        ProfilePopoverSheet(
+            profileDisplayName, profileAvatarUri, library.loading, library.scanMessage,
+            handle = ytmAccountHandle.orEmpty(),
+            syncedFromYtm = resolvedName.synced,
+            hasCustomName = resolvedName.customName != null,
+            activeProfileKey = currentYtmKey,
+            onNameChange = { value -> customProfileName = profilePrefs.saveProfileNameEdit(resolvedName, value) },
+            onAvatarChange = { value -> profileAvatar = value; profilePrefs.edit { putString("avatarUri", value) } },
+            onWrapped = { openWrapped() },
+            onRescan = { onRefresh() },
+            onSettings = { open("settings") },
+            menu = menu,
+            ytmSessions = ytmSessions,
+            ytmActiveAccountId = activeProfile?.first?.accountId,
+            onSelectYtmAccount = { accountId, profileId ->
+                scaffoldScope.launch {
+                    withContext(Dispatchers.IO) { ytmStore.select(accountId, profileId) }
+                    YtmStreamResolver.onSessionChanged()
+                }
+            },
+            onAddYtmAccount = { open("settings") },
+            onManageYtmAccounts = { open("settings") },
+        )
+    }
     com.sonora.ui.update.UpdateHost()
     signalInfo?.let { item ->
-        AlertDialog(onDismissRequest = { signalInfo = null }, title = { Text("Source file") },
+        GlassAlertDialog(onDismissRequest = { signalInfo = null }, title = { Text("Source file") },
             text = { Text("${item.title}\n${item.formatLabel()}\n${if (item.channelCount > 0) "${item.channelCount} channels" else "Channels not reported"}\n\n${stringResource(R.string.signal_live)}") },
             confirmButton = { TextButton({ signalInfo = null; onPlay(item.id); motion.open() }) { Text("Play & view signal path") } },
             dismissButton = { TextButton({ signalInfo = null }) { Text(stringResource(R.string.done)) } })
     }
-    removeFolder?.let { uri -> AlertDialog(onDismissRequest = { removeFolder = null }, title = { Text(stringResource(R.string.remove_saved)) },
+    removeFolder?.let { uri -> GlassAlertDialog(onDismissRequest = { removeFolder = null }, title = { Text(stringResource(R.string.remove_saved)) },
         text = { Text(stringResource(R.string.remove_explain)) },
         confirmButton = { TextButton({ onRemoveFolder(uri); removeFolder = null }) { Text(stringResource(R.string.remove)) } }, dismissButton = { TextButton({ removeFolder = null }) { Text(stringResource(R.string.cancel)) } }) }
+    }
 }
 
 @Composable
 fun MiniPlayerBar(
     playback: PlaybackState, thumbnail: android.graphics.Bitmap?, onOpen: () -> Unit, onToggle: () -> Unit,
     onNext: () -> Unit, backdrop: LayerBackdrop, pull: MiniPlayerPull, onPrevious: () -> Unit,
-    modifier: Modifier = Modifier, coverModifier: Modifier = Modifier,
+    modifier: Modifier = Modifier.padding(horizontal = 14.dp), coverModifier: Modifier = Modifier,
     positionMs: () -> Long = { playback.positionMs },
     expandProgress: () -> Float = { 0f },
+    shrink: Float = 0f, nextVisibility: Float = 1f,
+    direction: Int = 1,
 ) {
     val presses = remember { MutableInteractionSource() }
-    val pressed by presses.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) .98f else 1f, com.sonora.ui.theme.SonoraMotion.springMicro(), label = "mini-player press")
-    val miniPlayerShape = RoundedCornerShape(50)
-    val pillHeight = 64.dp
-    val artSize = 48.dp
+    val bufferingMotion = rememberLoopEnabled(playback.playing && playback.buffering) && !LocalReducedEffects.current
+    val pillHeight = dockSize
+    val artSize = 44.dp - 4.dp * shrink
     val inset = (pillHeight - artSize) / 2
-    Box(modifier.fillMaxWidth().padding(horizontal = 14.dp).height(pillHeight)
-        .miniPlayerGestures(pull, onNext, onPrevious)
-        .semantics { customActions = listOf(CustomAccessibilityAction("Previous track") { onPrevious(); true }) }
+    SonoraLiquidGlassSurface(modifier.fillMaxWidth().height(pillHeight)
+        .sonoraPressScale(presses, .98f)
         .graphicsLayer {
-            scaleX = scale; scaleY = scale
             alpha = 1f - playerFade(expandProgress(), 0f, .18f)
-        }
-        .dockGlass(miniPlayerShape, backdrop, allowRefraction = false)
-        .clip(miniPlayerShape)
-        .background(Color(0xFF141416).copy(alpha = .94f))
-        .clickable(interactionSource = presses, indication = null, onClickLabel = "Open Now Playing", onClick = onOpen)) {
-        // Center the 48 dp cover and controls in the 64 dp pill, leaving the full height for scaled text.
-        Row(Modifier.fillMaxSize().padding(horizontal = inset), verticalAlignment = Alignment.CenterVertically) {
-            CoverBitmap(thumbnail, Modifier.size(artSize).clip(CircleShape).then(coverModifier).graphicsLayer {
+        }, shape = capsuleShape, backdrop = backdrop) {
+        Row(Modifier.fillMaxSize()
+            .miniPlayerGestures(pull, onNext, onPrevious)
+            .semantics {
+                customActions = buildList {
+                    add(CustomAccessibilityAction("Previous track") { onPrevious(); true })
+                    if (nextVisibility < .5f && playback.queue.size > 1) add(CustomAccessibilityAction("Next track") { onNext(); true })
+                }
+            }
+            .clickable(interactionSource = presses, indication = ripple(), onClickLabel = "Open Now Playing", onClick = onOpen)
+            .padding(start = inset, end = 10.dp - 4.dp * shrink), verticalAlignment = Alignment.CenterVertically) {
+            PlayerCover(thumbnail, Modifier.size(artSize).clip(CircleShape).then(coverModifier).graphicsLayer {
                 alpha = 1f - playerFade(expandProgress(), 0f, .08f)
-            }, cornerRadius = 0.dp)
-            Column(Modifier.weight(1f).padding(start = 9.dp, end = 12.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                MiniPlayerLine(playback.title, MaterialTheme.typography.titleSmall.copy(
-                    fontSize = 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold), Color.White)
-                MiniPlayerLine(playback.artist, MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 12.sp, lineHeight = 14.sp), Color.White.copy(alpha = .9f))
+            }, trackId = playback.currentId, direction = direction)
+            PlayerCredits(playback.title, playback.artist, Modifier.weight(1f).padding(start = 9.dp, end = 10.dp - 8.dp * shrink), direction) { title, artist ->
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    MiniPlayerLine(title, MaterialTheme.typography.titleSmall.copy(
+                        fontSize = 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold), Color.White)
+                    MiniPlayerLine(artist, MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 12.sp, lineHeight = 14.sp), Color.White.copy(alpha = .9f))
+                }
             }
-            IconButton(onToggle, Modifier.size(48.dp).semantics {
+            val transportPress = remember { MutableInteractionSource() }
+            IconButton(onToggle, Modifier.size(48.dp).sonoraPressScale(transportPress).semantics {
                 contentDescription = if (playback.playing) "Pause playback" else "Start playback"
-            }) {
-                if (playback.buffering) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp,
+            }, interactionSource = transportPress) {
+                if (bufferingMotion) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp,
                     color = com.sonora.ui.theme.SonoraTokens.Accent, trackColor = Color.White.copy(alpha = .12f))
-                else Glyph(if (playback.playing) Symbol.Pause else Symbol.Play)
+                else if (playback.buffering) Canvas(Modifier.size(20.dp).progressSemantics()) {
+                    drawArc(SonoraTokens.Accent, -90f, 270f, false,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))
+                }
+                else PlayPauseGlyph(playback.playing)
             }
-            SkipButton(Symbol.Next, onNext, 24.dp, Modifier.size(48.dp), enabled = playback.queue.size > 1)
+            if (nextVisibility > 0f) Box(Modifier.width(48.dp * nextVisibility)
+                .wrapContentWidth(Alignment.Start, unbounded = true).graphicsLayer { alpha = nextVisibility }) {
+                SkipButton(Symbol.Next, onNext, 24.dp, Modifier.size(48.dp), enabled = playback.queue.size > 1 && nextVisibility >= .5f)
+            }
         }
         LinearProgressIndicator(
-            progress = { if (playback.durationMs > 0) (positionMs().toFloat() / playback.durationMs).coerceIn(0f, 1f) else 0f },
-            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = pillHeight / 2).height(1.5.dp),
+            progress = { miniPlayerProgress(positionMs(), playback.durationMs) },
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .padding(start = pillHeight / 2, end = pillHeight / 2, bottom = 3.dp).height(1.5.dp),
             color = com.sonora.ui.theme.SonoraTokens.Accent, trackColor = Color.White.copy(alpha = .06f),
             gapSize = 0.dp, drawStopIndicator = {},
         )
@@ -676,65 +816,43 @@ private fun MiniPlayerLine(text: String, style: TextStyle, color: Color) {
 }
 
 @Composable
-internal fun FloatingNavigation(selected: BottomTab, backdrop: LayerBackdrop, collapsed: Boolean = false, onExpand: () -> Unit = {}, onSelect: (BottomTab) -> Unit) {
+internal fun FloatingNavigation(
+    selected: BottomTab, backdrop: LayerBackdrop, reducedEffects: Boolean = false,
+    modifier: Modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp), shrink: Float = 0f,
+    onSelect: (BottomTab) -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val pillTabs = BottomTab.pillTabs
     val searchActive = selected == BottomTab.Search
     val targetIndex = pillTabs.indexOf(selected).coerceAtLeast(0)
     val pill = remember { GlassPillMotion(scope, targetIndex) }
-    val bar = rememberLayerBackdrop()
-    val tabs = rememberLayerBackdrop()
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val haptic = LocalHapticFeedback.current
     val choose by rememberUpdatedState(onSelect)
-    val fill = Color.White.copy(alpha = .16f)
-    val lifted = !searchActive && !collapsed && !LocalReducedEffects.current &&
-        com.sonora.ui.theme.LocalRenderingProfile.current == com.sonora.ui.theme.SonoraRenderProfile.Ultra &&
-        android.os.Build.VERSION.SDK_INT >= 33 && !pill.isFlat
-    val reduceMotion = LocalReducedEffects.current || scope.coroutineContext[MotionDurationScale]?.scaleFactor == 0f
+    val reduceMotion = reducedEffects || rememberReduceMotionEnabled() || !glassIsActive() ||
+        scope.coroutineContext[MotionDurationScale]?.scaleFactor == 0f
     LaunchedEffect(selected, reduceMotion) {
         pill.reduceMotion = reduceMotion
         if (reduceMotion || searchActive) pill.snapTo(targetIndex) else pill.animateTo(targetIndex)
     }
 
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(60.dp)) {
-        val searchSize = 60.dp
-        val capsuleWidth by androidx.compose.animation.core.animateDpAsState(
-            if (collapsed) searchSize else maxWidth - searchSize - 8.dp,
-            com.sonora.ui.theme.SonoraMotion.springSpatial(), label = "nav capsule width")
-        val step = (capsuleWidth - 10.dp) / pillTabs.size
-        SideEffect { pill.stepDp = step.value }
-        val rest = with(LocalDensity.current) { Size(step.toPx(), GlassTokens.touch.toPx()) }
-        val raised = rest * (67f / 48f)
-        val placement = Modifier.matchParentSize().padding(5.dp).pillPlacement(
-            center = {
-                val index = if (rtl) pillTabs.lastIndex - pill.position else pill.position
-                Offset((index + .5f) * rest.width, rest.height / 2)
-            },
-            size = { pill.liveSize(rest, raised) },
-        )
-        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.width(capsuleWidth).fillMaxHeight().dockGlass(CircleShape, backdrop, if (lifted) bar else null).background(dockTint)) {
-                if (!lifted && !collapsed && !searchActive) Box(placement
-                    .background(fill, CircleShape)
-                    .border(.75.dp, Brush.verticalGradient(listOf(Color.White.copy(.35f),Color.White.copy(.10f),Color.White.copy(.22f))), CircleShape))
-                if (collapsed) {
-                    Surface(onClick = onExpand, shape = CircleShape, color = Color.Transparent,
-                        contentColor = GlassTokens.selected,
-                        modifier = Modifier.fillMaxSize().semantics { role = Role.Tab; this.selected = true; contentDescription = selected.label }) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Glyph(selected.icon, Modifier.size(21.dp))
-                        }
-                    }
-                } else Row(Modifier.fillMaxSize().padding(5.dp).selectableGroup()
-                    .then(if (lifted) Modifier.layerBackdrop(tabs) else Modifier)
+    BoxWithConstraints(modifier.height(dockSize)) {
+        val gap = 8.dp * (1f - shrink)
+        val capsuleWidth = (maxWidth - dockSize - gap).coerceAtLeast(0.dp)
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+            SonoraLiquidGlassSurface(Modifier.width(capsuleWidth).fillMaxHeight(), capsuleShape, backdrop = backdrop) { crop ->
+                if (!searchActive) {
+                    GlassSelectionPill(pill, crop, pillTabs.size, rtl, Modifier.matchParentSize()
+                        .graphicsLayer { alpha = 1f - dockFraction(shrink, 0f, .55f) })
+                }
+                Row(Modifier.fillMaxSize().padding(TabInset).selectableGroup()
                     .pointerInput(rtl, haptic, searchActive) {
                         var position = 0f
                         var target = 0
                         val last = pillTabs.lastIndex.toFloat()
                         detectHorizontalDragGestures(
                             onDragStart = { start ->
-                                val index = start.x * pillTabs.size / size.width - .5f
+                                val index = start.x * pillTabs.size / size.width.coerceAtLeast(1) - .5f
                                 position = when {
                                     !searchActive -> pill.position
                                     rtl -> last - index
@@ -751,7 +869,7 @@ internal fun FloatingNavigation(selected: BottomTab, backdrop: LayerBackdrop, co
                             },
                         ) { change, dx ->
                             change.consume()
-                            position += (if (rtl) -dx else dx) * pillTabs.size / size.width
+                            position += (if (rtl) -dx else dx) * pillTabs.size / size.width.coerceAtLeast(1)
                             val bounded = position.coerceIn(0f, last)
                             pill.dragTo(bounded)
                             if (target != bounded.roundToInt()) {
@@ -762,6 +880,7 @@ internal fun FloatingNavigation(selected: BottomTab, backdrop: LayerBackdrop, co
                     }) {
                     pillTabs.forEach { tab ->
                         val active = selected == tab
+                        val tabLabel = tab.localizedLabel()
                         val presses = remember { MutableInteractionSource() }
                         val pressed by presses.collectIsPressedAsState()
                         val scale by animateFloatAsState(when {
@@ -769,18 +888,29 @@ internal fun FloatingNavigation(selected: BottomTab, backdrop: LayerBackdrop, co
                             active -> 1.04f
                             else -> 1f
                         }, spring(.82f, 900f), label = "tab icon")
-                        Surface(onClick = { onSelect(tab) }, selected = active, interactionSource = presses,
+                        Surface(onClick = {
+                            if (!active) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            choose(tab)
+                        }, selected = active, interactionSource = presses,
                             modifier = Modifier.weight(1f).fillMaxHeight()
-                                .semantics { role = Role.Tab; this.selected = active }, shape = CircleShape,
-                            color = Color.Transparent, contentColor = if (active) GlassTokens.selected else GlassTokens.inactive) {
+                                .semantics {
+                                    role = Role.Tab
+                                    this.selected = active
+                                    if (tab == BottomTab.Radio) contentDescription = tabLabel
+                                }, shape = CircleShape,
+                            color = Color.Transparent, contentColor = if (active) ActiveChampagne else InactiveTab) {
                             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)) {
-                                Glyph(tab.icon, Modifier.size(19.dp).graphicsLayer { scaleX = scale; scaleY = scale })
+                                Glyph(tab.icon, Modifier.size(19.dp).graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                    alpha = if (active) 1f else 1f - dockFraction(shrink, 0f, .56f)
+                                })
                                 Text(
-                                    tab.label,
-                                    Modifier.graphicsLayer { alpha = ((capsuleWidth - searchSize) / 24.dp).coerceIn(0f, 1f) },
+                                    tabLabel,
+                                    Modifier.graphicsLayer { alpha = 1f - dockFraction(shrink, 0f, .45f) },
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
-                                    maxLines = 1,
+                                    maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -788,28 +918,27 @@ internal fun FloatingNavigation(selected: BottomTab, backdrop: LayerBackdrop, co
                 }
             }
             val searchPresses = remember { MutableInteractionSource() }
-            val searchPressed by searchPresses.collectIsPressedAsState()
-            val searchScale by animateFloatAsState(if(searchPressed) 1.03f else 1f, com.sonora.ui.theme.SonoraMotion.springMicro(), label="search glass press")
-            Surface(
-                onClick = { choose(BottomTab.Search) },
-                interactionSource = searchPresses,
-                shape = CircleShape, color = Color.Transparent,
-                contentColor = if (searchActive) com.sonora.ui.theme.SonoraTokens.Accent else GlassTokens.inactive,
-                modifier = Modifier.size(searchSize)
-                    .dockGlass(CircleShape, backdrop).background(dockTint)
-                    .graphicsLayer { scaleX=searchScale;scaleY=searchScale }
-                    .semantics {
+            SonoraLiquidGlassSurface(Modifier.size(dockSize).sonoraPressScale(searchPresses), CircleShape, LiquidGlassTier.LENS, backdrop) {
+                Surface(
+                    onClick = {
+                        if (!searchActive) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        choose(BottomTab.Search)
+                    },
+                    interactionSource = searchPresses,
+                    shape = CircleShape, color = Color.Transparent,
+                    contentColor = if (searchActive) ActiveChampagne else InactiveTab,
+                    modifier = Modifier.fillMaxSize().semantics {
                         role = Role.Tab
                         this.selected = searchActive
                         text = AnnotatedString(BottomTab.Search.label)
                         contentDescription = BottomTab.Search.label
                     },
-            ) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Glyph(BottomTab.Search.icon, Modifier.size(21.dp))
+                ) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Glyph(BottomTab.Search.icon, Modifier.size(21.dp))
+                    }
                 }
             }
         }
-        if (lifted) GlassSelectionPill(pill, fill, backdrop, bar, tabs, placement)
     }
 }

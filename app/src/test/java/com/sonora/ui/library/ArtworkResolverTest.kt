@@ -4,6 +4,7 @@ import com.sonora.data.PlayHistoryEntity
 import com.sonora.data.Track
 import com.sonora.data.history.PlaybackHistoryEntity
 import com.sonora.data.history.ReplayAnalytics
+import com.sonora.data.history.resolveCover
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -97,5 +98,59 @@ class ReplayArtworkResolverTest {
         )
         assertNull(summary.artists.firstOrNull()?.track?.artworkUri)
         assertNull(summary.albums.firstOrNull()?.track?.artworkUri)
+    }
+
+    @Test fun localThenSnapshotThenCachedVideoOnDecodeFailure() {
+        val id = "ytm:Abc_123-xyz"
+        val local = Track(id, "file:///song", "Song", "JVKE", "Album", 0, null, "content://art/1")
+        val row = event("e", id, "JVKE", " https://example.org/history ", 1)
+        val cache = mapOf(id to listOf("https://example.org/cache"))
+        val rank = ReplayAnalytics.calculate(listOf(row), listOf(local), artworkCache = cache).songs.single()
+        assertEquals("content://art/1", rank.resolveCover { it.artworkUri })
+        assertEquals("https://example.org/history", rank.resolveCover { it.artworkUri?.takeIf { url -> url.startsWith("https") } })
+        assertEquals("https://example.org/cache", rank.resolveCover { it.artworkUri?.takeIf { url -> url.endsWith("cache") } })
+        assertNull(rank.resolveCover<String> { null })
+        val blank = local.copy(artworkUri = " ")
+        assertEquals("https://example.org/history", ReplayAnalytics.calculate(listOf(row), listOf(blank))
+            .songs.single().resolveCover { it.artworkUri })
+    }
+
+    @Test fun historyOnlyStreamUsesStableIdAndNeverEntersLocalQueue() {
+        val id = "ytm:Abc_123-xyz"
+        val row = event("e", id, "Aiobahn +81, DEMONDICE", "", 1).copy(title = "DEMON'S SHOT")
+        val cache = mapOf(id to listOf("https://example.org/cache"))
+        val summary = ReplayAnalytics.calculate(listOf(row), emptyList(), artworkCache = cache)
+        for (rank in summary.songs + summary.artists + summary.albums) {
+            assertEquals("", rank.track?.uri)
+            assertEquals("ytm://watch/Abc_123-xyz", rank.resolveCover { it.uri })
+            assertEquals(listOf("https://example.org/cache", "https://i.ytimg.com/vi/Abc_123-xyz/hqdefault.jpg"),
+                rank.artworkCandidates.map { it.artworkUri })
+        }
+    }
+
+    @Test fun groupChoosesMostPlayedCoveredSongAndPreservesTotals() {
+        val rows = listOf(null, "", "https://", "file:///less", "https://example.org/top", " ").mapIndexed { i, art ->
+            event("e$i", "t${minOf(i, 4)}", "JVKE", art, i.toLong())
+        }
+        val result = ReplayAnalytics.calculate(rows, emptyList())
+        assertEquals(6, result.plays)
+        assertEquals(360_000L, result.listenedMs)
+        assertEquals(5, result.distinctSongs)
+        for (rank in result.artists + result.albums) {
+            assertEquals(6, rank.plays)
+            assertEquals(360_000L, rank.listenedMs)
+            assertEquals(listOf("https://example.org/top", "file:///less"), rank.artworkCandidates.map { it.artworkUri })
+        }
+        assertNull(result.songs.first { it.track?.id == "t0" }.resolveCover { it.artworkUri })
+    }
+
+    @Test fun identicalTitlesDoNotMergeArtistOrSource() {
+        val local = event("1", "local", "星街すいせい", "content://art/1", 1)
+        val stream = local.copy(eventId = "2", trackId = "ytm:other", artist = "Hoshimachi Suisei", artworkUri = " ")
+        val summary = ReplayAnalytics.calculate(listOf(local, stream), emptyList())
+        assertEquals(2, summary.distinctSongs)
+        assertEquals(2, summary.distinctArtists)
+        assertEquals(2, summary.distinctAlbums)
+        assertNull(summary.artists.single { it.name == stream.artist }.resolveCover { it.artworkUri })
     }
 }

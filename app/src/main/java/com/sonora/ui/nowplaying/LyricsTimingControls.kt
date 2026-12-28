@@ -47,7 +47,8 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.stateDescription
-import com.sonora.ui.components.liquidGlass
+import com.sonora.ui.glass.LiquidGlassTier
+import com.sonora.ui.glass.SonoraLiquidGlassSurface
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -117,7 +118,8 @@ internal fun Modifier.queueEdgeFade(showTop: Boolean) = graphicsLayer { composit
   }
 }
 
-internal fun Modifier.fadeEdges() = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
+internal fun Modifier.fadeEdges(fadeTop: Boolean = true, fadeBottom: Boolean = true) =
+ graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
   val top = androidx.compose.ui.geometry.Size(size.width, size.height * .035f)
   val bottom = androidx.compose.ui.geometry.Size(size.width, size.height * .04f)
   val start = Offset(0f, size.height - bottom.height)
@@ -125,8 +127,8 @@ internal fun Modifier.fadeEdges() = graphicsLayer { compositingStrategy = Compos
   val fadeOut = Brush.verticalGradient(listOf(Color.Black, Color.Transparent), startY=start.y, endY=size.height)
   onDrawWithContent {
    drawContent()
-   drawRect(fadeIn, size=top, blendMode=BlendMode.DstIn)
-   drawRect(fadeOut, topLeft=start, size=bottom, blendMode=BlendMode.DstIn)
+   if (fadeTop) drawRect(fadeIn, size=top, blendMode=BlendMode.DstIn)
+   if (fadeBottom) drawRect(fadeOut, topLeft=start, size=bottom, blendMode=BlendMode.DstIn)
   }
 }
 
@@ -152,12 +154,16 @@ internal fun TimingSteps(label: String, valueMs: Long, timing: LyricsTiming, upd
    Text(label, color=Color.White, style=MaterialTheme.typography.labelLarge)
    Text("%+.1f s".format(valueMs / 1000.0), color=Color.White, style=MaterialTheme.typography.bodyMedium)
   }
-  for (direction in listOf(-1, 1)) {
-   val delta = "%+.1f s".format(direction * LyricsTiming.STEP_MS / 1000.0)
-   TextButton(onClick={ update(step(direction)) }, enabled=step(direction) != timing,
-    modifier=Modifier.semantics { contentDescription = label + " " + delta },
-    colors=ButtonDefaults.textButtonColors(contentColor=Color.White)) {
-    Text(delta)
+  SonoraLiquidGlassSurface(tier = LiquidGlassTier.LENS) {
+   Row {
+    for (direction in listOf(-1, 1)) {
+     val delta = "%+.1f s".format(direction * LyricsTiming.STEP_MS / 1000.0)
+     TextButton(onClick={ update(step(direction)) }, enabled=step(direction) != timing,
+      modifier=Modifier.semantics { contentDescription = label + " " + delta },
+      colors=ButtonDefaults.textButtonColors(contentColor=Color.White)) {
+      Text(delta)
+     }
+    }
    }
   }
  }

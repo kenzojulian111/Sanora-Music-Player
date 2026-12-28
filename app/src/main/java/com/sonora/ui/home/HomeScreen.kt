@@ -1,5 +1,8 @@
 package com.sonora.ui.home
 
+import com.sonora.ui.glass.*
+
+import com.sonora.ui.theme.*
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
@@ -12,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,6 +27,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -38,7 +46,6 @@ import com.sonora.ui.*
 import com.sonora.ui.library.*
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -60,7 +67,7 @@ import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SweepGradientShader
-import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -73,26 +80,21 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.currentStateAsState
 import com.sonora.BuildConfig
 import com.sonora.data.history.formatReplayPillLabel
 import com.sonora.data.history.resolveHomeReplayYear
-import com.sonora.ui.theme.SonoraAppMotion
 
 @Composable
 fun HomeScreen(
-    library: LibraryState, onWrapped: (Int) -> Unit, onProfile: () -> Unit,
+    library: LibraryState, onWrapped: (Int) -> Unit, onProfile: (androidx.compose.ui.geometry.Rect?) -> Unit,
     onPlay: (List<Track>) -> Unit, onTrack: (String) -> Unit, onAlbum: (String) -> Unit,
     onEnqueue: (String, Boolean) -> Unit, onInfo: (Track) -> Unit, onAddFolder: () -> Unit,
     profileAvatar: String?, currentId: String?, playing: Boolean, onAlbums: () -> Unit,
@@ -119,13 +121,11 @@ fun HomeScreen(
     val reveal = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    val reducedNow by rememberUpdatedState(LocalReducedEffects.current)
+    val reducedNow by rememberUpdatedState(LocalReducedEffects.current || rememberReduceMotionEnabled())
     // Header life: year rollover refresh on ON_RESUME (the app may survive
     // midnight), and lifecycle-gated calm animations that fully stop in
     // background / reduced-motion (static, sharp rendering then).
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val lifeState by lifecycle.currentStateAsState()
-    val isResumed = lifeState.isAtLeast(Lifecycle.State.RESUMED)
     var resumeTick by remember { mutableIntStateOf(0) }
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) resumeTick++ }
@@ -138,14 +138,15 @@ fun HomeScreen(
     val systemYear = remember(resumeTick) { java.time.Year.now().value }
     val currentYear = if (debugNextYear) systemYear + 1 else systemYear
     val pillYear = resolveHomeReplayYear(currentYear, library.replayYears)
-    val pillShape = RoundedCornerShape(percent = 50)
-    val motion = if (isResumed && !SonoraAppMotion.systemAnimationsDisabled)
+    val motion = if (rememberLoopEnabled(playing))
         rememberInfiniteTransition(label = "Home header") else null
     val sweep = motion?.animateFloat(0f, 1f, infiniteRepeatable(tween(2600, easing = LinearEasing)), label = "Glyph sweep")
     val angle = motion?.animateFloat(0f, 360f, infiniteRepeatable(tween(3600, easing = LinearEasing)), label = "Replay rim")
-    val pillPresses = remember { MutableInteractionSource() }
-    val pillPressed by pillPresses.collectIsPressedAsState()
-    val pillScale by animateFloatAsState(if (pillPressed) .95f else 1f, spring(.55f, 550f), label = "replay pill press")
+    val wordmarkReveal = remember { Animatable(if (reducedNow) 1f else 0f) }
+    LaunchedEffect(reducedNow) {
+        if (reducedNow) wordmarkReveal.snapTo(1f)
+        else wordmarkReveal.animateTo(1f, tween(SonoraMotion.Glow, easing = SonoraMotion.FluidDecelerate))
+    }
     val revealFullPx = with(androidx.compose.ui.platform.LocalDensity.current) { 72.dp.toPx() }
     val filterHidden by remember { derivedStateOf { reveal.value <= 0.001f } }
     val filterScroll = remember {
@@ -171,13 +172,18 @@ fun HomeScreen(
                 val target = if (reveal.value >= 0.55f) 1f else 0f
                 scope.launch {
                     if (reducedNow) reveal.snapTo(target)
-                    else reveal.animateTo(target, spring(0.80f, 380f))
+                    else reveal.animateTo(target, SonoraMotion.GlassGlide)
                 }
                 return Velocity.Zero
             }
         }
     }
     Column(Modifier.fillMaxSize()) {
+        // The header has its own sibling background inside the catalog capture.
+        val headerBase = MaterialTheme.colorScheme.background
+        SonoraGlassBackdrop(headerBase, Modifier.fillMaxWidth(), wash = {
+            Spacer(Modifier.fillMaxSize().background(headerBase))
+        }) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 val updates = com.sonora.data.SoftwareUpdates.session
                 val compact = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 390 ||
@@ -185,89 +191,52 @@ fun HomeScreen(
                 val activeFilter = homeFilter != "All" && filterHidden
                 Image(androidx.compose.ui.res.painterResource(com.sonora.R.drawable.sonora_logo), null, Modifier.size(34.dp))
                 if (!activeFilter && (updates.release == null || !compact))
-                    Text("SONORA", Modifier.padding(start = 7.dp).headerShine(sweep, pearl, Color(0xFFF0C66B)),
+                    Text("SONORA", Modifier.padding(start = 7.dp)
+                        .graphicsLayer {
+                            val p = wordmarkReveal.value
+                            alpha = p; scaleX = .96f + .04f * p; scaleY = scaleX
+                            translationY = (1f - p) * 4.dp.toPx()
+                        }
+                        .headerShine(sweep, pearl, Color(0xFFF0C66B)),
                         color = pearl, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 if (activeFilter) {
                     // Active-filter safety indicator: the hidden bar must never
                     // hide a non-default filter. Label reopens, × resets.
-                    Row(Modifier.weight(1f).padding(start = 8.dp).border(1.dp, SonoraTokens.AccentBorder, CircleShape)
-                        .padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                    SonoraLiquidGlassSurface(Modifier.weight(1f).padding(start = 8.dp), tier = LiquidGlassTier.LENS) {
+                    Row(Modifier.padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Text(homeFilter, Modifier.weight(1f, fill = false).clickable { scope.launch { reveal.animateTo(1f, spring(0.80f, 380f)) } }
+                        Text(homeFilter, Modifier.weight(1f, fill = false).clickable { scope.launch {
+                            if (reducedNow) reveal.snapTo(1f) else reveal.animateTo(1f, SonoraMotion.GlassGlide)
+                        } }
                             .semantics { contentDescription = "Filter $homeFilter active. Tap to open filters" },
                             style = MaterialTheme.typography.labelSmall, color = SonoraTokens.Accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("×", Modifier.clickable { homeFilter = "All" }.padding(horizontal = 4.dp)
                             .semantics { contentDescription = "Reset filter to All" },
                             style = MaterialTheme.typography.labelMedium, color = SonoraTokens.Accent)
                     }
-                }
-                if (!activeFilter) Spacer(Modifier.weight(1f))
-                Surface(
-                    onClick = { onWrapped(pillYear) },
-                    interactionSource = pillPresses,
-                    shape = pillShape,
-                    color = SonoraTokens.SurfaceGlassLight.copy(alpha = .52f),
-                    contentColor = Color.White,
-                    modifier = Modifier.height(34.dp)
-                        .graphicsLayer { scaleX = pillScale; scaleY = pillScale }
-                        .clip(pillShape)
-                        .drawWithCache {
-                            val outline = pillShape.createOutline(size, layoutDirection, this)
-                            val stroke = Stroke(2f * 1.5.dp.toPx()) // Clip leaves the inner half visible.
-                            val gold = Color(0xFFF4CE78)
-                            val clear = gold.copy(alpha = 0f)
-                            val shader = SweepGradientShader(
-                                center = Offset(size.width / 2, size.height / 2),
-                                colors = listOf(clear, clear, gold, Color(0xFFFFF5D6), clear),
-                                colorStops = listOf(0f, .64f, .89f, .96f, 1f),
-                            )
-                            val brush = ShaderBrush(shader)
-                            val rotation = android.graphics.Matrix()
-                            onDrawWithContent {
-                                drawContent()
-                                rotation.setRotate(angle?.value ?: 0f, center.x, center.y)
-                                shader.setLocalMatrix(rotation)
-                                drawOutline(outline, brush, style = stroke)
-                            }
-                        }
-                        .border(1.2.dp, Color.White.copy(alpha = .14f), pillShape)
-                        .then(if (BuildConfig.DEBUG) Modifier.pointerInput(Unit) {
-                            detectTapGestures(onLongPress = { debugNextYear = !debugNextYear })
-                        } else Modifier),
-                ) {
-                    Row(Modifier.padding(start = 14.dp, end = 17.dp), verticalAlignment = Alignment.CenterVertically) {
-                        AnimatedContent(pillYear, transitionSpec = {
-                            (fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 2 }) togetherWith
-                                (fadeOut(tween(160)) + slideOutVertically(tween(160)) { -it / 2 })
-                        }, label = "replay pill year") { y ->
-                            Text(
-                                formatReplayPillLabel(y),
-                                modifier = Modifier.headerShine(sweep, replayBase, Color(0xFFF4CE78)),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold, fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
-                                ),
-                                maxLines = 1, softWrap = false, color = replayBase,
-                            )
-                        }
-                        Glyph(Symbol.Play, Modifier.padding(start = 6.dp).size(12.dp).graphicsLayer {
-                            val phase = sweep?.value ?: 0f
-                            translationX = (1f - kotlin.math.cos(phase * 2f * Math.PI.toFloat())) * 1.5.dp.toPx()
-                        })
                     }
                 }
+                if (!activeFilter) Spacer(Modifier.weight(1f))
+                HomeReplayBadge(
+                    year = pillYear, sweep = sweep, angle = angle,
+                    onClick = { onWrapped(pillYear) },
+                    onLongClick = if (BuildConfig.DEBUG) ({ debugNextYear = !debugNextYear }) else null,
+                )
                 Spacer(Modifier.width(8.dp))
                 if (updates.release != null) {
                     val updateLabel = androidx.compose.ui.res.stringResource(com.sonora.R.string.upd_title)
                     IconButton({ updates.visible = true }, Modifier.size(40.dp).semantics { contentDescription = updateLabel }) {
-                        Box(Modifier.size(32.dp).background(Color(0x19EAC88A), CircleShape)
-                            .border(1.dp, Color(0x44EAC88A), CircleShape), contentAlignment = Alignment.Center) {
-                            CompositionLocalProvider(LocalContentColor provides Color(0xFFEAC88A)) { Glyph(Symbol.Download, Modifier.size(17.dp)) }
+                        SonoraLiquidGlassSurface(Modifier.size(32.dp), tier = LiquidGlassTier.LENS) {
+                            CompositionLocalProvider(LocalContentColor provides Color(0xFFEAC88A)) {
+                                Glyph(Symbol.Download, Modifier.align(Alignment.Center).size(17.dp))
+                            }
                         }
                     }
                     Spacer(Modifier.width(4.dp))
                 }
-                IconButton(onProfile, Modifier.size(42.dp)) { ProfileAvatar(profileAvatar, Modifier.size(38.dp)) }
+                com.sonora.ui.profile.ProfileTrigger(profileAvatar, 38.dp, onProfile, Modifier.size(42.dp))
             }
+        }
         // Pull-to-reveal slot: height is measured from reveal in the layout
         // phase only, so dragging the pull never recomposes home content.
         Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp).layout { measurable, constraints ->
@@ -474,7 +443,7 @@ fun HomeScreen(
         }
     }
     }
-    moodMessage?.let { message -> AlertDialog(onDismissRequest = { moodMessage = null }, title = { Text("Your local collection") }, text = { Text(message) }, confirmButton = { TextButton({ moodMessage = null }) { Text("Done") } }) }
+    moodMessage?.let { message -> GlassAlertDialog(onDismissRequest = { moodMessage = null }, title = { Text("Your local collection") }, text = { Text(message) }, confirmButton = { TextButton({ moodMessage = null }) { Text("Done") } }) }
 }
 
 @Composable private fun SectionTitle(title: String) { Text(title, Modifier.padding(start = 24.dp, end = 24.dp, bottom = 14.dp), style = MaterialTheme.typography.titleLarge) }
@@ -484,17 +453,14 @@ fun HomeScreen(
 private fun HomeFilterBar(selected: String, onSelect: (String) -> Unit, modifier: Modifier = Modifier) {
     val labels = listOf("All", "Local", "Streaming")
     val selIndex = labels.indexOf(selected).coerceAtLeast(0)
-    val reduced = LocalReducedEffects.current
+    val reduced = LocalReducedEffects.current || rememberReduceMotionEnabled()
     val pillPos by animateFloatAsState(
         targetValue = selIndex.toFloat(),
-        animationSpec = if (reduced) tween(120) else SonoraMotion.springSpatial(),
+        animationSpec = if (reduced) androidx.compose.animation.core.snap() else SonoraMotion.GlassGlide,
         label = "home filter pill",
     )
-    BoxWithConstraints(
-        modifier.clip(CircleShape)
-            .background(SonoraTokens.SurfaceGlassLight.copy(alpha = .52f), CircleShape)
-            .border(1.dp, Color.White.copy(alpha = .10f), CircleShape),
-    ) {
+    SonoraLiquidGlassSurface(modifier, tier = LiquidGlassTier.LENS) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         val segW = maxWidth / 3
         Box(
             Modifier.fillMaxHeight().width(segW)
@@ -526,11 +492,13 @@ private fun HomeFilterBar(selected: String, onSelect: (String) -> Unit, modifier
             }
         }
     }
+    }
 }
 
 @Composable private fun FeatureCard(eyebrow: String, title: String, subtitle: String, tracks: List<Track>, tint: Color, onClick: () -> Unit) {
     val cover = remember(tracks) { if (tracks.isEmpty()) null else tracks.albumCover() }
-    Surface(onClick = onClick, modifier = Modifier.width(220.dp).height(280.dp), shape = RoundedCornerShape(16.dp), color = tint) {
+    val press = remember { MutableInteractionSource() }
+    Surface(onClick = onClick, interactionSource = press, modifier = Modifier.sonoraPressScale(press).width(220.dp).height(280.dp), shape = RoundedCornerShape(16.dp), color = tint) {
         Box {
             CoverArt(cover, Modifier.fillMaxSize(), cornerRadius = 0.dp)
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Transparent, .38f to Color.Transparent, .72f to Color.Black.copy(alpha = .65f), 1f to Color.Black.copy(alpha = .92f))))
@@ -555,18 +523,13 @@ private fun HomeFilterBar(selected: String, onSelect: (String) -> Unit, modifier
             Box(Modifier.align(Alignment.BottomStart).padding(8.dp)) { SourcePill(sourceLabel(track)) }
             Box(Modifier.align(Alignment.TopEnd)) {
                 SymbolButton(Symbol.More, "Options for ${track.title}", { menu = true })
-                DropdownMenu(menu, { menu = false }) {
-                    DropdownMenuItem(text = { Text("Play Next") }, onClick = { onEnqueue(true); menu = false })
-                    DropdownMenuItem(text = { Text("Add to Queue") }, onClick = { onEnqueue(false); menu = false })
-                    DropdownMenuItem(text = { Text("View Signal Info") }, onClick = { onInfo(); menu = false })
+                if (menu) PlaylistOptions(track.title, { menu = false }) {
+                    Option(stringResource(R.string.menu_play_next), Symbol.Next) { onEnqueue(true) }
+                    Option(stringResource(R.string.menu_add_queue), Symbol.Queue) { onEnqueue(false) }
+                    Option("View Signal Info", Symbol.Info, action = onInfo)
                 }
             }
-            if (active && playing) {
-                Text(
-                    "♪", Modifier.align(Alignment.BottomEnd).padding(8.dp),
-                    color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium,
-                )
-            }
+            if (active) MiniEqualizer(Modifier.align(Alignment.BottomEnd).padding(8.dp), playing)
         }
         Text(
             track.title,
@@ -603,7 +566,8 @@ private fun YtmShelfItem.coverTrack(): Track =
 @Composable private fun YtmBigCard(item: YtmShelfItem, strapline: String, onClick: () -> Unit) {
     val artist = YtmParser.artistFromSubtitle(item.subtitle)
     val eyebrow = strapline.ifBlank { artist.takeIf { it.isNotBlank() && it != item.subtitle } }.orEmpty()
-    Surface(onClick = onClick, modifier = Modifier.width(220.dp).height(300.dp), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+    val press = remember { MutableInteractionSource() }
+    Surface(onClick = onClick, interactionSource = press, modifier = Modifier.sonoraPressScale(press).width(220.dp).height(300.dp), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
         Box(Modifier.fillMaxSize()) {
             CoverArt(item.coverTrack(), Modifier.fillMaxSize(), cornerRadius = 0.dp, pixels = 800)
             Box(
@@ -625,7 +589,8 @@ private fun YtmShelfItem.coverTrack(): Track =
 
 /** Wide 16:9 card for a music video shelf item, title and views below. */
 @Composable private fun YtmWideCard(item: YtmShelfItem, onClick: () -> Unit) {
-    Column(Modifier.width(280.dp).clickable(onClick = onClick), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+    val press = remember { MutableInteractionSource() }
+    Column(Modifier.sonoraPressScale(press).width(280.dp).clickable(press, androidx.compose.foundation.LocalIndication.current, onClick = onClick), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         CoverArt(item.coverTrack(), Modifier.width(280.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)), cornerRadius = 0.dp, pixels = 800)
         Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
         if (item.subtitle.isNotBlank()) {
@@ -643,10 +608,14 @@ private fun YtmShelfItem.coverTrack(): Track =
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (item.isVideo) {
-            CoverArt(item.coverTrack(), Modifier.width(112.dp).height(63.dp).clip(RoundedCornerShape(10.dp)), cornerRadius = 0.dp, pixels = 480)
-        } else {
-            CoverArt(item.coverTrack(), Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)), cornerRadius = 0.dp, pixels = 320)
+        Box {
+            val cover = item.coverTrack()
+            if (item.isVideo) {
+                CoverArt(cover, Modifier.width(112.dp).height(63.dp).clip(RoundedCornerShape(10.dp)), cornerRadius = 0.dp, pixels = 480)
+            } else {
+                CoverArt(cover, Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)), cornerRadius = 0.dp, pixels = 320)
+            }
+            if (cover.id == LocalActiveTrack.current) MiniEqualizer(Modifier.align(Alignment.Center))
         }
         Column(Modifier.weight(1f)) {
             Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
@@ -659,14 +628,13 @@ private fun YtmShelfItem.coverTrack(): Track =
         if (item.videoId != null) {
             Box {
                 SymbolButton(Symbol.More, "More options for ${item.title}", { menu = true })
-                DropdownMenu(menu, { menu = false }) {
-                    DropdownMenuItem(text = { Text("Play next") }, onClick = { onEnqueue(true); menu = false })
-                    DropdownMenuItem(text = { Text("Add to queue") }, onClick = { onEnqueue(false); menu = false })
-                    DropdownMenuItem(text = { Text("Download for offline") }, onClick = {
+                if (menu) PlaylistOptions(item.title, { menu = false }) {
+                    Option(stringResource(R.string.menu_play_next), Symbol.Next) { onEnqueue(true) }
+                    Option(stringResource(R.string.menu_add_queue), Symbol.Queue) { onEnqueue(false) }
+                    Option(stringResource(R.string.menu_download), Symbol.Download) {
                         com.sonora.data.YtmDownloadWorker.enqueue(context, item.toYtmSong().toTrack())
-                        android.widget.Toast.makeText(context, "Download queued", android.widget.Toast.LENGTH_SHORT).show()
-                        menu = false
-                    })
+                        android.widget.Toast.makeText(context, R.string.menu_queued, android.widget.Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         }
@@ -675,7 +643,8 @@ private fun YtmShelfItem.coverTrack(): Track =
 
 /** Square cover card for an album/playlist/artist browse item, labels below. */
 @Composable private fun YtmSquareCard(item: YtmShelfItem, onClick: () -> Unit) {
-    Column(Modifier.width(156.dp).clickable(onClick = onClick), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+    val press = remember { MutableInteractionSource() }
+    Column(Modifier.sonoraPressScale(press).width(156.dp).clickable(press, androidx.compose.foundation.LocalIndication.current, onClick = onClick), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         CoverArt(item.coverTrack(), Modifier.size(156.dp).clip(RoundedCornerShape(12.dp)), cornerRadius = 0.dp, pixels = 600)
         Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
         if (item.subtitle.isNotBlank()) {
@@ -686,7 +655,8 @@ private fun YtmShelfItem.coverTrack(): Track =
 
 @Composable private fun YtmLibraryCard(title: String, subtitle: String, artworkUrl: String?, onClick: () -> Unit) {
     val coverTrack = remember(title, artworkUrl) { Track("", "", title, subtitle, "", 0, null, artworkUrl) }
-    Surface(onClick = onClick, modifier = Modifier.width(156.dp), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+    val press = remember { MutableInteractionSource() }
+    Surface(onClick = onClick, interactionSource = press, modifier = Modifier.sonoraPressScale(press).width(156.dp), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
         Column {
             CoverArt(coverTrack, Modifier.width(156.dp).height(156.dp), cornerRadius = 16.dp, pixels = 600)
             Column(Modifier.padding(10.dp)) {
@@ -699,7 +669,8 @@ private fun YtmShelfItem.coverTrack(): Track =
 
 /** Coloured mood tile with its label below the artwork, like the reference home. */
 @Composable private fun MoodTile(mood: LocalMood, matchCount: Int, onClick: () -> Unit) {
-    Column(Modifier.width(140.dp).clickable(onClick = onClick), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val press = remember { MutableInteractionSource() }
+    Column(Modifier.sonoraPressScale(press).width(140.dp).clickable(press, androidx.compose.foundation.LocalIndication.current, onClick = onClick), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Surface(color = Color(mood.color), shape = RoundedCornerShape(22.dp), modifier = Modifier.size(140.dp)) {
             Box(Modifier.padding(16.dp)) { MoodArt(mood.name, Modifier.size(45.dp)) }
         }
@@ -726,21 +697,108 @@ private fun YtmShelfItem.coverTrack(): Track =
     }
 }
 
-private val pearl = Color(0xFFC9C5BC)
+private val pearl = Color(0xFFBDB9B0)
 private val replayBase = Color(0xFFE0DDD6)
+private val replayGold = Color(0xFFF4CE78)
+private val replayHighlight = Color(0xFFFFF5D6)
+
+internal enum class ReplayBadgeShapeStyle(val shape: Shape) {
+    PILL(CircleShape),
+    SQUIRCLE(RoundedCornerShape(12.dp)),
+    CHAMFERED(CutCornerShape(topStart = 10.dp, topEnd = 4.dp, bottomEnd = 10.dp, bottomStart = 4.dp)),
+    ASYMMETRIC(RoundedCornerShape(topStart = 16.dp, topEnd = 5.dp, bottomEnd = 16.dp, bottomStart = 5.dp)),
+}
+
+internal val replayBadgeShape = CircleShape
+internal val replayBadgeHeight = 34.dp
+
+@Composable
+internal fun HomeReplayBadge(
+    year: Int,
+    sweep: State<Float>?,
+    angle: State<Float>?,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+) {
+    val presses = remember { MutableInteractionSource() }
+    val reduced = rememberReduceMotionEnabled()
+    SonoraLiquidGlassSurface(Modifier.height(replayBadgeHeight).sonoraPressScale(presses),
+        replayBadgeShape, LiquidGlassTier.LENS) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.height(replayBadgeHeight)
+            .clip(replayBadgeShape)
+            .drawWithCache {
+                val outline = replayBadgeShape.createOutline(size, layoutDirection, this)
+                // The clip removes the outer half of a centered stroke, leaving 1.2 dp inside.
+                val borderWidth = 1.2.dp.toPx()
+                val stroke = Stroke(width = 2f * borderWidth)
+                val rim = Color.White.copy(alpha = .14f)
+                val shader = SweepGradientShader(
+                    center = Offset(size.width / 2, size.height / 2),
+                    colors = listOf(rim, rim, replayGold, replayHighlight, replayGold, rim),
+                    colorStops = listOf(0f, .58f, .80f, .91f, .96f, 1f),
+                )
+                val brush = ShaderBrush(shader)
+                val rotation = android.graphics.Matrix()
+                onDrawWithContent {
+                    drawContent()
+                    rotation.setRotate((angle?.value ?: 0f) - 50f, center.x, center.y)
+                    shader.setLocalMatrix(rotation)
+                    drawOutline(outline, brush, style = stroke)
+                }
+            }
+            .combinedClickable(
+                interactionSource = presses, indication = ripple(bounded = true), role = Role.Button,
+                onLongClick = onLongClick, onClick = onClick,
+            )
+            .padding(horizontal = 14.dp),
+    ) {
+        AnimatedContent(year, transitionSpec = {
+            if (reduced) androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
+            else (fadeIn(tween(SonoraMotion.Tab)) + slideInVertically(tween(SonoraMotion.Tab)) { it / 2 }) togetherWith
+                (fadeOut(tween(160)) + slideOutVertically(tween(160)) { -it / 2 })
+        }, label = "replay pill year") { y ->
+            Text(
+                formatReplayPillLabel(y),
+                modifier = Modifier.headerShine(sweep, replayBase, replayGold),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold, fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                    fontFeatureSettings = "tnum",
+                ),
+                maxLines = 1, softWrap = false, color = replayBase,
+            )
+        }
+        CompositionLocalProvider(LocalContentColor provides replayHighlight) {
+            Glyph(Symbol.Play, Modifier.size(12.dp))
+        }
+    }
+    }
+}
 
 // Isolate the glyph mask so SrcIn never tints the pill or the canvas behind it.
 private fun Modifier.headerShine(phase: State<Float>?, base: Color, gold: Color): Modifier {
     if (phase == null) return this
     return graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
-        val reach = size.width * .28f
-        val shine = Brush.linearGradient(listOf(base, gold, Color(0xFFFFF7E0), gold, base),
-            start = Offset(-reach, size.height * .32f), end = Offset(reach, size.height * .68f))
+        // Repeat one diagonal band seamlessly. Its peak starts inside the first letter.
+        val period = size.width * 1.12f
+        val slope = .28f
+        val dx = period / (1f + slope * slope)
+        val start = Offset(size.width * .08f - period / 2f, size.height / 2f)
+        val shine = Brush.linearGradient(
+            0f to base, .20f to base, .37f to gold, .43f to gold,
+            .50f to Color(0xFFFFF7E0), .57f to gold, .63f to gold, .80f to base, 1f to base,
+            start = start, end = start + Offset(dx, dx * slope), tileMode = TileMode.Repeated,
+        )
+        val mask = Paint().apply {
+            shine.applyTo(size, this, 1f)
+            blendMode = BlendMode.SrcIn
+        }
         onDrawWithContent {
             drawContent()
-            val x = phase.value * (size.width + 2 * reach) - reach
-            translate(left = x) {
-                drawRect(shine, topLeft = Offset(-x, 0f), size = size, blendMode = BlendMode.SrcIn)
+            translate(left = phase.value * period) {
+                drawContext.canvas.nativeCanvas.drawPaint(mask.asFrameworkPaint())
             }
         }
     }

@@ -1,5 +1,7 @@
 package com.sonora.ui.settings
 
+import com.sonora.ui.glass.*
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -35,10 +37,8 @@ internal fun LanguageDialog(dismiss: () -> Unit) {
     val gold = Color(0xFFE6CB94)
     val shape = RoundedCornerShape(26.dp)
     Dialog(onDismissRequest = dismiss) {
-        Column(Modifier.fillMaxWidth().clip(shape)
-            .background(Brush.verticalGradient(listOf(Color(0xFA262528), Color(0xFA101013))))
-            .border(1.dp, Color.White.copy(alpha = .15f), shape)
-            .verticalScroll(rememberScrollState()).padding(16.dp)) {
+        SonoraLiquidGlassSurface(Modifier.fillMaxWidth(), shape, LiquidGlassTier.SURFACE, backdrop = null) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
             Text(stringResource(R.string.language), Modifier.padding(8.dp), color = Color.White,
                 style = MaterialTheme.typography.titleLarge)
             Column(Modifier.selectableGroup()) {
@@ -65,6 +65,7 @@ internal fun LanguageDialog(dismiss: () -> Unit) {
             }
             Text(stringResource(R.string.language_note), Modifier.padding(8.dp), color = Color.LightGray,
                 style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Default, lineHeight = 19.sp)
+        }
         }
     }
 }

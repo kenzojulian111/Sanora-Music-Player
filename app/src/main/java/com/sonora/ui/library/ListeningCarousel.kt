@@ -1,15 +1,14 @@
 package com.sonora.ui.library
 
+import com.sonora.ui.theme.*
 import android.graphics.Bitmap
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
@@ -40,7 +39,6 @@ import com.sonora.ui.CoverBitmap
 import com.sonora.ui.Glyph
 import com.sonora.ui.Symbol
 import com.sonora.ui.rememberCoverBitmap
-import com.sonora.ui.theme.SonoraAppMotion
 import java.text.NumberFormat
 import java.time.Instant
 import java.time.ZoneId
@@ -70,7 +68,8 @@ private fun Atmosphere(source: StatArtKey?, cover: Bitmap?, reduced: Boolean, mo
             StatArtworkCache.prepare(source, cover)
         }
     }
-    Crossfade(art, modifier.background(ObsidianBase), tween(if (reduced) 0 else 300), label = "Card artwork") { layer ->
+    Crossfade(art, modifier.background(ObsidianBase),
+        tween(motionDuration(SonoraMotion.Glow, reduced), easing = SonoraMotion.FluidDecelerate), label = "Card artwork") { layer ->
         val base = layer?.base ?: ObsidianBase
         Box(Modifier.fillMaxSize().background(base).drawWithCache {
             val accent = layer?.accent ?: Color(0xffedcd97)
@@ -102,7 +101,7 @@ internal fun ListeningCarousel(
 ) {
     val since = remember(firstPlay) { memberSince(firstPlay) }
     val minutes = remember(insights.listenedMs) { listeningMinutes(insights.listenedMs) }
-    val reduced = SonoraAppMotion.systemAnimationsDisabled
+    val reduced = rememberReduceMotionEnabled()
     val height = 216.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
     LazyRow(Modifier.testTag("replay-carousel"), contentPadding = PaddingValues(horizontal = 24.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -116,10 +115,8 @@ internal fun ListeningCarousel(
             val own = if (index >= 2) rememberCoverBitmap(rank?.track, 96) else null
             val cover = statBackdropArtwork(index, hero, own)
             val interaction = remember { MutableInteractionSource() }
-            val pressed by interaction.collectIsPressedAsState()
-            val scale by animateFloatAsState(if (pressed && !reduced) .975f else 1f, tween(110), label = "Card press")
             Box(Modifier.fillParentMaxWidth(.89f).height(height)
-                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .sonoraPressScale(interaction, .975f)
                 .clip(cardShape).border(1.dp, glassRim, cardShape)
                 .clickable(interaction, indication = null, role = Role.Button, onClickLabel = "Open Replay", onClick = open)) {
                 val source = if (own != null) rank?.track else insights.song?.track
@@ -147,7 +144,7 @@ internal fun ListeningCarousel(
                             }
                             Row(verticalAlignment = Alignment.Bottom) {
                                 Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                                    Text(handle?.takeIf { it.isNotBlank() } ?: name, style = MaterialTheme.typography.titleSmall,
+                                    Text(name.ifBlank { handle.orEmpty() }, style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text("$count · All time", style = MaterialTheme.typography.labelMedium)
                                 }

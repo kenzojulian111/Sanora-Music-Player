@@ -219,7 +219,7 @@ class FlacLibraryScanner(private val context: Context) {
         }
     }
 
-    private fun inspect(track: Track, modified: Long): TrackEntity {
+    internal fun inspect(track: Track, modified: Long): TrackEntity {
         if (track.mimeType !in listOf("audio/flac", "audio/x-flac") && !track.uri.endsWith(".flac", true)) {
             return TrackEntity.from(track, modified)
         }

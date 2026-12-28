@@ -20,6 +20,8 @@ class UnifiedSearchTest {
         val pages = states.map { resultSections("blue", it, hasLocal = true) }
         pages.forEach { assertEquals(order, it.sections) }
         assertEquals(listOf(false, true, false), pages.map { it.isYtmLoading })
+        assertEquals(listOf(0, 1, 0), pages.map { it.skeletonRows })
+        assertEquals(5, resultSections("blue", states[1], hasLocal = false).skeletonRows)
         assertNotNull(pages.last().youtube.error)
         assertTrue(resultSections("blue", YtmSearchUiState("blue"), false).sections.isEmpty())
     }

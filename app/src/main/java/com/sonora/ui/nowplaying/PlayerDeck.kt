@@ -45,11 +45,11 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.stateDescription
-import com.sonora.ui.components.liquidGlass
+import com.sonora.ui.glass.LiquidGlassTier
+import com.sonora.ui.glass.SonoraLiquidGlassSurface
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -57,7 +57,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.ColorFilter
@@ -70,7 +69,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
@@ -102,31 +100,19 @@ import androidx.compose.foundation.horizontalScroll
 import kotlinx.coroutines.withContext
 
 
-/** True frosted circle (spec §5.4): translucent fill + vertical rim gradient. */
-internal fun Modifier.frostedCircle(fill: Color = Color.White.copy(alpha = .14f)): Modifier =
-    background(fill, CircleShape).border(0.75.dp,
-        Brush.verticalGradient(listOf(Color.White.copy(alpha = .35f), Color.White.copy(alpha = .08f))), CircleShape)
-
-@Composable
-internal fun Modifier.frostedDeck(shape: RoundedCornerShape = RoundedCornerShape(999.dp)): Modifier =
-    shadow(8.dp,shape,clip=false).clip(shape).background(Color.White.copy(alpha=.14f))
-        .border(.75.dp, Brush.verticalGradient(listOf(Color.White.copy(.35f),Color.White.copy(.10f),Color.White.copy(.22f))),shape)
-
 @Composable
 internal fun PlayerSectionButton(symbol: Symbol,label: String,active: Boolean,onClick: ()->Unit,tint: Color) {
     val shape=RoundedCornerShape(10.dp)
-    val button = if (active) Modifier.size(44.dp).clip(shape)
-        .background(Color.White.copy(.24f),shape)
-        .border(.75.dp,Brush.verticalGradient(listOf(Color.White.copy(.36f),Color.White.copy(.10f),Color.White.copy(.22f))),shape)
-        else Modifier.size(44.dp)
-    Box(button.clickable(onClick=onClick).semantics { contentDescription=label },contentAlignment=Alignment.Center) {
-        CompositionLocalProvider(LocalContentColor provides if(active) Color.White else tint.copy(alpha=.78f)) { Glyph(symbol,Modifier.size(22.dp)) }
+    val button: @Composable () -> Unit = {
+        Box(Modifier.size(44.dp).clip(shape).clickable(onClick=onClick).semantics { contentDescription=label },contentAlignment=Alignment.Center) {
+            CompositionLocalProvider(LocalContentColor provides if(active) Color.White else tint.copy(alpha=.78f)) { Glyph(symbol,Modifier.size(22.dp)) }
+        }
     }
+    if (active) SonoraLiquidGlassSurface(shape = shape, tier = LiquidGlassTier.LENS) { button() } else button()
 }
 
 @Composable
 internal fun PlayerDeckButton(symbol: Symbol?,label: String,active: Boolean,onClick: ()->Unit,modifier: Modifier,tint: Color) {
-    val shape=RoundedCornerShape(10.dp)
     val infinity = symbol == null
     // Active fill is flush to the slot edges; the capsule's own clip shapes it.
     Box(modifier
