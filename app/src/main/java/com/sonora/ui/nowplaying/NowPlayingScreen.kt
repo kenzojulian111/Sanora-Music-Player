@@ -87,7 +87,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import com.sonora.ui.theme.LocalReducedEffects
 import com.sonora.ui.theme.SonoraMotion
 import com.sonora.ui.theme.MotionTokens
 import com.sonora.ui.theme.LocalPersistentLyricsControls
@@ -254,7 +253,10 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
   val delay = track?.id?.let { store.offsetMs(it, original.delayMs.toLong()) } ?: 0L
   mutableStateOf(original.copy(delayMs=delay.toInt()))
  }
- val offsetMs = timing.delayMs.toLong()
+ // Delay is baked into the lyric cues below (timing.applyTo), so the
+  // position offset stays zero: active line, word sweep, tap-to-seek and
+  // the frame clock all read the same delayed timeline.
+  val offsetMs = 0L
  var showTiming by remember(timingKey) { mutableStateOf(false) }
  if (songInfo && track != null) PlayerSongInfo(track) { songInfo = false }
  if (showTiming) GlassModalSheet({ showTiming=false }) {
@@ -356,7 +358,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
   }
  }
  val lines = remember(lyrics.lines, timing, originMs, spanMs) {
-  timing.copy(delayMs=0).applyTo(lyrics.lines, originMs, spanMs)
+  timing.applyTo(lyrics.lines, originMs, spanMs)
  }
  val selection = remember(p.currentId, track?.id, lyrics.source, lines) { LyricSelectionState() }
  val active by remember(lines, lyrics.synced, positionMs, offsetMs) {
@@ -364,8 +366,10 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
  }
  val white=Color(0xFFF9F8FC);val muted=white.copy(alpha=if (theme == PlayerTheme.Vinyl || theme == PlayerTheme.Cassette) .84f else .65f)
  val reducedMotion = reducedMenuMotion.value
- val playerVisible = !selection.preview && !styles && !moreActions && !songInfo && !manual && !providers && !showTiming && editing == null
- val loopsEnabled = com.sonora.ui.theme.rememberLoopEnabled(p.playing && playerVisible && section == 0) && !LocalReducedEffects.current
+ // The timing sheet intentionally keeps the player "visible": lyrics must
+  // keep following and reacting live behind it while delay/duration change.
+  val playerVisible = !selection.preview && !styles && !moreActions && !songInfo && !manual && !providers && editing == null
+ val loopsEnabled = com.sonora.ui.theme.rememberLoopEnabled(p.playing && playerVisible && section == 0)
  val moving = loopsEnabled && !p.buffering
  val reducedLyricsMotion = LocalPersistentLyricsControls.current
  val dismiss = motion::close

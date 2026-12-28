@@ -161,7 +161,9 @@ fun SonoraAppScaffold(
 ) {
     val context = LocalContext.current
     val backdrop = rememberLayerBackdrop()
-    val effects = !LocalReducedEffects.current
+    // Dock capture must survive Performance-profile downgrades (dock would
+    // go flat black); only true reduced motion stops glass capture.
+    val effects = !com.sonora.ui.theme.LocalReducedMotion.current && !com.sonora.ui.theme.SonoraAppMotion.systemAnimationsDisabled
     val resumed = glassIsActive()
     val capturePage = effects && resumed && android.os.Build.VERSION.SDK_INT >= 31
     val profilePrefs = remember(context) { context.getSharedPreferences("sonora_local_profile", android.content.Context.MODE_PRIVATE) }
@@ -583,8 +585,6 @@ fun SonoraAppScaffold(
             // Window z-order layer 2: scrims above content, below the dock.
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().height(28.dp)
                 .background(com.sonora.ui.theme.SonoraTokens.scrimTopBrush(com.sonora.ui.theme.LocalPureAmoled.current)))
-            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(with(density) { dockHeight.toDp() } + 32.dp)
-                .background(SonoraTokens.scrimBottomBrush(com.sonora.ui.theme.LocalPureAmoled.current)))
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     // Measure the complete stack including the system navigation inset exactly once.

@@ -20,16 +20,23 @@ internal data class LiquidGlassSpec(
     val sheenAlpha: Float,
     val labelShade: Float,
     val elevationDp: Int,
+    /** How much the sampled backdrop's luminance is compressed before blur (0.36 = white becomes 64% gray). */
+    val luminanceCompression: Float = .36f,
 ) {
     val tint = Color(0xFF1A181B)
 }
 
 /** Material role is independent of the device's GPU capabilities. */
 internal enum class LiquidGlassTier(val spec: LiquidGlassSpec) {
+    // Small round controls follow the artwork almost clear (like reference
+    // Liquid Glass): minimal dark tint/shade and little luminance compression,
+    // so the sampled cover colors show through the blur. Glyphs are large
+    // icons, held to a 3:1 non-text contrast floor by the spec test.
     LENS(LiquidGlassSpec(
         blurRadiusDp = 14, bevelWidthDp = 11, refractionStrengthPx = 10f, chromaticDispersionPx = 1.5f,
-        saturation = 1.40f, obsidianTintTop = .24f, obsidianTintBottom = .28f,
-        specularStrength = .28f, iridescentRimAlpha = .23f, sheenAlpha = .095f, labelShade = .30f, elevationDp = 6,
+        saturation = 1.40f, obsidianTintTop = .11f, obsidianTintBottom = .14f,
+        specularStrength = .42f, iridescentRimAlpha = .35f, sheenAlpha = .13f, labelShade = .27f, elevationDp = 6,
+        luminanceCompression = .20f,
     )),
     CHROME(LiquidGlassSpec(
         blurRadiusDp = 22, bevelWidthDp = 9, refractionStrengthPx = 7f, chromaticDispersionPx = 1f,

@@ -53,9 +53,9 @@ android {
   manifestPlaceholders["redirectSchemeName"] = "https"
   minSdk = 26
   targetSdk = 36
-  // 1.2 Stable follows the 1.5.0 build (10) in Android's update order.
-  versionCode = 11
-  versionName = "1.2"
+  // 1.2.1 follows 1.2 Stable (11) in Android's update order.
+  versionCode = 12
+  versionName = "1.2.1"
   ndk {
    // ARM64 by default; -PsonoraUniversal=true includes all four ABIs.
    abiFilters += "arm64-v8a"

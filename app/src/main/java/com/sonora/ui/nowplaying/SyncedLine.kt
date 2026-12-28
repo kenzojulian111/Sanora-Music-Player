@@ -38,7 +38,6 @@ import com.sonora.data.WordTiming
 import com.sonora.R
 import com.sonora.ui.theme.SonoraMotion
 import com.sonora.ui.theme.SonoraTokens
-import com.sonora.ui.theme.LocalReducedEffects
 import com.sonora.ui.theme.rememberReduceMotionEnabled
 import kotlin.math.abs
 import kotlin.math.sin
@@ -132,7 +131,10 @@ internal class LyricBlurCache(private val density: Float) {
 
 @Composable
 internal fun rememberLyricBlur(visible: Boolean): LyricBlurCache? {
-    if (!visible || android.os.Build.VERSION.SDK_INT < 31 || LocalReducedEffects.current || rememberReduceMotionEnabled()) return null
+    // Distance blur is core lyric identity, not an optional effect: a
+    // Performance-profile downgrade must not strip it. Only true reduced
+    // motion (accessibility/system) disables lyric blur.
+    if (!visible || android.os.Build.VERSION.SDK_INT < 31 || rememberReduceMotionEnabled()) return null
     val density = LocalDensity.current.density
     return remember(density) { LyricBlurCache(density) }
 }

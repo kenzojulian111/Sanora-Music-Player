@@ -36,7 +36,10 @@ fun SquigEqualizerSheet(signal:AudioSignalPathDiagnostics, close:()->Unit) {
     val profile = signal.platformRoute.profile?.takeIf { it.deviceId == signal.routeId() && it.eqRoute != null }
     val route = profile?.eqRoute
     val rate = signal.clientStream.actualRate?.takeIf { it > 0 } ?: 48000
-    val ready = profile != null && signal.pipeline != null && signal.openBackend() != null
+    // The Media3 fallback engine never publishes a native pipeline snapshot,
+    // so requiring one permanently locked EQ saving for streamed songs. The
+    // sheet only needs the live rate (from the client stream) to prepare DSP.
+    val ready = profile != null && signal.openBackend() != null
     val locked=signal.platformRoute.settings?.locked!=false
     var tab by remember { mutableIntStateOf(2) }
     var selected by remember(route) { mutableIntStateOf(0) }

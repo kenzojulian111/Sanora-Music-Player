@@ -166,7 +166,9 @@ internal fun platterAngle(angle: Float, elapsedNs: Long, speed: Float): Float =
 
 @Composable
 internal fun VinylDeck(cover: Bitmap?, playing: Boolean, modifier: Modifier, trackId: String? = null, suspended: Boolean = false, wide: Boolean = false, tint: Color = Color.Transparent, progress: () -> Float = { 0f }, onPlayPause: (() -> Unit)? = null) {
-    val reduced = LocalReducedEffects.current
+    // Spin must survive Performance-profile downgrades; only true reduced
+    // motion (accessibility/system) stops the platter.
+    val reduced = rememberReduceMotionEnabled()
     val visible = rememberPlaybackVisible() && !reduced && !suspended
     val spinningAllowed = rememberLoopEnabled(playing) && visible
     val interactionSource = remember { MutableInteractionSource() }

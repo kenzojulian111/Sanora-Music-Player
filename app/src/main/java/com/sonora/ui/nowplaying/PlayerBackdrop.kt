@@ -155,7 +155,11 @@ internal fun boxBlur(pixels: IntArray, w: Int, h: Int, radius: Int) {
  */
 @Composable
 internal fun rememberAmbientArtwork(cover: Bitmap?): PlayerArtwork? {
-    val reduced = LocalReducedEffects.current
+    // The wash is the sampling source for glass chrome: without it the
+    // backdrop layer records plain black and every glass button renders
+    // flat black. A Performance downgrade must not remove it; only true
+    // reduced motion does.
+    val reduced = rememberReduceMotionEnabled()
     val art by produceState<PlayerArtwork?>(null, cover, reduced) {
         value = if (reduced || cover == null) null
             else withContext(Dispatchers.Default) { PlayerArtwork.from(cover) }
@@ -167,7 +171,7 @@ internal fun rememberAmbientArtwork(cover: Bitmap?): PlayerArtwork? {
 @Composable
 internal fun AmbientArtworkWash(artwork: PlayerArtwork?, modifier: Modifier = Modifier, alpha: Float = .45f, scale: Float = 1.3f) {
     val saturation = remember { androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(1.3f) } }
-    Crossfade(artwork, modifier, tween(motionDuration(SonoraMotion.Ambient, LocalReducedEffects.current)), label = "ambient artwork wash") { art ->
+    Crossfade(artwork, modifier, tween(motionDuration(SonoraMotion.Ambient, rememberReduceMotionEnabled())), label = "ambient artwork wash") { art ->
         art?.wash?.let { wash ->
             Image(
                 wash.asImageBitmap(), null,
@@ -181,7 +185,7 @@ internal fun AmbientArtworkWash(artwork: PlayerArtwork?, modifier: Modifier = Mo
 
 @Composable
 internal fun PlayerBackdrop(artwork: PlayerArtwork, modifier: Modifier = Modifier, portraitPoster: Boolean = false, lyrics: Boolean = false, drift: (() -> Float)? = null) {
-    val reduced = LocalReducedEffects.current
+    val reduced = rememberReduceMotionEnabled()
     // Layer 0: full-bleed blurred artwork over the canvas colour. No opaque
     // dominant-colour fill anywhere: controls sit directly on the wash.
     Crossfade(artwork, modifier.background(com.sonora.ui.theme.SonoraTokens.Canvas),

@@ -39,7 +39,9 @@ class LiquidGlassSpecTest {
             assertTrue(a.specularStrength > b.specularStrength)
             assertTrue(a.iridescentRimAlpha > b.iridescentRimAlpha)
         }
-        for ((spec, range) in roles.zip(listOf(.18f..0.28f, .38f..0.52f, .48f..0.62f))) {
+        // LENS small controls stay nearly clear so artwork shows through;
+        // CHROME/SURFACE panels keep the stronger obsidian scrim for text.
+        for ((spec, range) in roles.zip(listOf(.08f..0.20f, .38f..0.52f, .48f..0.62f))) {
             assertTrue(spec.saturation in 1.28f..1.40f)
             assertTrue(spec.obsidianTintTop in range && spec.obsidianTintBottom in range)
             assertTrue(spec.obsidianTintBottom > spec.obsidianTintTop)
@@ -80,16 +82,19 @@ class LiquidGlassSpecTest {
             } else listOf(Color.White.copy(.92f))
             for (art in listOf(Color.White, Color.Yellow, Color.Cyan, Color.Green, Color.Blue, Color.Red)) {
                 val luma = .213f * art.red + .715f * art.green + .072f * art.blue
-                fun filtered(v: Float) = ((v - luma) * spec.saturation + luma * .64f).coerceIn(0f, 1f)
+                fun filtered(v: Float) = ((v - luma) * spec.saturation + luma * (1f - spec.luminanceCompression)).coerceIn(0f, 1f)
                 val sample = Color(filtered(art.red), filtered(art.green), filtered(art.blue))
                 val tint = spec.tint.copy(spec.obsidianTintTop).compositeOver(sample)
                 for (position in listOf(0f, .5f, 1f)) {
                     val sheen = Color.White.copy(spec.sheenAlpha * position).compositeOver(tint)
                     val shade = spec.labelShade + (spec.sheenAlpha + .01f) * position
                     val surface = Color.Black.copy(shade).compositeOver(sheen)
+                    // LENS carries only large glyphs (non-text): 3:1 floor.
+                    // Panels carry small text and keep the 4.5:1 floor.
+                    val floor = if (role == LiquidGlassTier.LENS) 3.0f else 4.5f
                     for (text in labels) {
                         val ratio = (text.compositeOver(surface).luminance() + .05f) / (surface.luminance() + .05f)
-                        assertTrue("$role on $art, contrast $ratio", ratio >= 4.5f)
+                        assertTrue("$role on $art, contrast $ratio", ratio >= floor)
                     }
                 }
             }

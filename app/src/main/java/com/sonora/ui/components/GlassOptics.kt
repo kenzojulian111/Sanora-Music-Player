@@ -24,13 +24,16 @@ internal class GlassOptics(private val spec: LiquidGlassSpec, private val lensOn
     private var effect: ComposeEffect? = null
     private val lens = if (Build.VERSION.SDK_INT >= 33) EdgeLens(spec) else null
 
-    // Compress luminance while preserving the saturation of cover art. White becomes 64% gray.
+    // Compress luminance while preserving the saturation of cover art.
+    // The amount is per-tier: small lenses stay close to the artwork's own
+    // brightness, panels compress more so their text remains legible.
     private val colorFilter = if (lensOnly) null else ColorMatrixColorFilter(ColorMatrix().apply {
         setSaturation(spec.saturation)
+        val compression = spec.luminanceCompression
         for (row in 0..2) {
-            array[row * 5] -= .36f * .213f
-            array[row * 5 + 1] -= .36f * .715f
-            array[row * 5 + 2] -= .36f * .072f
+            array[row * 5] -= compression * .213f
+            array[row * 5 + 1] -= compression * .715f
+            array[row * 5 + 2] -= compression * .072f
         }
     })
 

@@ -115,6 +115,7 @@ private class LoadedAvatar(val bitmap: Bitmap?)
     val avatar by key(visibleIdentity?.avatar) { produceState<LoadedAvatar?>(null) {
         value = LoadedAvatar(visibleIdentity?.loadAvatar(context))
     } }
+    val logoBitmap = remember { appLogoBitmap(context.applicationContext, 96) }
     val poster = remember(s,spot,art,visibleIdentity,avatar) {
         ReplayPoster(s,theme,spot,art.orEmpty(),context.applicationContext,visibleIdentity,avatar = avatar?.bitmap)
     }
@@ -214,7 +215,7 @@ private class LoadedAvatar(val bitmap: Bitmap?)
             }
             Row(Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
                 Text("Replay '" + ReplayYear(year).short, Modifier.weight(1f), color=Color.White, fontWeight=FontWeight.Bold)
-                Image(painterResource(REPLAY_LOGO_RES), null, Modifier.size(23.dp))
+                logoBitmap?.let { Image(it.asImageBitmap(), null, Modifier.size(23.dp)) }
                 Text("SONORA",Modifier.padding(start=6.dp),color=Color.White,fontWeight=FontWeight.Black,letterSpacing=1.sp)
             }
             Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {

@@ -19,8 +19,8 @@ enum class SonoraRenderProfile { Ultra, Balanced, Performance }
  * kept as the user's floor and is never changed by this monitor.
  */
 internal object SonoraRenderQualityMonitor : Window.OnFrameMetricsAvailableListener {
-    private const val DOWNGRADE_AFTER = 12
-    private const val RESTORE_AFTER_MS = 30_000L
+    private const val DOWNGRADE_AFTER = 24
+    private const val RESTORE_AFTER_MS = 10_000L
     private const val HISTORY_SIZE = 240
     private val handler = Handler(Looper.getMainLooper())
     private val uiHistory = LongArray(HISTORY_SIZE)
@@ -39,7 +39,10 @@ internal object SonoraRenderQualityMonitor : Window.OnFrameMetricsAvailableListe
 
     fun attach(window: Window) {
         val refreshRate = window.decorView.display?.refreshRate?.takeIf { it > 0f } ?: 60f
-        frameBudgetNs = (1_000_000_000f / refreshRate).toLong()
+        // Floor the budget at 60fps: TOTAL_DURATION on a 120Hz panel routinely
+        // exceeds 8.3ms even for healthy frames, which falsely downgraded the
+        // profile to Performance and disabled capture/loops within seconds.
+        frameBudgetNs = maxOf(16_700_000L, (1_000_000_000f / refreshRate).toLong())
         window.addOnFrameMetricsAvailableListener(this, handler)
     }
 
@@ -58,7 +61,11 @@ internal object SonoraRenderQualityMonitor : Window.OnFrameMetricsAvailableListe
         historyCursor = (historyCursor + 1) % HISTORY_SIZE
         historySize = minOf(historySize + 1, HISTORY_SIZE)
 
-        val missed = ui > frameBudgetNs || gpu > frameBudgetNs || dropCountSinceLastInvocation > 0
+        // Sustained jank only: heavy screen transitions legitimately burst a
+        // few 2x-budget frames; degrading permanently for that (and then
+        // never restoring while the user keeps interacting) is the failure
+        // mode this threshold exists to avoid. Require real overruns.
+        val missed = ui > frameBudgetNs * 3 || gpu > frameBudgetNs * 3 || dropCountSinceLastInvocation >= 5
         if (missed) {
             overBudgetFrames++
             lastInstabilityAt = now

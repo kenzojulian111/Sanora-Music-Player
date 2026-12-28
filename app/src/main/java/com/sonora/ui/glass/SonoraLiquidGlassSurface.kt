@@ -37,7 +37,9 @@ internal val LocalSonoraBackdropLayer = compositionLocalOf<LayerBackdrop?> { nul
 
 @Composable
 internal fun rememberGlassCapture(enabled: Boolean = true): LayerBackdrop? =
-    if (enabled && Build.VERSION.SDK_INT >= 31 && !LocalReducedEffects.current && glassIsActive()) rememberLayerBackdrop() else null
+    // Performance-profile downgrade must not kill capture: buttons would go
+    // flat black. Only true reduced motion (accessibility/system) disables it.
+    if (enabled && Build.VERSION.SDK_INT >= 31 && !com.sonora.ui.theme.LocalReducedMotion.current && glassIsActive()) rememberLayerBackdrop() else null
 
 /** Only the sibling wash is recorded. Scrolling content and controls never sample themselves. */
 @Composable
@@ -73,7 +75,7 @@ internal fun SonoraLiquidGlassSurface(
     val view = LocalView.current
     val parent = LocalGlassParent.current?.takeIf { it.view === view }?.tier
     val here = remember(view, tier) { GlassParent(view, tier) }
-    val backend = glassBackend(Build.VERSION.SDK_INT, LocalReducedEffects.current,
+    val backend = glassBackend(Build.VERSION.SDK_INT, com.sonora.ui.theme.LocalReducedMotion.current,
         backdrop != null && parent == null && glassIsActive(), backdrop != null, parent)
     val crop = if (backend != GlassTier.Frost) rememberGraphicsLayer() else null
     val spec = tier.spec
@@ -81,7 +83,7 @@ internal fun SonoraLiquidGlassSurface(
     val ambient = if (fallback) LocalGlassAmbient.current else Color.Transparent
     val elevation = if (parent == null) spec.elevationDp.dp else 0.dp
     Box(modifier.shadow(elevation, shape, clip = false,
-        ambientColor = Color.Black.copy(.42f), spotColor = Color.Black.copy(.55f)).glassRim(shape)) {
+        ambientColor = Color.Black.copy(.30f), spotColor = Color.Black.copy(.42f)).glassRim(shape)) {
         // Only the sampled artwork receives the render effect. Text and touch ripples stay sharp.
         if (crop != null && backdrop != null) {
             val frame = if (cropAlpha == null) Modifier.matchParentSize()
