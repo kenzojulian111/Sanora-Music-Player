@@ -1,9 +1,7 @@
 package com.sonora.data
 
 import com.sonora.audio.HardwareDeviceClass
-import com.sonora.core.audio.Equalizer
 import com.sonora.core.audio.OutputBackend
-import com.sonora.core.audio.ReplayGainMode
 import com.sonora.data.history.PlaybackHistoryEntity
 import com.sonora.player.OfflineShuffleMode
 import com.sonora.player.PlayerTheme
@@ -28,6 +26,7 @@ internal data class LocalBackup(
 
 private const val FORMAT = "sonora-local-backup"
 internal const val MAX_BACKUP_BYTES = 16 * 1024 * 1024
+internal const val LEGACY_EQ_SETTINGS = "equalizer_v1"
 
 private fun JsonElement.string(max: Int = 16384) = jsonPrimitive.let {
     require(it.isString && it.content.length <= max && '\u0000' !in it.content)
@@ -53,20 +52,29 @@ private fun Any.primitive(): JsonPrimitive = when (this) {
 
 // Never export login/session stores, addon URLs, SAF permissions or active download state.
 internal object BackupPreferences {
-    val files = setOf("sonora_playback_settings", "sonora_display", "audio_devices", "equalizer_v1", "lyrics")
+    val files = setOf("sonora_playback_settings", "sonora_display", "audio_devices", "lyrics")
+    private val legacyFiles = setOf(LEGACY_EQ_SETTINGS)
     private val booleans = setOf("forceMedia3Fallback", "gaplessPreopen", "pauseOnHeadsetDisconnect",
-        "showReplayGainInfo", "dynamicArtworkTint", "pureAmoled", "reducedEffects", "showTechnicalSpecs",
+        "dynamicArtworkTint", "pureAmoled", "reducedEffects", "showTechnicalSpecs",
         "vinylLockscreen", "lockscreenOnWake")
     private val playerKeys = booleans + setOf("animationSpeed", "playerTheme", "lockscreenTheme", "renderProfile",
         "offlineShuffleMode", "preferredBackend")
-    private val route = Regex("[0-9]{1,4}/(?:jack|port-[0-9]+|[a-f0-9-]{36})")
-    private val alias = Regex("alias:[a-f0-9-]{36}")
+
+    fun requireGroups(groups: Set<String>) {
+        require(groups == files || groups == files + legacyFiles)
+    }
+
+    fun knownLegacy(file: String, key: String): Boolean = when (file) {
+        LEGACY_EQ_SETTINGS -> true
+        "sonora_playback_settings" -> key == "showReplayGainInfo"
+        "audio_devices" -> key.endsWith("/gain") || key.endsWith("/dither")
+        else -> false
+    }
 
     fun included(file: String, key: String): Boolean = when (file) {
         "sonora_playback_settings" -> key in playerKeys
         "sonora_display" -> key == "high_performance" || key == "requested_hz"
-        "audio_devices" -> key.substringAfterLast('/') in setOf("lock", "gain", "backend", "mixerfree", "dither")
-        "equalizer_v1" -> alias.matches(key) || route.matches(key.substringBeforeLast('/'))
+        "audio_devices" -> key.substringAfterLast('/') in setOf("lock", "backend", "mixerfree")
         "lyrics" -> key == "romaji" || key == "readingMode" || key.substringBefore(':') in setOf("delay", "stretch", "durationDeltaMs") && ':' in key
         else -> false
     }
@@ -89,17 +97,9 @@ internal object BackupPreferences {
                 HardwareDeviceClass.valueOf(key.substringBefore('/'))
                 require(key.substringBeforeLast('/').contains('/') && key.length <= 512)
                 when (key.substringAfterLast('/')) {
-                    "gain" -> ReplayGainMode.valueOf(value.string()).name
                     "backend" -> OutputBackend.valueOf(value.string()).name
                     else -> value.flag()
                 }
-            }
-            "equalizer_v1" -> when {
-                alias.matches(key) -> value.string().also { require(route.matches(it)) }
-                key.endsWith("/on") -> value.flag()
-                key.endsWith("/slot") -> value.integer(1L..3L).toInt()
-                key.substringAfterLast('/') in setOf("1", "2", "3") -> value.string().also { Equalizer.parse(it) }
-                else -> error("Invalid EQ key")
             }
             "lyrics" -> when (key.substringBefore(':')) {
                 "readingMode" -> value.string().also { require(it in setOf("Original", "Furigana", "Romaji")) }
@@ -115,6 +115,12 @@ internal object BackupPreferences {
 
 internal fun LocalBackup.encode(): String {
     require(!legacy)
+    BackupPreferences.requireGroups(preferences.keys)
+    val settings = BackupPreferences.files.associateWith { file ->
+        preferences.getValue(file).filterKeys { !BackupPreferences.knownLegacy(file, it) }.mapValues { (key, value) ->
+            value.primitive().also { BackupPreferences.validate(file, key, it) }
+        }
+    }
     return buildJsonObject {
         put("format", FORMAT); put("version", 2); put("createdAt", createdAt)
         putJsonArray("history") { history.forEach { row -> addJsonObject {
@@ -135,8 +141,8 @@ internal fun LocalBackup.encode(): String {
             put("title", row.title); put("artist", row.artist); put("album", row.album)
             put("genre", row.genre); put("artworkUri", row.artworkUri)
         } } }
-        putJsonObject("settings") { preferences.forEach { (file, entries) ->
-            putJsonObject(file) { entries.forEach { (key, value) -> put(key, value.primitive()) } }
+        putJsonObject("settings") { settings.forEach { (file, entries) ->
+            putJsonObject(file) { entries.forEach { (key, value) -> put(key, value) } }
         } }
         putJsonArray("lyrics") { lyrics.forEach { row -> addJsonObject {
             put("trackId", row.trackId); put("sourceId", row.sourceId); put("raw", row.raw); put("offsetMs", row.offsetMs)
@@ -173,9 +179,10 @@ internal fun decodeBackup(text: String): LocalBackup {
             optional("artworkUri"), label("genre"))
     }
     val settings = if (legacy) emptyMap() else root.getValue("settings").jsonObject.let { groups ->
-        require(groups.keys == BackupPreferences.files)
-        groups.mapValues { (file, entries) ->
-            entries.jsonObject.mapValues { (key, value) -> BackupPreferences.validate(file, key, value) }
+        BackupPreferences.requireGroups(groups.keys)
+        BackupPreferences.files.associateWith { file ->
+            groups.getValue(file).jsonObject.filterKeys { !BackupPreferences.knownLegacy(file, it) }
+                .mapValues { (key, value) -> BackupPreferences.validate(file, key, value) }
         }
     }
     val lyrics = if (legacy) emptyList() else root.rows("lyrics", SavedLyrics::trackId) {

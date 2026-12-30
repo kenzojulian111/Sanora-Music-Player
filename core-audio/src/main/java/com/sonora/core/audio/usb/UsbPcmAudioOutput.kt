@@ -106,8 +106,6 @@ internal fun selectUsbPlaybackTarget(devices: List<UsbAudioDeviceInfo>, rate: In
 internal class UsbPcmAudioOutput(
     private val manager: UsbAudioRouteManager,
     private val target: UsbPlaybackTarget,
-    private val gain: Double,
-    private val dither: Boolean,
 ) : PcmOutput {
     companion object { @Volatile var diagnostics = "USB isochronous idle" }
 
@@ -118,11 +116,8 @@ internal class UsbPcmAudioOutput(
     private var channels = 0
     private var running = false
 
-    // Raw isochronous output bypasses the Android mixer entirely, but it is
-    // only bit-perfect while the native DSP fast path is untouched (no EQ,
-    // replay gain, dither or dry/wet compare fade). Never claim otherwise.
-    override val perfect get() = running && target.sourceValidBits <= target.format.bitResolution &&
-        runCatching { !NativeEngine.dspProcessing() }.getOrDefault(false)
+    // Raw isochronous output carries unchanged PCM while preserving source precision.
+    override val perfect get() = running && target.sourceValidBits <= target.format.bitResolution
     override val actualEncoding get() = encoding
     override val underruns: Int? get() = null
     override val diagnosticsText get() = diagnostics
@@ -199,7 +194,7 @@ internal class UsbPcmAudioOutput(
         rate = plan.rate
         val chosen = target.encoding
         encoding = chosen
-        checkNativeOpen(NativeEngine.configureOutput(chosen, rate, false, false, false, gain, dither), false)
+        checkNativeOpen(NativeEngine.configureOutput(chosen, rate, false, false, false), false)
         val bytes = when (chosen) {
             AudioFormat.ENCODING_PCM_16BIT -> 2
             AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3

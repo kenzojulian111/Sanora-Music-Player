@@ -195,7 +195,6 @@ class PlaybackService: MediaSessionService() {
     }
    }
   }
-  scope.launch { com.sonora.ui.nowplaying.observeRouteEqProfiles(applicationContext) }
   focus=AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
    .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
    .setWillPauseWhenDucked(true).setAcceptsDelayedFocusGain(false).setOnAudioFocusChangeListener(focusListener).build()

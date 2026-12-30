@@ -87,10 +87,9 @@ internal class LocalBackupStore(
         val stagingPrefs = prefs("lyrics_restore_staging")
         val meta = prefs("lyrics_cache_meta")
         val oldMeta = meta.all
-        val oldSettings = BackupPreferences.files.associateWith { name ->
-            prefs(name).all.filterKeys { BackupPreferences.included(name, it) }
-        }
+        val settings = BackupPreferenceTransaction(::prefs)
         var installed = false
+        var metadataAttempted = false
         try {
             check(next.mkdir())
             check(stagingPrefs.edit().clear().commit())
@@ -116,16 +115,18 @@ internal class LocalBackupStore(
                         if (live.exists()) move(live, previous)
                         move(next, live)
                         installed = true
-                        meta.replace(oldMeta.keys, mergedMeta)
-                        snapshot.preferences.forEach { (name, values) -> prefs(name).replace(oldSettings.getValue(name).keys, values) }
+                        metadataAttempted = true
+                        meta.replaceBackupValues(oldMeta.keys, mergedMeta)
+                        settings.install(snapshot.preferences)
                     }
                 } catch (failure: Exception) {
-                    if (installed) move(live, next)
-                    if (previous.exists()) move(previous, live)
-                    if (installed) {
-                        meta.replace(mergedMeta.keys, oldMeta)
-                        oldSettings.forEach { (name, values) -> prefs(name).replace(snapshot.preferences.getValue(name).keys, values) }
+                    fun rollback(action: () -> Unit) {
+                        try { action() } catch (rollbackFailure: Exception) { failure.addSuppressed(rollbackFailure) }
                     }
+                    if (installed) rollback { move(live, next) }
+                    if (previous.exists()) rollback { move(previous, live) }
+                    if (metadataAttempted) rollback { meta.replaceBackupValues(mergedMeta.keys, oldMeta) }
+                    rollback { settings.rollback() }
                     throw failure
                 }
             }
@@ -138,21 +139,55 @@ internal class LocalBackupStore(
     }
 
     private fun move(from: File, to: File) { Files.move(from.toPath(), to.toPath(), ATOMIC_MOVE) }
+}
 
-    private fun SharedPreferences.replace(keys: Set<String>, values: Map<String, *>) {
-        val edit = edit()
-        keys.forEach { edit.remove(it) }
-        values.forEach { (key, value) ->
-            when (value) {
-                is String -> edit.putString(key, value)
-                is Boolean -> edit.putBoolean(key, value)
-                is Float -> edit.putFloat(key, value)
-                is Int -> edit.putInt(key, value)
-                is Long -> edit.putLong(key, value)
-                is Set<*> -> edit.putStringSet(key, value.filterIsInstance<String>().toSet())
-                else -> error("Unsupported preference")
+/** Snapshot only active settings; a failed commit may already have changed the in-memory store. */
+internal class BackupPreferenceTransaction(preferences: (String) -> SharedPreferences) {
+    private val stores = BackupPreferences.files.associateWith(preferences)
+    private val previous = stores.mapValues { (name, prefs) ->
+        prefs.all.filterKeys { BackupPreferences.included(name, it) }
+    }
+    private val attempted = LinkedHashSet<String>()
+
+    fun install(settings: Map<String, Map<String, Any>>) {
+        require(settings.keys == BackupPreferences.files)
+        settings.forEach { (name, values) -> require(values.keys.all { BackupPreferences.included(name, it) }) }
+        BackupPreferences.files.forEach { name ->
+            val prefs = stores.getValue(name)
+            attempted.add(name)
+            prefs.replaceBackupValues(prefs.all.keys.filterTo(HashSet()) { BackupPreferences.included(name, it) },
+                settings.getValue(name))
+        }
+    }
+
+    fun rollback() {
+        var failure: Exception? = null
+        attempted.toList().asReversed().forEach { name ->
+            try {
+                val prefs = stores.getValue(name)
+                prefs.replaceBackupValues(prefs.all.keys.filterTo(HashSet()) { BackupPreferences.included(name, it) },
+                    previous.getValue(name))
+            } catch (rollbackFailure: Exception) {
+                if (failure == null) failure = rollbackFailure else failure!!.addSuppressed(rollbackFailure)
             }
         }
-        check(edit.commit())
+        failure?.let { throw it }
     }
+}
+
+private fun SharedPreferences.replaceBackupValues(keys: Set<String>, values: Map<String, *>) {
+    val edit = edit()
+    keys.forEach { edit.remove(it) }
+    values.forEach { (key, value) ->
+        when (value) {
+            is String -> edit.putString(key, value)
+            is Boolean -> edit.putBoolean(key, value)
+            is Float -> edit.putFloat(key, value)
+            is Int -> edit.putInt(key, value)
+            is Long -> edit.putLong(key, value)
+            is Set<*> -> edit.putStringSet(key, value.filterIsInstance<String>().toSet())
+            else -> error("Unsupported preference")
+        }
+    }
+    check(edit.commit())
 }

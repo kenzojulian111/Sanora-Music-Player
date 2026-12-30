@@ -5,7 +5,6 @@
     <string name="service_summary">アカウントと音楽アドオン</string>
     <string name="output_summary">デバイスとネイティブ出力</string>
     <string name="bit_summary">元のサンプルレートと精度を維持</string>
-    <string name="eq_summary">パラメトリックEQ</string>
     <string name="pipeline_summary">信号経路と機器の性能</string>
     <string name="playback_summary">Shuffle、ギャップレス再生、ヘッドホン</string>
     <string name="library_summary">音楽フォルダとスキャン</string>
@@ -25,7 +24,6 @@
     <string name="random_shuffle">次に再生する端末の曲をランダムに並べます。</string>
     <string name="gapless_help">曲が終わる前に次の対応ネイティブストリームを準備します。</string>
     <string name="disconnect_help">ヘッドホンや出力機器の接続が切れると一時停止します。</string>
-    <string name="gain_help">曲とアルバムのゲイン値を Now Playing に表示します。</string>
     <string name="folder_help">フォルダを一覧から外しても端末の音声ファイルは残ります。</string>
     <string name="scanning">端末の音楽をスキャン中…</string>
     <string name="download_help">YouTube Music の音声を元の OPUS または AAC で保存します。</string>
@@ -65,7 +63,6 @@
     <string name="signal_help">デコーダーから出力までの現在の信号経路</string>
     <string name="exclusive_help">ネイティブ FLAC 専用です。排他出力か Bit-Perfect 確認済みの USB が必要です。どちらも使えない場合は再生を停止します。</string>
     <string name="mixer_help">排他出力や Bit-Perfect が使えない場合は Android の共有ミキサーを許可します。</string>
-    <string name="precision_help">元のレートと精度のみを使い、EQ、ReplayGain、ディザは無効になります。音量は端末で調整してください。Android が再サンプリングする場合があります。</string>
     <string name="compatibility_help">元のレートを優先します。互換性のため精度を下げる場合があります。</string>
     <string name="bit_failed">Bit-Perfect 出力を開始できません。別の機器を試すか Bit-Perfect Mode をオフにしてください。</string>
     <string name="backend_auto">Auto はネイティブ FLAC でまず AAudio (Oboe) を試し、経路が対応していれば次に AudioTrack (PCM) を試します。</string>

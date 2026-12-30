@@ -11,13 +11,6 @@ class StreamNegotiatorTest {
     private val source = SourceStreamInfo(96000, 24, 2)
     private fun device(type: Int) = RouteDevice(type, type, "", emptyList(), listOf(2), listOf(2))
 
-    @Test fun lockAndPeak() {
-        val tags=mapOf("REPLAYGAIN_TRACK_GAIN" to listOf("+6 dB"),"REPLAYGAIN_TRACK_PEAK" to listOf("1.25"))
-        val usb=DeviceSettings("usb",true,ReplayGainMode.Track)
-        assertEquals(1.0,usb.gain(tags),0.0)
-        assertEquals(0.8,usb.copy(locked=false).gain(tags),0.00001)
-    }
-
     @Test fun classifyAudioSinksWithoutInferringDacFromJackOrProductName() {
         val jack = device(TYPE_WIRED_HEADPHONES)
         val headset = device(TYPE_WIRED_HEADSET).copy(sampleRates = listOf(48000))

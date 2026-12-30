@@ -22,5 +22,8 @@ class SettingsSearchTest {
         assertEquals(listOf(SettingsPage.Services), searchSettings("YouTube Music"))
         assertEquals(listOf(SettingsPage.Services), searchSettings("Qobuz"))
         assertEquals(listOf(SettingsPage.Backup), searchSettings("lyrics JSON"))
+        listOf("EQ", "AutoEq", "ReplayGain", "dither", "preamp").forEach { term ->
+            assertTrue(term, searchSettings(term).isEmpty())
+        }
     }
 }

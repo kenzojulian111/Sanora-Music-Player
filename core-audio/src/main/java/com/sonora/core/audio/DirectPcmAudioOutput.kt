@@ -38,8 +38,7 @@ internal class DirectPcmAudioOutput(private val audio: AudioManager, private val
  private lateinit var request: StreamPlan
  private var clearMixer:(()->Unit)?=null
  private var confirmedDevice:Int?=null
- override val perfect get()=confirmedDevice!=null && deviceId==confirmedDevice &&
-  runCatching { !NativeEngine.dspProcessing() }.getOrDefault(false)
+ override val perfect get()=confirmedDevice!=null && deviceId==confirmedDevice
  override fun clientInfo()=ClientStreamInfo(
   backend="AudioTrack",requestedRate=request.rate,actualRate=actualRate,
   requestedEncoding=encodingName(request.encoding),actualEncoding=encodingName(actualEncoding),

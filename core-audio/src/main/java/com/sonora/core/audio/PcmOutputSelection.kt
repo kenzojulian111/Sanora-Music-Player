@@ -29,12 +29,12 @@ internal fun pcmOutputPlans(
 
 /** The plan carries the exact USB candidate that passed policy and precision validation. */
 internal fun createPcmOutput(
-    plan: StreamPlan, audio: AudioManager, gain: Double, dither: Boolean, finished: (String) -> Unit,
+    plan: StreamPlan, audio: AudioManager, finished: (String) -> Unit,
 ): PcmOutput {
     val target = plan.usbTarget ?: return DirectPcmAudioOutput(audio, finished)
     val manager = UsbAudioRuntime.manager
         ?: throw OutputRejected(OpenFailure.DEVICE_DISCONNECTED, "USB discovery service stopped")
-    return UsbPcmAudioOutput(manager, target, gain, dither)
+    return UsbPcmAudioOutput(manager, target)
 }
 
 /** An Android stream is not proof that an attached DAC accepted the original PCM. */

@@ -119,7 +119,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
  liked: Boolean,onFavorite: ()->Unit,onMore: ()->Unit,motion: PlayerSheetMotion,onToggle: ()->Unit,onSeek: (Long)->Unit,
  onNext: ()->Unit,onPrevious: ()->Unit,onRepeat: ()->Unit,onShuffle: ()->Unit,onBackend: (OutputBackend)->Unit,onQueue: (Int)->Unit,queueTracks: List<Track>,
  onMoveQueue: (Int,Int)->Unit = {_,_->},autoPlay: Boolean = false,onAutoPlay: (Boolean)->Unit = {},
- dynamicArtworkTint: Boolean = true,showTechnicalSpecs: Boolean = true,showReplayGainInfo: Boolean = false, thumbnail: android.graphics.Bitmap? = null,
+ dynamicArtworkTint: Boolean = true,showTechnicalSpecs: Boolean = true, thumbnail: android.graphics.Bitmap? = null,
  positionMs: () -> Long = { p.positionMs },
  theme: PlayerTheme = PlayerTheme.Default, onTheme: (PlayerTheme) -> Unit = {},
  offlineShuffleMode: OfflineShuffleMode = OfflineShuffleMode.RANDOM,
@@ -714,12 +714,6 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
      if(showTechnicalSpecs) Text(format,Modifier.fillMaxWidth().padding(end=if (rail && !poster) 68.dp else 0.dp).clickable { section=2 }.padding(vertical=4.dp),
      style=MaterialTheme.typography.labelSmall,color=white.copy(alpha=.62f), textAlign=if(poster) TextAlign.Start else TextAlign.Center,maxLines=1,overflow=TextOverflow.Ellipsis)
     }
-     val replayGain: @Composable () -> Unit = {
-      if(showReplayGainInfo) {
-       val gain=track?.let {listOfNotNull(it.replayGainTrack?.let {value -> "Track $value"},it.replayGainAlbum?.let {value -> "Album $value"})}.orEmpty()
-       if(gain.isNotEmpty()) Text("ReplayGain tags · ${gain.joinToString(" · ")}",style=MaterialTheme.typography.labelSmall,color=muted)
-      }
-     }
      val metadata: @Composable () -> Unit = {
      Row(Modifier.fillMaxWidth().padding(end = if (!wide && rail && !poster) 56.dp else 0.dp)
       .padding(vertical=if (wide) 0.dp else 6.dp), verticalAlignment=Alignment.CenterVertically) {
@@ -745,7 +739,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
     }
      }
      if (widePoster) {
-      Column { metadata(); specs(); replayGain() }
+      Column { metadata(); specs() }
       val index = active.coerceAtLeast(0)
       Column(Modifier.fillMaxWidth().clickable { section = 1 }) {
        if (availableHeight >= 310.dp) lines.getOrNull(index - 1)?.text?.takeIf { it.isNotBlank() }?.let {
@@ -777,7 +771,6 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
            Spacer(Modifier.height(metadataDy))
           metadata()
           specs()
-          replayGain()
           Spacer(Modifier.height(lyricsGap))
           posterLyrics(Modifier.fillMaxWidth())
          }
@@ -788,7 +781,6 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
      } else {
       if (!(layout == PlayerTheme.Cassette && !wide)) {
        specs()
-       replayGain()
       }
       metadata()
      }
@@ -803,7 +795,6 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
          maxLines = 1,
          overflow = TextOverflow.Ellipsis,
         )
-        replayGain()
        }
        if(!curved && (lines.isNotEmpty() || (rail && (layout == PlayerTheme.Vinyl || layout == PlayerTheme.Cassette)))) {
          Row(Modifier.fillMaxWidth().padding(end=if (rail && !poster) 68.dp else 0.dp).clickable { section=1 }

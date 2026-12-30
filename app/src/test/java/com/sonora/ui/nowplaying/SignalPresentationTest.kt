@@ -7,7 +7,7 @@ import com.sonora.core.audio.DeviceSettings
 import com.sonora.core.audio.AudioSignalPathDiagnostics
 import com.sonora.core.audio.ClientStreamInfo
 import com.sonora.core.audio.PlatformRouteInfo
-import com.sonora.core.audio.NativePipeline
+import com.sonora.core.audio.NativeBufferDiagnostics
 import com.sonora.core.audio.RouteDevice
 import com.sonora.core.audio.SourceStreamInfo
 import org.junit.Assert.assertEquals
@@ -60,7 +60,7 @@ class SignalPresentationTest {
             source = SourceStreamInfo(96000, 24, 2, 1_000_000, "audio/flac"),
             clientStream = ClientStreamInfo(backend = "AAudio", actualRate = 96000, actualEncoding = "I24", sharingMode = "Exclusive"),
             platformRoute = PlatformRouteInfo(reportedHardwareRate = 96000, bitPerfect = true),
-            pipeline = NativePipeline(0, 0, 0, 0, dither = false, filters = 0, preamp = 1.0, beta = 8.6, cutoffPercent = 93),
+            buffer = NativeBufferDiagnostics(0, 0),
         )
         val estimate = pure.fidelityScore()
         assertEquals(100, estimate.score)
@@ -72,29 +72,28 @@ class SignalPresentationTest {
         val modified = AudioSignalPathDiagnostics(
             source = SourceStreamInfo(96000, 24, 2, 1_000_000, "audio/flac"),
             clientStream = ClientStreamInfo(backend = "AAudio", actualRate = 96000, actualEncoding = "I24", sharingMode = "Shared"),
-            platformRoute = PlatformRouteInfo(reportedHardwareRate = 48000, gain = 0.5, eqSlot = 1),
-            pipeline = NativePipeline(0, 0, 0, 0, dither = true, filters = 3, preamp = 0.8, beta = 8.6, cutoffPercent = 93),
+            platformRoute = PlatformRouteInfo(reportedHardwareRate = 48000),
+            buffer = NativeBufferDiagnostics(0, 0),
         )
         val estimate = modified.fidelityScore()
-        // hardware mismatch 15 + EQ 10 + shared mixer 10 + gain 5 + dither 3 = 43
-        assertEquals(57, estimate.score)
-        assertEquals("Reduced fidelity", estimate.label)
+        // Hardware mismatch 15 + shared mixer 10 = 25.
+        assertEquals(75, estimate.score)
+        assertEquals("High fidelity", estimate.label)
         assertEquals("Converted", estimate.badge)
-        assertEquals(43, estimate.deductions.sumOf { it.second })
+        assertEquals(25, estimate.deductions.sumOf { it.second })
     }
 
     @Test fun fidelityScoreWorksForMedia3StreamedSourcesLikeYtm() {
         val ytm = AudioSignalPathDiagnostics(
             source = SourceStreamInfo(44100, null, 2, 1_000_000, "audio/mp4a-latm"),
             clientStream = ClientStreamInfo(backend = "Media3 fallback", actualRate = 44100, actualEncoding = "I16", channels = 2),
-            platformRoute = PlatformRouteInfo(eqSlot = 1),
         )
         val estimate = ytm.fidelityScore()
         // Missing precision, sharing and hardware-rate data leaves the score unverified.
         assertEquals(null, estimate.score)
         assertEquals("Incomplete telemetry", estimate.label)
         assertEquals("Unverified", estimate.badge)
-        assertEquals(26, estimate.deductions.sumOf { it.second })
+        assertEquals(16, estimate.deductions.sumOf { it.second })
     }
 
     @Test fun fidelityScoreHasNoScoreWithoutAnOpenStream() {
@@ -132,7 +131,7 @@ class SignalPresentationTest {
         clientStream = ClientStreamInfo("AAudio", actualRate = 96_000, actualEncoding = "I24", sharingMode = "Exclusive"),
         platformRoute = PlatformRouteInfo(reportedHardwareRate = 96_000, profile = usb, bitPerfect = true,
             settings = DeviceSettings("usb", true)),
-        pipeline = NativePipeline(0, 0, 0, 0, false, 0, 1.0, 8.6, 93),
+        buffer = NativeBufferDiagnostics(0, 0),
         fallbackReason = "Media3 selected manually",
     )
 
@@ -179,7 +178,7 @@ class SignalPresentationTest {
         assertEquals("MediaCodec PCM bridge · AAudio (Oboe)", bridge.transportLabel())
         assertTrue("MediaCodec PCM bridge" in bridge.report(null).exportText("test"))
         assertFalse("Native FLAC · libFLAC" in bridge.report(null).exportText("test"))
-        val media = opened.copy(clientStream = ClientStreamInfo("Media3 fallback", actualRate = 44_100), pipeline = null)
+        val media = opened.copy(clientStream = ClientStreamInfo("Media3 fallback", actualRate = 44_100), buffer = null)
         assertEquals("Media3", media.transportLabel())
         assertEquals("Stream not opened", opened.copy(clientStream = opened.clientStream.copy(streamState = "Closed")).transportLabel())
     }

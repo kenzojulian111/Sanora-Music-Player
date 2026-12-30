@@ -110,7 +110,7 @@ fun SettingsScreen(
         when (page) {
             SettingsPage.Replay -> onWrapped()
             SettingsPage.GitHub -> context.launchPage(openError, Intent(Intent.ACTION_VIEW, Uri.parse(REPOSITORY)))
-            SettingsPage.Language, SettingsPage.Pipeline, SettingsPage.Eq -> modal = page
+            SettingsPage.Language, SettingsPage.Pipeline -> modal = page
             SettingsPage.BitPerfect -> Unit // The inline switch owns this row.
             else -> section = page
         }
@@ -209,9 +209,6 @@ fun SettingsScreen(
                                 }
                                 SettingToggle("Pause when headphones disconnect", stringResource(R.string.disconnect_help), settings.pauseOnHeadsetDisconnect) {
                                     onSettings(settings.copy(pauseOnHeadsetDisconnect = it))
-                                }
-                                SettingToggle("Show ReplayGain tag info", stringResource(R.string.gain_help), settings.showReplayGainInfo) {
-                                    onSettings(settings.copy(showReplayGainInfo = it))
                                 }
                             }
                         }
@@ -347,11 +344,6 @@ fun SettingsScreen(
                                 SettingSummary("SONORA", "GNU General Public License v3.0")
                                 SettingSummary("libFLAC 1.5.0", "Josh Coalson & Xiph.Org Foundation · BSD 3-Clause")
                                 SettingSummary("Oboe 1.11.2", "Google · Apache License 2.0")
-                                SettingSummary("AutoEq", "Jaakko Pasanen · MIT License · Parametric EQ presets")
-                                val license by produceState("") {
-                                    value = withContext(Dispatchers.IO) { context.assets.open("licenses/autoeq.txt").bufferedReader().use { it.readText() } }
-                                }
-                                if (license.isNotBlank()) Text(license, style = MaterialTheme.typography.bodySmall, color = muted)
                                 TextButton({ context.launchPage(openError, Intent(Intent.ACTION_VIEW, Uri.parse(REPOSITORY + "/blob/HEAD/THIRD_PARTY_NOTICES.md"))) }) {
                                     Text("Third-party notices on GitHub")
                                 }
@@ -365,7 +357,6 @@ fun SettingsScreen(
         when (modal) {
             SettingsPage.Language -> LanguageDialog { modal = null }
             SettingsPage.Pipeline -> SignalPathSheet(signal, onBackend, bitrate) { modal = null }
-            SettingsPage.Eq -> SquigEqualizerSheet(signal) { modal = null }
             else -> Unit
         }
         removeTarget?.let { uri ->
@@ -460,10 +451,6 @@ private fun SettingsRow(page: SettingsPage, signal: AudioSignalPathDiagnostics, 
                 output.contains("AudioTrack", true) -> "AudioTrack"
                 else -> output
             }, style = MaterialTheme.typography.labelMedium, modifier = Modifier.widthIn(max = 88.dp))
-        }
-        if (page == SettingsPage.Eq) {
-            val slot = signal.platformRoute.eqSlot?.takeIf { output != null && device?.locked != true && it in 1..3 }
-            Text(if (slot == null) "Off" else "Profile $slot", style = MaterialTheme.typography.labelMedium)
         }
         if (bitPerfect) {
             if (device != null) Switch(device.bitPerfectMode, null, enabled = canEdit)

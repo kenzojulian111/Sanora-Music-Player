@@ -5,7 +5,6 @@
     <string name="service_summary">Akun dan add-on musik</string>
     <string name="output_summary">Perangkat dan backend native</string>
     <string name="bit_summary">Pertahankan laju sampel dan presisi asli</string>
-    <string name="eq_summary">Equalizer parametrik</string>
     <string name="pipeline_summary">Jalur sinyal dan kemampuan perangkat</string>
     <string name="playback_summary">Shuffle, gapless, dan headphone</string>
     <string name="library_summary">Folder musik dan pemindaian</string>
@@ -25,7 +24,6 @@
     <string name="random_shuffle">Acak lagu lokal berikutnya.</string>
     <string name="gapless_help">Siapkan stream native berikutnya yang kompatibel sebelum lagu berakhir.</string>
     <string name="disconnect_help">Jeda saat headphone atau perangkat output terputus.</string>
-    <string name="gain_help">Tampilkan gain lagu dan album dari tag di Now Playing.</string>
     <string name="folder_help">File audio tetap di perangkat saat folder dihapus dari daftar.</string>
     <string name="scanning">Memindai musik lokal…</string>
     <string name="download_help">Simpan audio YouTube Music dalam format asli OPUS atau AAC.</string>
@@ -65,7 +63,6 @@
     <string name="signal_help">Jalur sinyal langsung dari dekoder ke output</string>
     <string name="exclusive_help">Khusus FLAC native. Perlu output eksklusif atau USB Bit-Perfect terkonfirmasi. Jika keduanya tidak tersedia, pemutaran berhenti.</string>
     <string name="mixer_help">Izinkan mixer bersama Android saat output eksklusif atau Bit-Perfect tidak tersedia.</string>
-    <string name="precision_help">Hanya laju sampel dan presisi asli. EQ, ReplayGain, dan dither nonaktif. Gunakan volume perangkat. Android masih bisa melakukan resampling.</string>
     <string name="compatibility_help">Utamakan laju sampel asli. Presisi bisa dikurangi demi kompatibilitas.</string>
     <string name="bit_failed">Output Bit-Perfect tidak bisa dibuka. Coba perangkat lain atau nonaktifkan Bit-Perfect Mode.</string>
     <string name="backend_auto">Untuk FLAC native, Auto mencoba AAudio (Oboe), lalu AudioTrack (PCM) jika jalur mendukung.</string>

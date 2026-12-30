@@ -1,5 +1,5 @@
 #include "pcm_policy.h"
-#include "dsp_engine_64.h"
+#include "pcm_packer.h"
 #include "core_primitives.h"
 #include <thread>
 #include <cstdio>
@@ -23,51 +23,13 @@ int main() {
  packPcm(INT32_MIN,bytes,-4);float f;std::memcpy(&f,bytes,4);check(f==-1.f);
  packDop(0x1234,0,bytes);check(bytes[0]==0x34 && bytes[1]==0x12 && bytes[2]==5);
  packDop(0xabcd,1,bytes);check(bytes[2]==0xfa);
- Dsp64 dsp;
  for(int width:{2,3,4}) {
-  dsp.configure(width*8,width,1,true,1);
-  check(!dsp.processing());
   int32_t pcm[]={INT32_MIN,INT32_MAX,0,-1,0x12345678,-23456};
   uint8_t packed[24]{};
-  dsp.writeBlock(pcm,6,2,packed);
+  for(int i=0;i<6;i++) packPcm(pcm[i],packed+i*width,width);
   for(int i=0;i<6;i++) for(int j=0;j<width;j++)
    check(packed[i*width+j]==uint8_t(uint32_t(pcm[i])>>(8*(4-width+j))));
  }
- dsp.configure(24,2,.5,false,1);
- dsp.write(1,bytes,0);check(bytes[1]==64 && bytes[0]==0);
- dsp.write(2.1,bytes,0);check(bytes[1]==127 && bytes[0]==255);
- dsp.write(-2.1,bytes,0);check(bytes[1]==128 && bytes[0]==0);
- dsp.configure(24,2,1,true,42);
- check(dsp.dithering());
- int bins[3]{};
- for(int i=0;i<100000;i++) {
-  dsp.write(0,bytes,0);
-  int x=int16_t(bytes[0]+256*bytes[1]);check(std::abs(x)<=1);bins[x+1]++;
- }
- check(std::abs(bins[0]-12500)<500 && std::abs(bins[2]-12500)<500);
- dsp.configure(32,-4,1,true,1);check(!dsp.dithering());
- const double a=std::pow(10.,6./40),w=3.141592653589793/24,t=std::sin(w)/2,n=1+t/a;
- const double b=-2*std::cos(w)/n;
- double boosts[]={1/std::pow(a,4),.5,(1+t*a)/n,b,(1-t*a)/n,b,(1-t/a)/n,(1+t*a)/n,b,(1-t*a)/n,b,(1-t/a)/n};
- check(dsp.equalize(48000,boosts,12));
- check(!dsp.equalize(48000,boosts,12));
- for(int i=0;i<4800;i++) {
-  const double expected=.99*std::sin(i*3.141592653589793/24);
-  dsp.write(expected,bytes,0);std::memcpy(&f,bytes,4);
-  if(i>1800) check(std::abs(f-expected)<1e-6);
-  dsp.write(0,bytes,1);std::memcpy(&f,bytes,4);check(f==0);
- }
- dsp.reset();dsp.write(0,bytes,0);std::memcpy(&f,bytes,4);check(f==0);
- check(std::abs(dsp.headroomGain()-std::pow(10.,-12./20))<1e-9);
- dsp.compareDry(true);
- for(int i=0;i<1500;++i) dsp.write(.6,bytes,0);
- std::memcpy(&f,bytes,4);check(std::abs(f-.3)<1e-6);
- dsp.compareDry(false);
- boosts[6]=1;check(!dsp.equalize(48000,boosts,12));
- double off[]={1,1};check(dsp.equalize(48000,off,2));
- for(int i=0;i<1500;++i) dsp.write(0,bytes,0);
- check(!dsp.processing());
- std::puts("PASS: integer bypass, gain, clipping, TPDF distribution, cumulative EQ response and reset");
  PcmRing<1024> ring;
  PcmRing<(1u<<18)> sizedRing;
  sizedRing.sizeForStream(96000,2);check(sizedRing.capacitySamples()==96000);

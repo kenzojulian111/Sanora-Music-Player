@@ -6,7 +6,7 @@ import java.time.Instant
 
 internal enum class PathStatus {
     SOURCE_RATE_STREAM_OPENED, EXCLUSIVE_STREAM_OPENED, SHARED_STREAM_OPENED,
-    BIT_PERFECT_MIXER_REQUEST_ACCEPTED, PROCESSING_ACTIVE, STREAM_MISMATCH,
+    BIT_PERFECT_MIXER_REQUEST_ACCEPTED, STREAM_MISMATCH,
     PLATFORM_CONVERSION_SUSPECTED, UNVERIFIED_OUTPUT
 }
 internal data class Finding(
@@ -34,7 +34,7 @@ internal fun AudioSignalPathDiagnostics.report(bitrate:Long?, time:Instant = Ins
     val s = source
     val c = clientStream
     val r = platformRoute
-    val p = pipeline
+    val nativeBuffer = buffer
     val decoder = decoderLabel()
     val media = decoder == "Media3"
     val open = openBackend() != null
@@ -44,20 +44,10 @@ internal fun AudioSignalPathDiagnostics.report(bitrate:Long?, time:Instant = Ins
     val origin = when (sourceScheme) { "file" -> "Local file"; "content" -> "Content provider"; else -> "Source unavailable" }
     val bits = s?.bitsPerSample
     val payload = if (s != null && bits != null && s.channels>0 && s.sampleRate>0) s.sampleRate.toLong()*bits*s.channels/1000.0 else null
-    val sharing = c.sharingMode?.takeIf { it in listOf("Exclusive","Shared") }
-    val active = buildList {
-        if (p != null && open) {
-            if (p.taps>0) add("Sample-rate conversion")
-            if (p.filters>0) add("EQ")
-            if (p.preamp!=1.0) add("Preamp")
-            if (r.gain!=1.0) add("ReplayGain")
-            if (p.dither) add("TPDF")
-        }
-    }
-    val width = c.actualEncoding.pcmWidth()
+    val sharing = c.sharingMode?.takeIf { it in listOf("Exclusive","Exclusive (usbfs)","Shared") }
+    val width = c.actualValidBits ?: c.actualEncoding.pcmWidth()
     val reason = when {
         !open -> "UNVERIFIED · no active PCM stream reported"
-        active.isNotEmpty() -> "No · processing active"
         warning != null -> "UNVERIFIED · conflicting format reports"
         s != null && s.sampleRate > 0 && c.actualRate != s.sampleRate -> "No · rate changed"
         width != null && bits != null && width<bits -> "No · reduced precision"
@@ -78,24 +68,17 @@ internal fun AudioSignalPathDiagnostics.report(bitrate:Long?, time:Instant = Ins
             else -> decoder
         }, buildString {
             progress?.let { append(if (media) "Estimated frame " else "Frame "); append(it.actualPlaybackFrame); append(" / "); append(it.totalFrames.takeIf { n -> n>0 } ?: "unknown") }
-            if (p!=null && open && !media) {
-                append("\nRing · "+p.bufferedSamples+" / "+p.capacitySamples+" samples")
+            if (nativeBuffer!=null && open && !media) {
+                append("\nRing · "+nativeBuffer.bufferedSamples+" / "+nativeBuffer.capacitySamples+" samples")
                 append(if (c.backend == "AudioTrack") "\nAudioTrack underruns · " else "\nXRuns · ")
                 append(xrunCount ?: "unknown")
                 append("\nShort reads before EOF · $starvationCount · Decode errors · $decodeErrorCount")
             } else append("\nPCM and counters unavailable")
         }),
-        Stage("DSP", when { !open || p==null -> "Unavailable"; active.isEmpty() -> "Bypassed"; else -> active.joinToString(" · ") }, buildString {
-            if (p!=null && open) {
-                append((r.eqSlot?.let { "EQ profile $it" } ?: "EQ off")+" · "+p.filters+" filters · Preamp ×"+p.preamp)
-                append("\nReplayGain · "+(if (r.settings?.locked==true) "Locked" else r.settings?.mode ?: "unknown")+" · App gain ×"+r.gain)
-                append("\nDither "+if(p.dither) "TPDF" else "off")
-                append("\nSource → client · "+s?.sampleRate.hz()+" → "+c.actualRate.hz())
-            }
-        }),
         Stage("Output / Transport", engineName()+if (c.streamState=="Closed") " · Closed" else "", buildString {
             append("Requested · "+format(c.requestedRate,c.requestedEncoding,c.requestedChannels))
             append("\nOpened · "+format(c.actualRate,c.actualEncoding,c.actualChannels))
+            append("\nOpened valid bits · "+(width ?: "unknown"))
             if (open && c.wiredDirectProfile && warning == null) append("\nWired PCM profile available · Mixer bypass unverified")
             if (open && c.backend == "AudioTrack" && (sharing == null || r.reportedHardwareRate == null)) {
                 append("\nAudioTrack (PCM) · limited telemetry for sharing and hardware rate")
@@ -117,9 +100,8 @@ internal fun AudioSignalPathDiagnostics.report(bitrate:Long?, time:Instant = Ins
     if(open) {
         if (c.actualRate==s?.sampleRate) record(PathStatus.SOURCE_RATE_STREAM_OPENED,"Source rate opened",c.actualRate.hz(),"Stream API")
         if (c.requestedRate!=null && c.requestedRate!=c.actualRate) record(PathStatus.STREAM_MISMATCH,"Opened "+c.actualRate.hz(),"requested "+c.requestedRate.hz(),"Stream API", action="Review output attempts")
-        if (sharing!=null) record(if(sharing=="Exclusive") PathStatus.EXCLUSIVE_STREAM_OPENED else PathStatus.SHARED_STREAM_OPENED, sharing,"requested "+(c.requestedSharingMode ?: "unknown"),"Stream API")
+        if (sharing!=null) record(if(sharing=="Shared") PathStatus.SHARED_STREAM_OPENED else PathStatus.EXCLUSIVE_STREAM_OPENED, sharing,"requested "+(c.requestedSharingMode ?: "unknown"),"Stream API")
         if (mixer?.accepted==true) record(PathStatus.BIT_PERFECT_MIXER_REQUEST_ACCEPTED,"Mixer request accepted","readback "+(mixer.readBackMatches ?: "unknown"),"AudioManager")
-        if(active.isNotEmpty()) record(PathStatus.PROCESSING_ACTIVE,active.joinToString(),"bypass","Native renderer")
         if (warning != null) record(PathStatus.PLATFORM_CONVERSION_SUSPECTED, warning, "Opened PCM", "Android device report", false, "Check the active device format")
         else if ((r.reportedHardwareRate ?: 0)>0 && r.reportedHardwareRate!=c.actualRate) record(PathStatus.PLATFORM_CONVERSION_SUSPECTED,"Reported "+r.reportedHardwareRate.hz(),"client "+c.actualRate.hz(),"Platform report",false,"Conversion stage unknown")
     }

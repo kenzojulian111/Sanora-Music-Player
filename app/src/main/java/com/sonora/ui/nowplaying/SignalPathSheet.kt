@@ -131,12 +131,7 @@ private fun SonoraTokensUnverified() = com.sonora.ui.theme.SonoraTokens.Unverifi
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SignalPathSheet(signal: AudioSignalPathDiagnostics, onBackend: (OutputBackend) -> Unit, bitrate: Long? = null, onDismiss: () -> Unit) {
-    val studio = remember { mutableStateOf(false) }
     var rawTab by remember { mutableIntStateOf(0) }
-    if(studio.value) {
-        SquigEqualizerSheet(signal) { studio.value=false }
-        return
-    }
     GlassModalSheet(onDismiss, showHandle = false) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(.86f).padding(horizontal = 22.dp, vertical = 8.dp)
             .padding(horizontal = 18.dp, vertical = 12.dp),
@@ -199,7 +194,7 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, onBackend: (OutputBacken
             DeviceCapabilitiesCard(signal.platformRoute.profile?.takeIf { it.deviceId == signal.routeId() })
             UsbAudioCard()
             report.stages.forEachIndexed { i, stage ->
-                SignalStage("0"+(i+1), stage.label, stage.title, stage.facts)
+                SignalStage("0"+(i+1), stage.label, stage.title, stage.facts, i == report.stages.lastIndex)
             }
             GlassSurface {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -214,7 +209,6 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, onBackend: (OutputBacken
             val routeLabel = if (signal.routeIsCandidate()) "Candidate route ID" else "Route ID"
             Text("$routeLabel "+(signal.routeId() ?: "unknown")+" / Session "+(stream.sessionId ?: "unknown"), style=captionStyle)
             signal.displayWarning()?.let { Text(it, style = captionStyle, color = MaterialTheme.colorScheme.error) }
-            OutlinedButton({ studio.value=true }) { Text("EQ Advanced") }
             ExportSignal { PlaybackRuntime.diagnostics.value.report(bitrate) }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Native output backend", style = paramStrong)
@@ -228,7 +222,7 @@ fun SignalPathSheet(signal: AudioSignalPathDiagnostics, onBackend: (OutputBacken
                 }
                 if (expanded.value) {
                     Text("Follow Source · ${trace.phase.name.lowercase().replace('_', ' ')}", style = paramStrong)
-                    if (signal.pipeline != null) Text(redactSensitive(signal.detail), style = captionStyle)
+                    if (signal.buffer != null) Text(redactSensitive(signal.detail), style = captionStyle)
                     for (attempt in trace.attempts) {
                         Text(redactSensitive(attempt.description()), style = captionStyle)
                     }
@@ -274,19 +268,9 @@ private fun DeviceOutputOptions(s: DeviceSettings, failed: Boolean) {
     }
     Text(if (s.mixerFree) stringResource(R.string.exclusive_help)
         else stringResource(R.string.mixer_help), style = captionStyle)
-    Text(if (s.bitPerfectMode) stringResource(R.string.precision_help)
-        else stringResource(R.string.compatibility_help), style = captionStyle)
+    if (!s.bitPerfectMode) Text(stringResource(R.string.compatibility_help), style = captionStyle)
     if (s.locked && failed) {
         Text(stringResource(R.string.bit_failed))
-    }
-    Row {
-        Text("TPDF dither on bit-depth reduction", Modifier.weight(1f))
-        Switch(s.dither && !s.locked, { save { copy(dither = it) } }, enabled = enabled && !s.locked)
-    }
-    Row {
-        ReplayGainMode.entries.forEach { mode ->
-            FilterChip(s.mode == mode, { save { copy(mode = mode) } }, label = { Text(mode.name) }, enabled = enabled && !s.locked)
-        }
     }
 }
 
@@ -523,7 +507,7 @@ private fun FidelityCard(estimate: FidelityEstimate) {
 }
 
 @Composable
-private fun SignalStage(number: String, label: String, title: String, detail: String) {
+private fun SignalStage(number: String, label: String, title: String, detail: String, last: Boolean) {
     val reduced = com.sonora.ui.theme.LocalReducedEffects.current
     val reveal = remember { androidx.compose.animation.core.Animatable(if (reduced) 1f else 0f) }
     androidx.compose.runtime.LaunchedEffect(reduced) {
@@ -537,7 +521,7 @@ private fun SignalStage(number: String, label: String, title: String, detail: St
             Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary.copy(alpha=.13f)) {
                 Text(number, Modifier.padding(10.dp), color=MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
             }
-            if (number != "04") Box(Modifier.width(1.dp).weight(1f).graphicsLayer {
+            if (!last) Box(Modifier.width(1.dp).weight(1f).graphicsLayer {
                 transformOrigin = androidx.compose.ui.graphics.TransformOrigin(.5f, 0f)
                 scaleY = (2f * reveal.value - 1f).coerceAtLeast(0f)
             }.background(MaterialTheme.colorScheme.primary.copy(alpha=.4f)))

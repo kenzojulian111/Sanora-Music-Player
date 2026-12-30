@@ -18,7 +18,7 @@ class NativeSnapshotTest {
             state.ordinal.toLong(), 96_000, 24, 2, 2_880_000, frame, submitted,
             positionMs, 30_000, generation, if (direct) 0 else 96_000, if (direct) 0 else 2,
             12, 7, 0, 0, 0, 48_000, 2, 1, 0, if (direct) 1 else 0, 0, rate, encoding,
-            128, 2048, 320, 1, 1, 0, 1000000, 860, 93,
+            128, 2048,
         ),
         arrayOf("source PCM", "Started", "I32", "Exclusive", "None", "I32"),
     )
@@ -26,7 +26,7 @@ class NativeSnapshotTest {
     @Test fun sourceRateSurvivesBothBackendsAndAnIndependentHardwareRate() {
         for (direct in listOf(false, true)) {
             val snapshot = snapshot(direct = direct)
-            assertEquals(NativePipeline(128,2048,320,1,true,0,1.0,8.6,93),snapshot.pipeline)
+            assertEquals(NativeBufferDiagnostics(128,2048),snapshot.buffer)
             assertEquals(96_000, snapshot.source.sampleRate)
             assertEquals(30_000L, snapshot.source.durationMs)
             assertEquals(96_000, snapshot.client.requestedRate)

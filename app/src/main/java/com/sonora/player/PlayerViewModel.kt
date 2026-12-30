@@ -491,7 +491,6 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
    putBoolean("forceMedia3Fallback",value.forceMedia3Fallback)
    .putBoolean("gaplessPreopen",value.gaplessPreopen)
    .putBoolean("pauseOnHeadsetDisconnect",value.pauseOnHeadsetDisconnect)
-   .putBoolean("showReplayGainInfo",value.showReplayGainInfo)
    .putString("playerTheme",value.playerTheme.name)
    .putBoolean("reducedEffects",value.reducedEffects)
    .putBoolean("dynamicArtworkTint",value.dynamicArtworkTint)
@@ -512,7 +511,6 @@ class PlayerViewModel(application: Application): AndroidViewModel(application) {
   forceMedia3Fallback=preferenceStore.getBoolean("forceMedia3Fallback",false),
   gaplessPreopen=preferenceStore.getBoolean("gaplessPreopen",true),
   pauseOnHeadsetDisconnect=preferenceStore.getBoolean("pauseOnHeadsetDisconnect",true),
-  showReplayGainInfo=preferenceStore.getBoolean("showReplayGainInfo",false),
   playerTheme=preferenceStore.getString("playerTheme",null).let { saved ->
    if (saved.equals("Reel", ignoreCase = true)) PlayerTheme.Cassette
    else PlayerTheme.entries.find { it.name.equals(saved, ignoreCase = true) } ?: PlayerTheme.Vinyl

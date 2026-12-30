@@ -1,5 +1,5 @@
 #include <jni.h>
-#include "dsp_engine_64.h"
+#include "pcm_packer.h"
 #include "decoder_core.h"
 #include "usb_iso_out.h"
 #include <oboe/Oboe.h>
@@ -8,6 +8,7 @@
 #include <memory>
 #include <sstream>
 #include <cstring>
+#include <cstdlib>
 
 class OutputErrors final : public oboe::AudioStreamErrorCallback {
 public:
@@ -43,13 +44,12 @@ public:
   core.close(); // Bound buffer remains owned until managed feeder joins before replacement.
  }
  void fail(const std::string& reason) {lastError=reason;close();core.state=DecoderCore::Error;}
- double gain=1;
- Dsp64 dsp;
  // No sample-rate conversion exists in this engine: frames always leave at
- // the decoded source rate, then pass through DSP (or not) and are packed.
+ // the decoded source rate and are packed without changing sample values.
  int render(uint8_t* dst,int frames) {
   const auto n=core.readRingPcm(directScratch.data(),frames);
-  dsp.writeBlock(directScratch.data(),n*core.channels,core.channels,dst);
+  const int step=std::abs(width);
+  for(uint32_t i=0;i<n*core.channels;++i) packPcm(directScratch[i],dst+i*step,width);
   return n;
  }
  std::atomic<uint32_t> longestUs{0},overBudget{0},callbacks{0};
@@ -70,7 +70,7 @@ public:
   const bool wasPlaying=core.state==DecoderCore::Playing || core.state==DecoderCore::Draining;
   if(wasPlaying && pause()!=0) return DecoderCore::OutputError;
   if(stream && stream->getState()!=oboe::StreamState::Open) {auto r=stream->requestFlush();waitStable();if(r!=oboe::Result::OK) {fail("PCM seek flush failed");return DecoderCore::OutputError;}}
-  dsp.reset();const int result=core.pcmSeek(static_cast<uint64_t>(target<0?0:target));
+  const int result=core.pcmSeek(static_cast<uint64_t>(target<0?0:target));
   if(result) {fail("PCM seek failed");return result;}
   hardwareBase=stream?stream->getFramesRead():0;directHead.reset();
   usbBase=usb?usb->framesReaped.load():0;
@@ -102,8 +102,7 @@ public:
   usb->stop();
   usb.reset();
  }
- oboe::Result configure(int encoding,int rate,bool oboeOutput,bool forceShared,bool requestLowLatency,double level,bool dither) {
-  if(!std::isfinite(level) || level<0) return oboe::Result::ErrorIllegalArgument;
+ oboe::Result configure(int encoding,int rate,bool oboeOutput,bool forceShared,bool requestLowLatency) {
   if(!canRenderRate(core.rate,rate)) return oboe::Result::ErrorInvalidRate;
   if(encoding!=2 && encoding!=4 && encoding!=21 && encoding!=22) return oboe::Result::ErrorInvalidFormat;
   if(stream) {
@@ -118,8 +117,6 @@ public:
   direct=!oboeOutput;shared=forceShared;lowLatency=requestLowLatency && core.rate<=48000 && core.bits<24;
   outputRate=rate;directHead.reset();
   width=encoding==2?2:encoding==21?3:encoding==4?-4:4;
-  gain=level;
-  dsp.configure(core.bits,width,gain,dither,static_cast<uint32_t>(std::chrono::steady_clock::now().time_since_epoch().count()),rate);
   if(direct) return oboe::Result::OK;
   const auto format=encoding==2?oboe::AudioFormat::I16:encoding==21?oboe::AudioFormat::I24:encoding==4?oboe::AudioFormat::Float:oboe::AudioFormat::I32;
 
@@ -189,7 +186,7 @@ public:
   const bool wasPlaying=core.state==DecoderCore::Playing || core.state==DecoderCore::Draining;
   if(wasPlaying && pause()!=0) return DecoderCore::OutputError;
   if(stream && stream->getState()!=oboe::StreamState::Open) {auto r=stream->requestFlush();waitStable();if(r!=oboe::Result::OK) {fail(oboe::convertToText(r));return DecoderCore::OutputError;}}
-  dsp.reset();result=core.seek(target);
+  result=core.seek(target);
   if(result) {fail("FLAC seek failed");return result;}
   hardwareBase=stream?stream->getFramesRead():0;directHead.reset();
   usbBase=usb?usb->framesReaped.load():0;
@@ -220,7 +217,6 @@ public:
   s<<"\nPOSITION: seekBaseFrame="<<core.base<<" ringSubmittedFrames="<<core.submittedForTrack()<<" actualPlaybackFrame="<<core.actual
    <<" positionMs="<<(core.rate?core.actual*1000/core.rate:0)<<" durationMs="<<(core.rate?core.total*1000/core.rate:0)<<" seekGeneration="<<core.generation;
   s<<"\nPCM: signed I32 left-aligned source rate (no sample-rate conversion)";
-  if(requestedEncoding) s<<" TPDF="<<dsp.dithering()<<" gain="<<gain;
   s<<" ringSamples="<<core.ring.available()<<"/"<<core.ring.capacitySamples();
   if(!direct) s<<"\nAAudio callbacks="<<callbacks.load()<<" peakUs="<<longestUs.load()<<" overBudget="<<overBudget.load();
   if(direct) s<<"\nOUTPUT: Direct PCM; Oboe unopened";
@@ -241,26 +237,9 @@ public:
 static Engine engine;
 static std::mutex control;
 #define JNI_FN(name) Java_com_sonora_core_audio_NativeEngine_##name
-extern "C" JNIEXPORT jboolean JNICALL JNI_FN(setEq)(JNIEnv* env,jobject,jint rate,jdoubleArray packet) {
+extern "C" JNIEXPORT jint JNICALL JNI_FN(configureOutput)(JNIEnv*,jobject,jint enc,jint rate,jboolean useOboe,jboolean shared,jboolean low) {
  std::lock_guard<std::mutex> l(control);
- if(!packet || rate<=0 || static_cast<unsigned>(rate)!=engine.outputRate) return false;
- const auto n=env->GetArrayLength(packet);
- if(n>77) return false;
- double data[77];
- env->GetDoubleArrayRegion(packet,0,n,data);
- return !env->ExceptionCheck() && engine.dsp.equalize(rate,data,n);
-}
-extern "C" JNIEXPORT void JNICALL JNI_FN(compareEq)(JNIEnv*,jobject,jboolean held) {
- engine.dsp.compareDry(held);
-}
-// Reads the active DSP bank only (equalize writes the inactive one), so no
-// control lock is needed; used for honest bit-perfect reporting.
-extern "C" JNIEXPORT jboolean JNICALL JNI_FN(dspProcessing)(JNIEnv*,jobject) {
- return engine.dsp.processing();
-}
-extern "C" JNIEXPORT jint JNICALL JNI_FN(configureOutput)(JNIEnv*,jobject,jint enc,jint rate,jboolean useOboe,jboolean shared,jboolean low,jdouble gain,jboolean dither) {
- std::lock_guard<std::mutex> l(control);
- const auto result=engine.configure(enc,rate,useOboe,shared,low,gain,dither);
+ const auto result=engine.configure(enc,rate,useOboe,shared,low);
  if(result!=oboe::Result::OK) return static_cast<int>(result);
  return useOboe?engine.resume(true):0;
 }
@@ -354,9 +333,7 @@ extern "C" JNIEXPORT jobject JNICALL JNI_FN(nativeSnapshot)(JNIEnv* env,jobject)
   c.starvation.load(),c.failed.load()?1:0,stream?stream->getHardwareSampleRate():0,
   stream?stream->getHardwareChannelCount():0,c.canSeek()==DecoderCore::Ok?1:0,engine.shared?1:0,engine.direct?1:0,engine.lowLatency?1:0,
   engine.requestedEncoding?engine.outputRate:0,engine.requestedEncoding,
-  c.ring.available(),c.ring.capacitySamples(),0,0,
-  engine.requestedEncoding && engine.dsp.dithering()?1:0,engine.dsp.filterCount(),
-  static_cast<jlong>(engine.dsp.headroomGain()*1000000),860,93
+  c.ring.available(),c.ring.capacitySamples()
  };
  const char* strings[]={detail.c_str(),stream?oboe::convertToText(stream->getState()):"",
   stream?oboe::convertToText(stream->getFormat()):"",

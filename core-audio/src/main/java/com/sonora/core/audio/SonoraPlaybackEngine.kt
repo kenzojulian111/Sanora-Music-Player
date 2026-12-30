@@ -62,9 +62,8 @@ data class PlatformRouteInfo(
     val reportedHardwareFormat: String? = null,
     val physicalEndpointVerified: Boolean = false,
     val reportedHardwareChannels: Int? = null,
-    val tier:Int?=null, val bitPerfect:Boolean=false, val candidateName:String?=null, val settings:DeviceSettings?=null, val gain:Double=1.0,
+    val tier:Int?=null, val bitPerfect:Boolean=false, val candidateName:String?=null, val settings:DeviceSettings?=null,
     val profile: HardwareProfile? = null,
-    val eqSlot:Int? = null,
 )
 
 /** Native counters use source frames per channel. Submitted includes buffered, unplayed PCM.
@@ -81,9 +80,8 @@ data class PlaybackProgress(
     val isSeekable: Boolean = false,
 )
 
-data class NativePipeline(
-    val bufferedSamples:Int, val capacitySamples:Int, val taps:Int, val phases:Int,
-    val dither:Boolean, val filters:Int, val preamp:Double, val beta:Double, val cutoffPercent:Int,
+data class NativeBufferDiagnostics(
+    val bufferedSamples:Int, val capacitySamples:Int,
 )
 
 data class AudioSignalPathDiagnostics(
@@ -97,7 +95,7 @@ data class AudioSignalPathDiagnostics(
     val detail: String = "",
     val negotiation: NegotiationTrace? = null,
     val progress: PlaybackProgress? = null,
-    val pipeline: NativePipeline? = null,
+    val buffer: NativeBufferDiagnostics? = null,
     val sourceScheme: String? = null,
 )
 

@@ -9,13 +9,10 @@ internal object NativeEngine {
    android.util.Log.w("SonoraNative", "sonora_native failed to load: $t"); false
   }
  }
- external fun setEq(rate:Int,packet:DoubleArray):Boolean
- external fun compareEq(held:Boolean)
- external fun dspProcessing():Boolean
  external fun nativeSnapshot(): NativeSnapshot
  external fun nativeSetNextTrack(fd: Int): Int
  external fun nativeCancelNext(): Boolean
- external fun configureOutput(encoding:Int, rate:Int, oboe:Boolean, shared:Boolean, lowLatency:Boolean,gain:Double,dither:Boolean):Int
+ external fun configureOutput(encoding:Int, rate:Int, oboe:Boolean, shared:Boolean, lowLatency:Boolean):Int
  external fun openDirect(fd: Int): Boolean
     external fun openPcm(rate: Int, channels: Int, totalFrames: Long): Boolean
     external fun prefillPcm(targetMs: Int)

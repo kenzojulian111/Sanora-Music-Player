@@ -5,7 +5,6 @@
     <string name="service_summary">账号与音乐插件</string>
     <string name="output_summary">设备与原生音频后端</string>
     <string name="bit_summary">保留原始采样率和精度</string>
-    <string name="eq_summary">参数均衡器</string>
     <string name="pipeline_summary">信号路径与设备能力</string>
     <string name="playback_summary">Shuffle、无缝播放与耳机</string>
     <string name="library_summary">音乐文件夹与扫描</string>
@@ -25,7 +24,6 @@
     <string name="random_shuffle">随机排列接下来的本地曲目。</string>
     <string name="gapless_help">在曲目结束前准备下一个兼容的原生音频流。</string>
     <string name="disconnect_help">耳机或输出设备断开时暂停播放。</string>
-    <string name="gain_help">在 Now Playing 中显示曲目和专辑标签中的增益值。</string>
     <string name="folder_help">移除文件夹后，音频文件仍保留在设备上。</string>
     <string name="scanning">正在扫描本地音乐…</string>
     <string name="download_help">以原始 OPUS 或 AAC 格式保存 YouTube Music 音频。</string>
@@ -65,7 +63,6 @@
     <string name="signal_help">从解码器到输出的实时信号路径</string>
     <string name="exclusive_help">仅限原生 FLAC。需要独占输出或已确认支持 Bit-Perfect 的 USB。两者均不可用时将停止播放。</string>
     <string name="mixer_help">独占或 Bit-Perfect 输出不可用时，允许使用 Android 共享混音器。</string>
-    <string name="precision_help">仅使用原始采样率和精度。EQ、ReplayGain 和抖动已关闭。请用设备调节音量。Android 仍可能重采样。</string>
     <string name="compatibility_help">优先使用源采样率。为兼容设备，可能会降低精度。</string>
     <string name="bit_failed">无法开启 Bit-Perfect 输出。请尝试其他设备或关闭 Bit-Perfect Mode。</string>
     <string name="backend_auto">播放原生 FLAC 时，Auto 先尝试 AAudio (Oboe)，若路径支持则再尝试 AudioTrack (PCM)。</string>

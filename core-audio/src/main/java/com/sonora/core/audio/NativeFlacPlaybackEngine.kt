@@ -58,13 +58,9 @@ class NativeFlacPlaybackEngine(
     private var plan:StreamPlan?=null
     private lateinit var settings:DeviceSettings
     private var sourceScheme:String? = null
-    private var gain=1.0
     private lateinit var profile:HardwareProfile
     private var route=PlatformRouteInfo()
     private var generation = 0L
-    private val eqProfiles = EqProfiles(this.context)
-    private var eqRevision = -1L
-    private var eqSlot:Int? = null
     private var activeDeviceId: Int? = null
     private val transportRevision = AtomicLong()
     private var source: SourceStreamInfo? = null
@@ -141,7 +137,6 @@ class NativeFlacPlaybackEngine(
                 transportRevision.incrementAndGet()
                 generation = generations.incrementAndGet()
                 activeDeviceId = null
-                eqSlot = null
                 sourceScheme = uri.scheme
                 descriptor(uri).use { fd ->
                     check(NativeEngine.openDirect(fd.fd)) { NativeEngine.report() }
@@ -152,9 +147,6 @@ class NativeFlacPlaybackEngine(
                     negotiation = NegotiationTrace(generation, RoutePhase.ROUTE_DETECTED))
                 profile=HardwareAudioProfiler.inspect(audio)
                 settings=DeviceAudioProfileStore(context).load(profile)
-                gain=if(settings.locked || settings.mode==ReplayGainMode.Off) 1.0 else try {
-                    settings.gain(metadata(uri).tags)
-                } catch (e: CancellationException) { throw e } catch (_: Exception) { 1.0 }
                 signal.value = signal.value.copy(negotiation = NegotiationTrace(generation, RoutePhase.CAPABILITIES_READ))
                 opened = true
                 refresh()
@@ -181,7 +173,6 @@ class NativeFlacPlaybackEngine(
                     return@runCatching requireNotNull(source)
                 }
                 check(nextUri == null)
-                check(settings.locked || settings.mode==ReplayGainMode.Off) { "Reopen to update ReplayGain" }
                 val metadata = metadata(uri).source
                 check(metadata.sampleRate == source?.sampleRate && metadata.channels == source?.channels && metadata.bitsPerSample == source?.bitsPerSample) {
                     "Format change requires endpoint reconfiguration"
@@ -227,7 +218,7 @@ class NativeFlacPlaybackEngine(
             if (revision != transportRevision.get()) throw CancellationException("Output superseded")
             Log.i("SonoraNative", "Opening backend=" + candidate.backend + " rate=" + candidate.rate + " encoding=" + candidate.encoding + " candidateDevice=" + profile.deviceId + " shared=" + shared)
             val oboe = candidate.backend == OutputBackend.AAudio
-            checkNativeOpen(NativeEngine.configureOutput(candidate.encoding, candidate.rate, oboe, shared, fast, gain, settings.dither && !settings.locked), oboe && !shared)
+            checkNativeOpen(NativeEngine.configureOutput(candidate.encoding, candidate.rate, oboe, shared, fast), oboe && !shared)
             try {
                 if (oboe) {
                     val snapshot = NativeEngine.nativeSnapshot()
@@ -268,7 +259,7 @@ class NativeFlacPlaybackEngine(
                     }
                 }
             }
-            direct = createPcmOutput(candidate, audio, gain, settings.dither && !settings.locked, finished)
+            direct = createPcmOutput(candidate, audio, finished)
             direct!!.start(candidate,profile.deviceId,profile.framesPerBurst,record)
     }
     override fun play() {
@@ -380,24 +371,12 @@ class NativeFlacPlaybackEngine(
             else -> ClientStreamInfo()
         }
         if (client.routedDeviceId != activeDeviceId) {
-            eqRevision = -1L
             activeDeviceId = client.routedDeviceId
             profile = HardwareAudioProfiler.inspect(audio, activeDeviceId)
             route = audio.routeInfo()
         }
-        val revision = EqProfiles.revision.get()
-        val rate = client.actualRate
-        if (rate != null && revision != eqRevision) {
-            val selected = profile.eqRoute?.takeUnless { settings.locked }?.let { eqProfiles.load(it) }?.takeIf { it.enabled }
-            val packet = selected?.eq?.prepare(rate)?.packet() ?: doubleArrayOf(1.0,1.0)
-            if ((selected == null && eqSlot == null) || NativeEngine.setEq(rate,packet)) {
-                eqRevision = revision
-                eqSlot = selected?.slot
-            }
-        }
         val route = route.copy(
-            eqSlot=eqSlot,
-            tier=plan?.tier,bitPerfect=direct?.perfect==true, candidateName=profile.displayName,settings=settings,gain=gain,
+            tier=plan?.tier,bitPerfect=direct?.perfect==true, candidateName=profile.displayName,settings=settings,
             profile=profile,
             reportedHardwareRate = snapshot.hardwareRate,
             reportedHardwareFormat = snapshot.hardwareFormat,
@@ -416,7 +395,7 @@ class NativeFlacPlaybackEngine(
             direct?.underruns ?: snapshot.xrunCount, snapshot.starvationCount, snapshot.decodeErrorCount,
             signal.value.fallbackReason,
             snapshot.detail + (direct?.let { "\n" + it.diagnosticsText } ?: ""),
-            signal.value.negotiation, snapshot.progress, snapshot.pipeline, sourceScheme,
+            signal.value.negotiation, snapshot.progress, snapshot.buffer, sourceScheme,
         )
         state.value = snapshot.state
         if (state.value in listOf(EngineState.Stopped, EngineState.Error)) release(state.value == EngineState.Error)

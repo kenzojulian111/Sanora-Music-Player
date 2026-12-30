@@ -7,7 +7,6 @@
     <string name="service_summary">Accounts &amp; music addons</string>
     <string name="output_summary">Device &amp; native backend</string>
     <string name="bit_summary">Keep source rate and precision</string>
-    <string name="eq_summary">Parametric equalizer</string>
     <string name="pipeline_summary">Signal path &amp; device capabilities</string>
     <string name="playback_summary">Shuffle, gapless &amp; headphones</string>
     <string name="library_summary">Music folders &amp; scans</string>
@@ -27,7 +26,6 @@
     <string name="random_shuffle">Shuffles upcoming local tracks in a random order.</string>
     <string name="gapless_help">Prepare the next compatible native stream before the current track ends</string>
     <string name="disconnect_help">Pause when headphones or output disconnect</string>
-    <string name="gain_help">Show embedded track and album gain values in Now Playing</string>
     <string name="folder_help">Removing a folder keeps its audio files on the device.</string>
     <string name="scanning">Scanning local music…</string>
     <string name="download_help">Save YouTube Music audio as the original OPUS or AAC stream.</string>
@@ -67,7 +65,6 @@
     <string name="signal_help">Live signal path, decoder to output</string>
     <string name="exclusive_help">Native FLAC only. Require exclusive output or confirmed bit-perfect USB. Playback stops if neither is available.</string>
     <string name="mixer_help">Allow Android’s shared mixer when exclusive or bit-perfect output is unavailable.</string>
-    <string name="precision_help">Original rate and precision only. EQ, ReplayGain and dither are off. Use device volume. Android may still resample.</string>
     <string name="compatibility_help">Prefer the source rate. Reduced precision may be used for compatibility.</string>
     <string name="bit_failed">Could not open Bit-Perfect Mode output. Try another device or turn off Bit-Perfect Mode for compatibility.</string>
     <string name="backend_auto">Auto tries AAudio (Oboe) first for native FLAC, then AudioTrack (PCM) if the route permits.</string>

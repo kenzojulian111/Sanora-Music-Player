@@ -649,7 +649,7 @@ fun SonoraAppScaffold(
             theme = appSettings.playerTheme, onTheme = { onAppSettings(appSettings.copy(playerTheme = it)) },
             dynamicArtworkTint = appSettings.dynamicArtworkTint,
             showTechnicalSpecs = appSettings.showTechnicalSpecs,
-            showReplayGainInfo = appSettings.showReplayGainInfo, thumbnail = thumbnail,
+            thumbnail = thumbnail,
             positionMs = { playbackState.value.positionMs },
             offlineShuffleMode = appSettings.offlineShuffleMode,
             lyricIdentity = lyricIdentity,

@@ -24,7 +24,6 @@ data class HardwareProfile(
     val isSink: Boolean = deviceId > 0, val isSource: Boolean = false,
     val observedAtMs: Long = 0, val mediaPolicyMatch: Boolean = false,
     val confidence: RouteConfidence = if (isSink) RouteConfidence.CANDIDATE else RouteConfidence.UNKNOWN,
-    val eqEndpoint:String = "port-$deviceId",
     val mixerModes: List<MixerMode> = emptyList(), val mixerStatus: MixerStatus = MixerStatus.NOT_APPLICABLE,
 ) {
     val connected get() = isSink && deviceId > 0
@@ -135,11 +134,6 @@ object HardwareAudioProfiler {
             directModes = directModes, deviceType = d?.type ?: TYPE_UNKNOWN, productName = d?.name.orEmpty(),
             isSink = d?.isSink == true, isSource = d?.isSource == true,
             observedAtMs = SystemClock.elapsedRealtime(), mediaPolicyMatch = policyMatch,
-            eqEndpoint = when {
-                d?.type in listOf(TYPE_BUILTIN_SPEAKER,TYPE_BUILTIN_EARPIECE,TYPE_WIRED_HEADPHONES,TYPE_WIRED_HEADSET,TYPE_LINE_ANALOG,TYPE_AUX_LINE) -> "jack"
-                Build.VERSION.SDK_INT >= 28 && !device?.address.isNullOrBlank() -> java.util.UUID.nameUUIDFromBytes(device.address.toByteArray()).toString()
-                else -> "port-$routed"
-            },
             confidence = when {
                 d == null -> RouteConfidence.UNKNOWN
                 d.id == routed -> RouteConfidence.ROUTED

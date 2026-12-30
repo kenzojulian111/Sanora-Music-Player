@@ -24,8 +24,7 @@ internal class NativeSnapshot(values: LongArray, text: Array<String>) {
     val hardwareChannels = values[18].positive()
     val hardwareFormat = text[5].known()
     val detail = text[0]
-    val pipeline = NativePipeline(values[25].toInt(), values[26].toInt(), values[27].toInt(), values[28].toInt(),
-        values[29] == 1L, values[30].toInt(), values[31]/1e6, values[32]/100.0, values[33].toInt())
+    val buffer = NativeBufferDiagnostics(values[25].toInt(), values[26].toInt())
 
     private fun Long.positive() = takeIf { it > 0 }?.toInt()
     private fun String.known() = takeUnless { it.isEmpty() || it == "none" || it == "Unspecified" }

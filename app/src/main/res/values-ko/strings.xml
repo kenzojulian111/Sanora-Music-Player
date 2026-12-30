@@ -5,7 +5,6 @@
     <string name="service_summary">계정 및 음악 부가 기능</string>
     <string name="output_summary">기기 및 네이티브 백엔드</string>
     <string name="bit_summary">원본 샘플 레이트와 정밀도 유지</string>
-    <string name="eq_summary">파라메트릭 EQ</string>
     <string name="pipeline_summary">신호 경로 및 기기 성능</string>
     <string name="playback_summary">Shuffle, 끊김 없는 재생 및 헤드폰</string>
     <string name="library_summary">음악 폴더 및 스캔</string>
@@ -25,7 +24,6 @@
     <string name="random_shuffle">다음 로컬 곡을 무작위로 섞어요.</string>
     <string name="gapless_help">곡이 끝나기 전에 호환되는 다음 네이티브 스트림을 준비해요.</string>
     <string name="disconnect_help">헤드폰이나 출력 기기 연결이 끊기면 일시 정지해요.</string>
-    <string name="gain_help">Now Playing에 곡과 앨범 태그의 게인 값을 표시해요.</string>
     <string name="folder_help">폴더를 목록에서 제거해도 기기의 오디오 파일은 남아요.</string>
     <string name="scanning">로컬 음악 스캔 중…</string>
     <string name="download_help">YouTube Music 오디오를 원본 OPUS 또는 AAC로 저장해요.</string>
@@ -65,7 +63,6 @@
     <string name="signal_help">디코더부터 출력까지의 실시간 신호 경로</string>
     <string name="exclusive_help">네이티브 FLAC 전용이에요. 독점 출력 또는 Bit-Perfect가 확인된 USB가 필요해요. 둘 다 없으면 재생이 중단돼요.</string>
     <string name="mixer_help">독점 출력이나 Bit-Perfect를 사용할 수 없으면 Android 공유 믹서를 허용해요.</string>
-    <string name="precision_help">원본 레이트와 정밀도만 사용하고 EQ, ReplayGain, 디더를 꺼요. 기기에서 음량을 조절하세요. Android에서 리샘플링할 수 있어요.</string>
     <string name="compatibility_help">원본 레이트를 우선해요. 호환성을 위해 정밀도를 낮출 수 있어요.</string>
     <string name="bit_failed">Bit-Perfect 출력을 열 수 없어요. 다른 기기를 사용하거나 Bit-Perfect Mode를 끄세요.</string>
     <string name="backend_auto">Auto는 네이티브 FLAC에 AAudio (Oboe)를 먼저 시도하고 경로가 지원하면 AudioTrack (PCM)을 시도해요.</string>

@@ -23,11 +23,9 @@ fun AudioSignalPathDiagnostics.bitPerfectEvidence(): BitPerfectEvidence {
     val precision = source?.bitsPerSample?.takeIf { it > 0 } ?: return BitPerfectEvidence.UNVERIFIED
     val width = client.actualValidBits ?: client.actualEncoding.pcmWidth() ?: return BitPerfectEvidence.UNVERIFIED
     if (width < precision || (hardware != null && hardware != sourceRate) ||
-        route.settings?.bitPerfectMode != true || route.gain != 1.0 || route.eqSlot != null || decoderLabel() != "Native FLAC") {
+        route.settings?.bitPerfectMode != true || decoderLabel() != "Native FLAC" || buffer == null) {
         return BitPerfectEvidence.UNVERIFIED
     }
-    val dsp = pipeline ?: return BitPerfectEvidence.UNVERIFIED
-    if (dsp.filters != 0 || dsp.preamp != 1.0 || dsp.dither || dsp.taps > 0) return BitPerfectEvidence.UNVERIFIED
     return when {
         client.sharingMode == "Exclusive" || route.bitPerfect -> BitPerfectEvidence.SOFTWARE_VERIFIED
         hardware == client.actualRate -> BitPerfectEvidence.SYSTEM_REPORTED
@@ -154,7 +152,7 @@ internal fun AudioSignalPathDiagnostics.decoderLabel(): String {
         clientStream.backend.contains("Media3", true) -> "Media3"
         mime == "audio/x-dsf" || mime == "audio/x-dff" -> "DSD (DoP)"
         mime == "audio/flac" || mime == "audio/x-flac" || mime == "application/flac" -> "Native FLAC"
-        pipeline != null && !mime.isNullOrBlank() -> "MediaCodec PCM bridge"
+        buffer != null && !mime.isNullOrBlank() -> "MediaCodec PCM bridge"
         else -> "Unavailable"
     }
 }
@@ -200,14 +198,13 @@ internal fun AudioSignalPathDiagnostics.fidelityScore(): FidelityEstimate {
     val s = source
     val c = clientStream
     val r = platformRoute
-    val p = pipeline
     val open = openBackend() != null
     if (!open) return FidelityEstimate(null, "No active stream", "Unverified", emptyList())
     val deductions = mutableListOf<Pair<String, Int>>()
     fun deduct(reason: String, cost: Int) { deductions += reason to cost }
     val srcRate = s?.sampleRate?.takeIf { it > 0 }
     val bits = s?.bitsPerSample?.takeIf { it > 0 }
-    val width = c.actualEncoding.pcmWidth()
+    val width = c.actualValidBits ?: c.actualEncoding.pcmWidth()
     val media = c.backend.contains("Media3", true)
     val mime = s?.mimeType?.lowercase().orEmpty()
     val lossy = listOf("mpeg", "mp4a", "aac", "opus", "ogg", "vorbis").any { it in mime }
@@ -216,7 +213,6 @@ internal fun AudioSignalPathDiagnostics.fidelityScore(): FidelityEstimate {
     if (srcRate != null && c.actualRate != srcRate) {
         deduct("Sample rate changed · $srcRate → ${c.actualRate} Hz", 40); rateConverted = true
     }
-    if (p != null && p.taps > 0) { deduct("Sample-rate conversion active", 20); rateConverted = true }
     val hardware = r.reportedHardwareRate?.takeIf { it > 0 }
     if (hardware != null && hardware != c.actualRate) {
         deduct("Platform reports hardware at $hardware Hz", 15); rateConverted = true
@@ -226,19 +222,15 @@ internal fun AudioSignalPathDiagnostics.fidelityScore(): FidelityEstimate {
     }
     if (media) deduct("Media3 fallback transport", 10)
     if (lossy) deduct("Lossy source decoded to PCM", 6)
-    if (p != null && p.filters > 0 || r.eqSlot != null) { deduct("EQ modifies samples", 10); modified = true }
     when (c.sharingMode) {
         "Shared" -> deduct("Shared stream through Android mixer", 10)
-        "Exclusive" -> Unit
+        "Exclusive", "Exclusive (usbfs)" -> Unit
         else -> Unit
     }
     if (c.actualEncoding == "Float" || c.actualEncoding == "FLOAT") { deduct("Float stream conversion", 5); modified = true }
-    if (r.gain != 1.0) { deduct("Gain applied (ReplayGain / preamp)", 5); modified = true }
-    if (p != null && p.filters == 0 && p.preamp != 1.0) { deduct("Preamp gain applied", 5); modified = true }
-    if (p?.dither == true) { deduct("TPDF dither applied", 3); modified = true }
     val sorted = deductions.sortedByDescending { it.second }
     val requiredInputsKnown = srcRate != null && bits != null && width != null &&
-        c.sharingMode in listOf("Shared", "Exclusive") && hardware != null
+        c.sharingMode in listOf("Shared", "Exclusive", "Exclusive (usbfs)") && hardware != null
     if (capabilityWarning() != null) {
         return FidelityEstimate(null, "Conflicting format reports", "Unverified", sorted)
     }
@@ -273,7 +265,7 @@ fun AudioSignalPathDiagnostics.fidelityLabel() = when {
     capabilityWarning() != null -> "Format reports differ"
     conversion() != null -> "Rate mismatch"
     fallbackReason != null -> "Compatibility output"
-    platformRoute.bitPerfect && platformRoute.gain == 1.0 -> "Bit-perfect preference confirmed"
+    platformRoute.bitPerfect -> "Bit-perfect preference confirmed"
     clientStream.actualRate == source?.sampleRate -> "Source-rate stream"
     else -> "Hardware path unknown"
 }

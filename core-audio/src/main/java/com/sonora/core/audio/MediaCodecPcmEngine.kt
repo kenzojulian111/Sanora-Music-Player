@@ -66,11 +66,6 @@ class MediaCodecPcmEngine(context: Context) : SonoraPlaybackEngine, FrameSeekabl
     private var sourceScheme: String? = null
     private lateinit var profile: com.sonora.audio.HardwareProfile
     private lateinit var settings: DeviceSettings
-    private var gain = 1.0
-    private val eqProfiles = EqProfiles(appContext)
-    private var eqRevision = -1L
-    private var eqSlot: Int? = null
-    private var activeDeviceId: Int? = null
     private var trace: NegotiationTrace? = null
 
     private var streamHeaders: Map<String, String> = emptyMap()
@@ -181,7 +176,6 @@ private var localFd: android.content.res.AssetFileDescriptor? = null
                     val pcmAt = SystemClock.elapsedRealtime()
                     profile = HardwareAudioProfiler.inspect(audio)
                     settings = DeviceAudioProfileStore(appContext).load(profile)
-                    gain = 1.0
                     generation = generations.incrementAndGet()
                     trace = NegotiationTrace(generation, RoutePhase.ROUTE_DETECTED)
                     signal.value = AudioSignalPathDiagnostics(negotiation = trace)
@@ -438,7 +432,7 @@ private var localFd: android.content.res.AssetFileDescriptor? = null
             signal.value = signal.value.copy(negotiation = t, fallbackReason = t.fallbackReason)
         }, info.sampleRate) { candidate, shared, record ->
             val oboe = candidate.backend == OutputBackend.AAudio
-            checkNativeOpen(NativeEngine.configureOutput(candidate.encoding, candidate.rate, oboe, shared, fast, gain, settings.dither && !settings.locked), oboe && !shared)
+            checkNativeOpen(NativeEngine.configureOutput(candidate.encoding, candidate.rate, oboe, shared, fast), oboe && !shared)
             try {
                 if (oboe) {
                     val snapshot = NativeEngine.nativeSnapshot()
@@ -463,7 +457,7 @@ private var localFd: android.content.res.AssetFileDescriptor? = null
 
     private fun startDirect(candidate: StreamPlan, record: (MixerRequest) -> Unit) {
         val active = token
-        direct = createPcmOutput(candidate, audio, gain, settings.dither && !settings.locked) { reason ->
+        direct = createPcmOutput(candidate, audio) { reason ->
             scope.launch {
                 runCatching {
                     synchronized(sync) {
@@ -658,7 +652,7 @@ private var localFd: android.content.res.AssetFileDescriptor? = null
         val nowElapsed = SystemClock.elapsedRealtime()
         if (nowElapsed - lastPollLogMs >= 3_000) {
             lastPollLogMs = nowElapsed
-            Log.i(TAG, "poll state=${snapshot.state} pos=${snapshot.progress.positionMs}ms frame=${snapshot.progress.actualPlaybackFrame} submitted=${snapshot.progress.ringSubmittedFrames} ring=${snapshot.pipeline.bufferedSamples}/${snapshot.pipeline.capacitySamples} xruns=${snapshot.xrunCount} starv=${snapshot.starvationCount} rate=${snapshot.client.actualRate} backend=${snapshot.client.backend}")
+            Log.i(TAG, "poll state=${snapshot.state} pos=${snapshot.progress.positionMs}ms frame=${snapshot.progress.actualPlaybackFrame} submitted=${snapshot.progress.ringSubmittedFrames} ring=${snapshot.buffer.bufferedSamples}/${snapshot.buffer.capacitySamples} xruns=${snapshot.xrunCount} starv=${snapshot.starvationCount} rate=${snapshot.client.actualRate} backend=${snapshot.client.backend}")
         }
         val src = snapshot.source.copy(mimeType = streamMime ?: snapshot.source.mimeType)
         sourceInfo = if (src.sampleRate > 0) src else sourceInfo
@@ -668,20 +662,6 @@ private var localFd: android.content.res.AssetFileDescriptor? = null
             OutputBackend.DirectPcm -> direct?.clientInfo() ?: snapshot.client
             else -> snapshot.client
         }
-        if (client.routedDeviceId != null && client.routedDeviceId != activeDeviceId) {
-            activeDeviceId = client.routedDeviceId
-            eqRevision = -1L
-        }
-        val revision = EqProfiles.revision.get()
-        val rate = client.actualRate
-        if (rate != null && revision != eqRevision) {
-            val selected = profile.eqRoute?.takeUnless { settings.locked }?.let { eqProfiles.load(it) }?.takeIf { it.enabled }
-            val packet = selected?.eq?.prepare(rate)?.packet() ?: doubleArrayOf(1.0, 1.0)
-            if ((selected == null && eqSlot == null) || NativeEngine.setEq(rate, packet)) {
-                eqRevision = revision
-                eqSlot = selected?.slot
-            }
-        }
         val route = com.sonora.core.audio.PlatformRouteInfo(
             devices = audio.routeInfo().devices,
             primaryRateHint = audio.routeInfo().primaryRateHint,
@@ -689,8 +669,7 @@ private var localFd: android.content.res.AssetFileDescriptor? = null
             reportedHardwareFormat = snapshot.hardwareFormat,
             reportedHardwareChannels = snapshot.hardwareChannels,
             tier = plan?.tier, bitPerfect = direct?.perfect == true, candidateName = profile.displayName,
-            settings = settings, gain = gain, profile = profile,
-            eqSlot = eqSlot,
+            settings = settings, profile = profile,
         )
         val observableClient = client.copy(wiredDirectProfile = plan?.let { selected ->
             selected.backend == OutputBackend.DirectPcm && client.routedDeviceId == profile.deviceId &&
@@ -703,7 +682,7 @@ private var localFd: android.content.res.AssetFileDescriptor? = null
             decodeErrorCount = snapshot.decodeErrorCount,
             fallbackReason = signal.value.fallbackReason,
             detail = snapshot.detail + (direct?.let { "\n" + it.diagnosticsText } ?: ""),
-            negotiation = trace, progress = snapshot.progress, pipeline = snapshot.pipeline,
+            negotiation = trace, progress = snapshot.progress, buffer = snapshot.buffer,
             sourceScheme = sourceScheme,
         )
         // Native poll() converts a decode failure to Stopped (via close())
@@ -716,7 +695,7 @@ private var localFd: android.content.res.AssetFileDescriptor? = null
         // timestamp. Resume only once the ring has audio again, so seeking
         // does not turn into thousands of underruns.
         if (resumeAfterSeek && opened && !decodeFailed) {
-            val buffered = snapshot.pipeline.bufferedSamples
+            val buffered = snapshot.buffer.bufferedSamples
             val enough = discardUntilUs < 0 &&
                 buffered >= (sourceInfo.sampleRate * sourceInfo.channels * 3 / 10).coerceAtLeast(1)
             if (enough || SystemClock.elapsedRealtime() >= seekResumeDeadlineMs) {
@@ -744,8 +723,6 @@ private var localFd: android.content.res.AssetFileDescriptor? = null
         remoteSource = null
         plan = null
         opened = false
-        eqSlot = null
-        eqRevision = -1L
     }
 
     /**
