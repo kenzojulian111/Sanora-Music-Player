@@ -38,6 +38,12 @@ data class ClientStreamInfo(
     val actualPerformanceMode: String? = null,
     val streamState: String? = null,
     val wiredDirectProfile: Boolean = false,
+    /** Endpoint observed through the open output, independent of Android policy candidates. */
+    val outputDeviceName: String? = null,
+    /** UsbManager device ID; deliberately distinct from AudioDeviceInfo IDs. */
+    val usbDeviceId: Int? = null,
+    /** Valid PCM bits, which can be narrower than the output sample container. */
+    val actualValidBits: Int? = null,
 )
 
 data class RouteDevice(

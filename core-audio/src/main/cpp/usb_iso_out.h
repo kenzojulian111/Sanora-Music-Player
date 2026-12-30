@@ -1,4 +1,5 @@
 #pragma once
+#include "usb_speed.h"
 #include <linux/usbdevice_fs.h>
 #include <sys/ioctl.h>
 #include <poll.h>
@@ -7,9 +8,11 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <new>
 #include <thread>
 #include <vector>
 
@@ -126,6 +129,8 @@ public:
     static constexpr int kUrbs = 8;
     static constexpr int kPackets = 8;
     static constexpr int kFeedbackUrbs = 4;
+    static constexpr int kMaxPackets = 64;
+    static_assert(kPackets > 0 && kPackets <= kMaxPackets);
     // Fills up to `frames` frames of packed PCM; returns how many it produced.
     using Pull = std::function<int(uint8_t*, uint32_t)>;
 
@@ -159,15 +164,14 @@ public:
             fd = -1;
             return false;
         }
-        usbdevfs_connectinfo info{};
-        if (ioctl(fd, USBDEVFS_CONNECTINFO, &info) < 0) {
-            reason = "USBDEVFS_CONNECTINFO failed";
+        const auto speed = usbfs::readSpeed(fd).resolved();
+        if (speed != USB_SPEED_FULL && speed != USB_SPEED_HIGH &&
+            speed != USB_SPEED_SUPER && speed != USB_SPEED_SUPER_PLUS) {
+            reason = "No reliable USB audio bus speed";
             fd = -1;
             return false;
         }
-        // CONNECTINFO reports "slow" for low/full-speed buses. High-speed and
-        // SuperSpeed schedule isochronous endpoints every 125 us microframe.
-        highSpeed = info.slow == 0;
+        highSpeed = speed != USB_SPEED_FULL;
         const uint32_t shift = highSpeed ? static_cast<uint32_t>(std::min(3, std::max(0, endpointInterval - 1))) : 0;
         const uint32_t packetsPerSecond = highSpeed ? (8000u >> shift) : 1000u;
         const uint32_t referencePerSecond = highSpeed ? 8000u : 1000u;
@@ -188,26 +192,28 @@ public:
         }
         for (auto& u : urbs) {
             u.data.assign(static_cast<size_t>(kPackets) * packetCapacity, 0);
-            u.urb.type = USBDEVFS_URB_TYPE_ISO;
-            u.urb.endpoint = static_cast<unsigned char>(endpointAddress);
-            u.urb.flags = USBDEVFS_URB_ISO_ASAP;
-            u.urb.buffer = u.data.data();
-            u.urb.number_of_packets = kPackets;
-            u.urb.usercontext = &u;
+            *u.urb = {};
+            u.urb->type = USBDEVFS_URB_TYPE_ISO;
+            u.urb->endpoint = static_cast<unsigned char>(endpointAddress);
+            u.urb->flags = USBDEVFS_URB_ISO_ASAP;
+            u.urb->buffer = u.data.data();
+            u.urb->number_of_packets = kPackets;
+            u.urb->usercontext = &u;
         }
         for (auto& u : feedbackUrbs) {
-            u.urb.type = USBDEVFS_URB_TYPE_ISO;
-            u.urb.endpoint = static_cast<unsigned char>(feedbackEndpoint);
-            u.urb.flags = USBDEVFS_URB_ISO_ASAP;
-            u.urb.buffer = u.data.data();
-            u.urb.number_of_packets = 1;
-            u.urb.usercontext = &u;
+            *u.urb = {};
+            u.urb->type = USBDEVFS_URB_TYPE_ISO;
+            u.urb->endpoint = static_cast<unsigned char>(feedbackEndpoint);
+            u.urb->flags = USBDEVFS_URB_ISO_ASAP;
+            u.urb->buffer = u.data.data();
+            u.urb->number_of_packets = 1;
+            u.urb->usercontext = &u;
         }
-        // REAPURB hands back &wrapper.urb; the casts in loop() are only
+        // REAPURB hands back the address of wrapper.storage; casts in loop() are only
         // sound while each wrapper starts with its urb. Fail loudly here
         // rather than corrupting memory if that ever stops being true.
-        if (reinterpret_cast<void*>(&urbs[0]) != reinterpret_cast<void*>(&urbs[0].urb) ||
-            reinterpret_cast<void*>(&feedbackUrbs[0]) != reinterpret_cast<void*>(&feedbackUrbs[0].urb)) {
+        if (reinterpret_cast<void*>(&urbs[0]) != static_cast<void*>(urbs[0].storage.data()) ||
+            reinterpret_cast<void*>(&feedbackUrbs[0]) != static_cast<void*>(feedbackUrbs[0].storage.data())) {
             reason = "USB URB wrapper layout is unsafe";
             fd = -1;
             return false;
@@ -262,16 +268,24 @@ private:
     // every access. Data vs feedback URBs are told apart by comparing the
     // returned pointer against the known urb addresses (see loop()).
     struct IsoUrb {
-        usbdevfs_urb urb;
-        // The kernel reads iso_frame_desc[] directly after usbdevfs_urb, so this
-        // array must stay adjacent to it with no padding in between.
-        usbdevfs_iso_packet_desc packets[kPackets];
+        alignas(usbdevfs_urb) std::array<uint8_t, sizeof(usbdevfs_urb) +
+            kMaxPackets * sizeof(usbdevfs_iso_packet_desc)> storage{};
+        usbdevfs_urb* urb;
         std::vector<uint8_t> data;
+        IsoUrb() : urb(new (storage.data()) usbdevfs_urb{}) {}
+        usbdevfs_iso_packet_desc* packets() {
+            return reinterpret_cast<usbdevfs_iso_packet_desc*>(storage.data() + sizeof(usbdevfs_urb));
+        }
     };
     struct FeedbackUrb {
-        usbdevfs_urb urb;
-        usbdevfs_iso_packet_desc packet;
+        alignas(usbdevfs_urb) std::array<uint8_t, sizeof(usbdevfs_urb) +
+            sizeof(usbdevfs_iso_packet_desc)> storage{};
+        usbdevfs_urb* urb;
         std::array<uint8_t, 16> data{};
+        FeedbackUrb() : urb(new (storage.data()) usbdevfs_urb{}) {}
+        usbdevfs_iso_packet_desc* packet() {
+            return reinterpret_cast<usbdevfs_iso_packet_desc*>(storage.data() + sizeof(usbdevfs_urb));
+        }
     };
 
     std::array<IsoUrb, kUrbs> urbs{};
@@ -292,7 +306,7 @@ private:
     void feedbackShiftLockedReset() { primed = false; }
 
     bool submitData(IsoUrb& u) {
-        if (ioctl(fd, USBDEVFS_SUBMITURB, &u.urb) < 0) {
+        if (ioctl(fd, USBDEVFS_SUBMITURB, u.urb) < 0) {
             errors.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
@@ -300,13 +314,13 @@ private:
         return true;
     }
     bool submitFeedback(FeedbackUrb& u) {
-        u.urb.buffer_length = static_cast<int>(feedbackPacketLength);
-        u.urb.actual_length = 0;
-        u.urb.error_count = 0;
-        u.packet.length = feedbackPacketLength;
-        u.packet.actual_length = 0;
-        u.packet.status = 0;
-        if (ioctl(fd, USBDEVFS_SUBMITURB, &u.urb) < 0) {
+        u.urb->buffer_length = static_cast<int>(feedbackPacketLength);
+        u.urb->actual_length = 0;
+        u.urb->error_count = 0;
+        u.packet()->length = feedbackPacketLength;
+        u.packet()->actual_length = 0;
+        u.packet()->status = 0;
+        if (ioctl(fd, USBDEVFS_SUBMITURB, u.urb) < 0) {
             errors.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
@@ -316,8 +330,8 @@ private:
 
     void discardAll() {
         if (fd < 0) return;
-        for (auto& u : urbs) ioctl(fd, USBDEVFS_DISCARDURB, &u.urb);
-        if (feedbackEndpoint) for (auto& u : feedbackUrbs) ioctl(fd, USBDEVFS_DISCARDURB, &u.urb);
+        for (auto& u : urbs) ioctl(fd, USBDEVFS_DISCARDURB, u.urb);
+        if (feedbackEndpoint) for (auto& u : feedbackUrbs) ioctl(fd, USBDEVFS_DISCARDURB, u.urb);
     }
 
     // Reap discarded URBs until every submitted URB has come back (bounded).
@@ -383,21 +397,21 @@ private:
                 if (countShort) shortPackets.fetch_add(1, std::memory_order_relaxed);
                 std::memset(u.data.data() + offset + got * frameBytes, 0, (want - got) * frameBytes);
             }
-            u.urb.iso_frame_desc[p].length = bytes;
-            u.urb.iso_frame_desc[p].actual_length = 0;
-            u.urb.iso_frame_desc[p].status = 0;
+            u.packets()[p].length = bytes;
+            u.packets()[p].actual_length = 0;
+            u.packets()[p].status = 0;
             offset += bytes;
         }
-        u.urb.buffer_length = static_cast<int>(offset);
-        u.urb.error_count = 0;
+        u.urb->buffer_length = static_cast<int>(offset);
+        u.urb->error_count = 0;
     }
 
     void handleFeedback(FeedbackUrb& u) {
-        if (u.urb.status != 0 || u.packet.status != 0 || u.packet.actual_length < 3) {
+        if (u.urb->status != 0 || u.packet()->status != 0 || u.packet()->actual_length < 3) {
             errors.fetch_add(1, std::memory_order_relaxed);
             return;
         }
-        const uint32_t len = std::min<uint32_t>(u.packet.actual_length, 4);
+        const uint32_t len = std::min<uint32_t>(u.packet()->actual_length, 4);
         uint32_t wire = 0;
         for (uint32_t i = 0; i < len; ++i) wire |= static_cast<uint32_t>(u.data[i]) << (8 * i);
         wire &= len == 3 ? 0xffffffu : 0x0fffffffu;
@@ -423,7 +437,7 @@ private:
             // it before the comparison.
             FeedbackUrb* feedback = nullptr;
             for (auto& fb : feedbackUrbs) {
-                if (static_cast<void*>(&fb.urb) == completed) { feedback = &fb; break; }
+                if (static_cast<void*>(fb.urb) == completed) { feedback = &fb; break; }
             }
             if (feedback) {
                 handleFeedback(*feedback);
@@ -435,17 +449,17 @@ private:
                 continue;
             }
             auto* u = static_cast<IsoUrb*>(completed);
-            if (u->urb.status != 0 && u->urb.status != -EXDEV) {
+            if (u->urb->status != 0 && u->urb->status != -EXDEV) {
                 // -ESHUTDOWN/-ENODEV and friends mean the device is going away.
                 errors.fetch_add(1, std::memory_order_relaxed);
-                if (u->urb.status == -ENODEV || u->urb.status == -ESHUTDOWN || u->urb.status == -ECONNRESET) {
+                if (u->urb->status == -ENODEV || u->urb->status == -ESHUTDOWN || u->urb->status == -ECONNRESET) {
                     failed.store(true, std::memory_order_release);
                     break;
                 }
             } else {
                 uint32_t played = 0;
                 for (int p = 0; p < kPackets; ++p) {
-                    const auto& desc = u->urb.iso_frame_desc[p];
+                    const auto& desc = u->packets()[p];
                     if (desc.status == 0) played += desc.actual_length / frameBytes;
                     else errors.fetch_add(1, std::memory_order_relaxed);
                 }

@@ -193,4 +193,30 @@ class SignalPresentationTest {
         val text = signal.report(null).exportText("test")
         assertTrue("requested: None · opened: Power saving" in text && "independent of Battery Saver" in text)
     }
+    @org.junit.Test fun rawUsbEndpointIsObservedWithoutInventingAnAndroidRouteOrSession() {
+        val signal = com.sonora.core.audio.AudioSignalPathDiagnostics(
+            clientStream = com.sonora.core.audio.ClientStreamInfo(backend = "USB isochronous",
+                actualRate = 96000, actualEncoding = "I24", streamState = "Playing",
+                usbDeviceId = 11, outputDeviceName = "USB DAC", actualValidBits = 24))
+        org.junit.Assert.assertTrue(signal.hasObservedOutput())
+        org.junit.Assert.assertFalse(signal.routeIsCandidate())
+        org.junit.Assert.assertEquals("USB DAC", signal.outputName())
+        org.junit.Assert.assertNull(signal.clientStream.routedDeviceId)
+        org.junit.Assert.assertNull(signal.clientStream.sessionId)
+        org.junit.Assert.assertFalse(signal.copy(clientStream = signal.clientStream.copy(streamState = "Closed")).hasObservedOutput())
+    }
+    @Test fun platformFallbackCannotClaimBitPerfectEvenWithMatchingClientAndReportedRate() {
+        val signal = AudioSignalPathDiagnostics(
+            source = SourceStreamInfo(96000, 24, 2, 1000000, "audio/flac"),
+            clientStream = ClientStreamInfo(backend = "AAudio", actualRate = 96000,
+                actualEncoding = "I24", sharingMode = "Exclusive"),
+            platformRoute = PlatformRouteInfo(reportedHardwareRate = 96000, bitPerfect = true),
+            fallbackReason = "Android platform output; USB direct unavailable; bit-perfect unverified")
+        assertEquals(BitPerfectEvidence.UNVERIFIED, signal.bitPerfectEvidence())
+        assertEquals("Compatibility output", signal.fidelityLabel())
+        val estimate = signal.fidelityScore()
+        assertEquals(null, estimate.score)
+        assertEquals("Compatibility output", estimate.label)
+        assertEquals("Unverified", estimate.badge)
+    }
 }

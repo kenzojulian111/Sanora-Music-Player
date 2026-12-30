@@ -4,6 +4,7 @@ package com.sonora.core.audio
 
 import android.content.Context
 import android.media.AudioManager
+import android.media.AudioTrack
 import android.net.Uri
 import android.os.Looper
 import androidx.media3.common.*
@@ -11,10 +12,12 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.sonora.audio.HardwareAudioProfiler
 import com.sonora.audio.HardwareProfile
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
@@ -24,6 +27,15 @@ class Media3FallbackEngine(context: Context) : SonoraPlaybackEngine {
     private val audio = appContext.getSystemService(AudioManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val processor = SonoraDspAudioProcessor()
+
+    // Media3 creates the sink on its playback thread. Publish one coherent
+    // request/track pair; decoder metadata is never an output observation.
+    private class Output(val config: AudioSink.AudioTrackConfig, track: AudioTrack) {
+        val track = WeakReference(track)
+    }
+    @Volatile private var output: Output? = null
+    private var observedProfile: HardwareProfile? = null
+    private var observedRouteId: Int? = null
 
     // Route-aware DSP state, refreshed on open / route change (not per poll).
     @Volatile private var routeProfile: HardwareProfile? = null
@@ -63,6 +75,10 @@ class Media3FallbackEngine(context: Context) : SonoraPlaybackEngine {
                 .setEnableFloatOutput(enableFloatOutput)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                 .setAudioProcessors(arrayOf(processor))
+                .setAudioTrackProvider { config, attributes, session, ctx ->
+                    DefaultAudioSink.AudioTrackProvider.DEFAULT.getAudioTrack(config, attributes, session, ctx)
+                        .also { output = Output(config, it) }
+                }
                 .build()
     }
     /**
@@ -138,23 +154,54 @@ class Media3FallbackEngine(context: Context) : SonoraPlaybackEngine {
             player.playbackState == Player.STATE_BUFFERING -> EngineState.Prepared
             else -> EngineState.Idle
         }
+        val (client, routedDevice) = observeOutput()
+        if (client.routedDeviceId != observedRouteId) {
+            observedRouteId = client.routedDeviceId
+            observedProfile = observedRouteId?.let { HardwareAudioProfiler.inspect(audio, it) }
+        }
+        val routes = audio.routeInfo()
         signal.value = AudioSignalPathDiagnostics(
             source = SourceStreamInfo(rate, null, format?.channelCount?.takeIf { it > 0 } ?: 0, duration * rate / 1000, format?.sampleMimeType),
-            clientStream = ClientStreamInfo(
-                backend = "Media3 fallback",
-                requestedRate = rate.takeIf { it > 0 }, actualRate = rate.takeIf { it > 0 },
-                requestedEncoding = encodingName(format?.pcmEncoding), actualEncoding = encodingName(format?.pcmEncoding),
-                channels = format?.channelCount?.takeIf { it > 0 },
-                sessionId = player.audioSessionId.takeIf { it > 0 },
-            ),
-            platformRoute = audio.routeInfo().copy(
-                profile = routeProfile, settings = routeSettings,
+            clientStream = client,
+            platformRoute = routes.copy(
+                devices = (listOfNotNull(routedDevice) + routes.devices).distinctBy { it.id },
+                profile = observedProfile ?: routeProfile, settings = routeSettings,
                 eqSlot = routeSelection?.takeIf { it.enabled }?.slot, gain = routeGain,
             ),
             progress = position.value, sourceScheme = player.currentMediaItem?.localConfiguration?.uri?.scheme,
             fallbackReason = "Media3 selected for non-FLAC or explicit fallback",
-            detail = player.playerError?.message ?: "Media3 ${processor.diagnostics()}. Estimated position. HAL unknown.",
+            detail = player.playerError?.message ?: "Media3 ${processor.diagnostics()}. AudioTrack client observation; estimated position. HAL unknown.",
         )
+    }
+
+    /** AudioTrack readback describes the client stream, never the DAC/HAL rate. */
+    private fun observeOutput(): Pair<ClientStreamInfo, RouteDevice?> {
+        val unavailable = ClientStreamInfo(backend = "Media3 fallback") to null
+        val current = output ?: return unavailable
+        val track = current.track.get() ?: return unavailable
+        return try {
+            if (track.state != AudioTrack.STATE_INITIALIZED) return unavailable
+            val device = track.routedDevice?.takeIf { it.isSink && it.id > 0 }?.toRouteDevice()
+            ClientStreamInfo(
+                backend = "Media3 fallback",
+                requestedRate = current.config.sampleRate.takeIf { it > 0 },
+                actualRate = track.sampleRate.takeIf { it > 0 },
+                requestedEncoding = encodingName(current.config.encoding),
+                actualEncoding = encodingName(track.audioFormat),
+                channels = track.channelCount.takeIf { it > 0 },
+                sessionId = track.audioSessionId.takeIf { it > 0 },
+                routedDeviceId = device?.id,
+                outputDeviceName = device?.name,
+                streamState = when (track.playState) {
+                    AudioTrack.PLAYSTATE_PLAYING -> "Playing"
+                    AudioTrack.PLAYSTATE_PAUSED -> "Paused"
+                    else -> "Stopped"
+                },
+            ) to device
+        } catch (_: RuntimeException) {
+            // A seek or handoff can release the track during the readback.
+            unavailable
+        }
     }
 
     override suspend fun open(uri: Uri, backend: OutputBackend): Result<SourceStreamInfo> = withContext(Dispatchers.Main.immediate) {
@@ -168,6 +215,9 @@ class Media3FallbackEngine(context: Context) : SonoraPlaybackEngine {
         }
         try {
             player.stop()
+            output = null
+            observedProfile = null
+            observedRouteId = null
             player.clearMediaItems()
             player.playWhenReady = false
             nextUri = null
@@ -189,9 +239,11 @@ class Media3FallbackEngine(context: Context) : SonoraPlaybackEngine {
             Result.success(requireNotNull(signal.value.source))
         } catch (e: CancellationException) {
             player.stop()
+            output = null
             throw e
         } catch (e: Exception) {
             player.stop()
+            output = null
             state.value = EngineState.Error
             signal.value = signal.value.copy(detail = e.message ?: "Media3 open failed")
             Result.failure(e)
@@ -217,7 +269,7 @@ class Media3FallbackEngine(context: Context) : SonoraPlaybackEngine {
             update()
         }
     }
-    override fun stop() = command { player.stop(); stopped = true }
+    override fun stop() = command { player.stop(); output = null; stopped = true }
     override fun close() {
         runBlocking(Dispatchers.Main.immediate) {
             if (!closed) {
@@ -225,6 +277,8 @@ class Media3FallbackEngine(context: Context) : SonoraPlaybackEngine {
                 scope.cancel()
                 player.stop()
                 player.release()
+                output = null
+                signal.value = signal.value.copy(clientStream = ClientStreamInfo(backend = "Media3 fallback", streamState = "Closed"))
                 state.value = EngineState.Stopped
             }
         }

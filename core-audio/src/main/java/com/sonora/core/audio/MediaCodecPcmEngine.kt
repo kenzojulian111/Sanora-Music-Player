@@ -2,6 +2,7 @@ package com.sonora.core.audio
 
 import android.content.Context
 import android.media.AudioManager
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -12,6 +13,7 @@ import android.util.Log
 import com.sonora.audio.HardwareAudioProfiler
 import com.sonora.audio.HardwareDeviceClass
 import com.sonora.audio.MixerMode
+import com.sonora.core.audio.usb.UsbAudioRuntime
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
@@ -21,10 +23,9 @@ import kotlinx.coroutines.flow.*
 /**
  * PCM bridge engine for lossy sources that libFLAC cannot decode (local
  * MP3/Opus/AAC and non-FLAC addons): MediaCodec decodes to PCM16, which is
- * fed into the same native ring and DSP as native FLAC. Output is Oboe
- * Shared (see startOutput): bit-perfect negotiation is a lossless-only
- * concern, so this engine deliberately bypasses the global mixer-free
- * strictness instead of failing lossy playback on ordinary devices. Seek
+ * fed into the same native ring and output selection as native FLAC. Raw
+ * USB remains exclusive; Android Oboe output may be Shared when mixer-free
+ * strictness is disabled. Codec PCM format is verified before JNI. Seek
  * restarts the extractor at the target and flushes the native ring; there
  * is no queued-next-track support, so the coordinator's sequential handoff
  * opens the next track here. YouTube Music does not use this engine (see
@@ -54,7 +55,7 @@ class MediaCodecPcmEngine(context: Context) : SonoraPlaybackEngine, FrameSeekabl
     private var codec: MediaCodec? = null
     private var decodeThread: Thread? = null
     @Volatile private var stopDecode = false
-    private var direct: DirectPcmAudioOutput? = null
+    private var direct: PcmOutput? = null
     private var plan: StreamPlan? = null
     private var backend = OutputBackend.Auto
     private var opened = false
@@ -279,8 +280,11 @@ private var localFd: android.content.res.AssetFileDescriptor? = null
                     Log.i(TAG, "Skipping extractor seek for $mime; fast-forwarding by timestamp to ${seekMs}ms")
                 }
             }
+            requireLossyBridgeCodec(mime)
             val created = MediaCodec.createDecoderByType(mime)
             dec = created
+            // JNI writePcm consumes signed interleaved PCM16 exclusively.
+            format.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
             created.configure(format, null, null, 0)
             created.start()
             mark("codec")
@@ -332,6 +336,7 @@ private var localFd: android.content.res.AssetFileDescriptor? = null
             try {
                 val info = MediaCodec.BufferInfo()
                 var inputEos = false
+                var outputChecked = false
                 while (!stopDecode && decodeGeneration.get() == myGeneration) {
                     if (!inputEos) {
                         val inIndex = dec.dequeueInputBuffer(10_000)
@@ -359,16 +364,20 @@ private var localFd: android.content.res.AssetFileDescriptor? = null
                             val f = dec.outputFormat
                             val r = runCatching { f.getInteger(MediaFormat.KEY_SAMPLE_RATE) }.getOrDefault(0)
                             val c = runCatching { f.getInteger(MediaFormat.KEY_CHANNEL_COUNT) }.getOrDefault(0)
-                            if (r != sourceInfo.sampleRate || c != sourceInfo.channels) {
-                                if (decodeGeneration.get() == myGeneration) {
-                                    Log.w(TAG, "Output format changed to $r Hz / $c ch, expected ${sourceInfo.sampleRate}/${sourceInfo.channels}")
-                                    decodeFailed = true
-                                    NativeEngine.pcmFail()
-                                }
-                                break
-                            }
+                            val encoding = if (f.containsKey(MediaFormat.KEY_PCM_ENCODING))
+                                f.getInteger(MediaFormat.KEY_PCM_ENCODING) else AudioFormat.ENCODING_PCM_16BIT
+                            requirePcm16Output(r, c, encoding, sourceInfo)
+                            outputChecked = true
                         }
                         outIndex >= 0 -> {
+                            if (!outputChecked) {
+                                val f = dec.outputFormat
+                                val encoding = if (f.containsKey(MediaFormat.KEY_PCM_ENCODING))
+                                    f.getInteger(MediaFormat.KEY_PCM_ENCODING) else AudioFormat.ENCODING_PCM_16BIT
+                                requirePcm16Output(f.getInteger(MediaFormat.KEY_SAMPLE_RATE),
+                                    f.getInteger(MediaFormat.KEY_CHANNEL_COUNT), encoding, sourceInfo)
+                                outputChecked = true
+                            }
                             val discardUntil = discardUntilUs
                             if (discardUntil >= 0 && info.presentationTimeUs in 0 until discardUntil) {
                                 // Fast-forwarding after a seek whose extractor
@@ -380,6 +389,7 @@ private var localFd: android.content.res.AssetFileDescriptor? = null
                                 if (discardUntilUs >= 0) discardUntilUs = -1
                                 val buf = dec.getOutputBuffer(outIndex)!!
                                 if (info.size > 0) {
+                                    require(info.size % (2 * sourceInfo.channels) == 0) { "Unaligned decoded PCM16 buffer" }
                                     buf.position(info.offset)
                                     buf.limit(info.offset + info.size)
                                     val written = NativeEngine.writePcm(buf.slice()) // JNI reads from address 0; slice at the valid-data offset
@@ -420,12 +430,10 @@ private var localFd: android.content.res.AssetFileDescriptor? = null
     private fun startOutput() {
         val info = sourceInfo
         val fast = false
-        val candidates = StreamNegotiator.plans(info, profile, backend, android.os.Build.VERSION.SDK_INT, settings.locked)
-        // Lossy policy: Shared Oboe and no mixer-free strictness. Forcing
-        // Exclusive (or refusing Shared) gains nothing on a PCM16 lossy
-        // decode and would only block other apps' audio or fail playback
-        // on devices whose only route is the shared mixer.
-        plan = negotiateOutput(candidates, generation, true, false, { t ->
+        val candidates = pcmOutputPlans(info, profile, backend, android.os.Build.VERSION.SDK_INT,
+            settings.locked, settings.mixerFree, UsbAudioRuntime.manager?.devices?.value.orEmpty())
+        // Raw USB is shared with FLAC. Strict policy applies to decoded PCM too.
+        plan = negotiateOutput(candidates, generation, !settings.mixerFree, settings.mixerFree, { t ->
             trace = t
             signal.value = signal.value.copy(negotiation = t, fallbackReason = t.fallbackReason)
         }, info.sampleRate) { candidate, shared, record ->
@@ -449,11 +457,13 @@ private var localFd: android.content.res.AssetFileDescriptor? = null
             }
         }
         trace = trace?.copy(phase = RoutePhase.ACTIVE)
+        signal.value = signal.value.copy(fallbackReason = platformUsbFallbackReason(info, requireNotNull(plan),
+            UsbAudioRuntime.manager?.devices?.value.orEmpty()) ?: signal.value.fallbackReason)
     }
 
     private fun startDirect(candidate: StreamPlan, record: (MixerRequest) -> Unit) {
         val active = token
-        direct = DirectPcmAudioOutput(audio) { reason ->
+        direct = createPcmOutput(candidate, audio, gain, settings.dither && !settings.locked) { reason ->
             scope.launch {
                 runCatching {
                     synchronized(sync) {
@@ -692,7 +702,7 @@ private var localFd: android.content.res.AssetFileDescriptor? = null
             xrunCount = snapshot.xrunCount, starvationCount = snapshot.starvationCount,
             decodeErrorCount = snapshot.decodeErrorCount,
             fallbackReason = signal.value.fallbackReason,
-            detail = snapshot.detail + if (direct != null) "\n" + DirectPcmAudioOutput.diagnostics else "",
+            detail = snapshot.detail + (direct?.let { "\n" + it.diagnosticsText } ?: ""),
             negotiation = trace, progress = snapshot.progress, pipeline = snapshot.pipeline,
             sourceScheme = sourceScheme,
         )

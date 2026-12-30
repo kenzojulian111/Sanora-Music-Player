@@ -40,6 +40,8 @@ class PlaybackService: MediaSessionService() {
  private lateinit var coordinator: EngineCoordinator
  private var facade: SonoraSessionPlayer?=null
  private lateinit var audio: AudioManager
+ private lateinit var usbAudio: com.sonora.core.audio.usb.UsbAudioRouteManager
+ private lateinit var hardwareVolume: HardwareVolumeCommands
  private val favoriteCommand=SessionCommand("com.sonora.FAVORITE",Bundle.EMPTY)
  private val repeatCommand=SessionCommand("com.sonora.REPEAT",Bundle.EMPTY)
  private val wake by lazy { getSystemService(PowerManager::class.java)
@@ -68,6 +70,11 @@ class PlaybackService: MediaSessionService() {
   session?.let { val actions=buttons(it.player);it.setCustomLayout(actions);it.setMediaButtonPreferences(actions) }
  }
  private val commands=object:MediaSession.Callback {
+  override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo,
+   intent: Intent): Boolean = intent.mediaKey()?.let {
+    if(isVolumeKey(it.keyCode) && !controllerInfo.isTrusted && controllerInfo.packageName!=packageName) false
+    else facade?.buttons?.handle(it) == true
+   } == true
   override fun onConnect(session:MediaSession,controller:MediaSession.ControllerInfo):MediaSession.ConnectionResult {
    // Vendor DAP controllers may not be marked trusted by Android.
    // Permit transport controls; custom library commands remain trusted-only.
@@ -174,6 +181,20 @@ class PlaybackService: MediaSessionService() {
   coordinator=EngineCoordinator(applicationContext,scope, backend=PlaybackRuntime.backendController,
    preferences=BackendPreferences(applicationContext))
   PlaybackRuntime.coordinator=coordinator
+  hardwareVolume=HardwareVolumeCommands(scope)
+  HardwareVolumeRuntime.commands=hardwareVolume
+  usbAudio=com.sonora.core.audio.usb.UsbAudioRouteManager(applicationContext)
+  PlaybackRuntime.usbRouteManager=usbAudio
+  com.sonora.core.audio.usb.UsbAudioRuntime.manager=usbAudio
+  usbAudio.start()
+  scope.launch {
+   usbAudio.devices.collect {
+    if(PlaybackRuntime.usbRouteManager===usbAudio) {
+     PlaybackRuntime.usbAudio.value=it
+     coordinator.routeChanged()
+    }
+   }
+  }
   scope.launch { com.sonora.ui.nowplaying.observeRouteEqProfiles(applicationContext) }
   focus=AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
    .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
@@ -308,17 +329,7 @@ class PlaybackService: MediaSessionService() {
    val result=super.onStartCommand(intent,flags,startId)
    intent?.let {
     if(it.action==MediaButtonReceiver.ACTION_MEDIA_BUTTON) {
-     session?.player?.let { p ->
-      when(it.getIntExtra(MediaButtonReceiver.EXTRA_KEY_CODE,0)) {
-       KeyEvent.KEYCODE_MEDIA_PLAY -> p.play()
-       KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> if(p.playWhenReady) p.pause() else p.play()
-       KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> p.pause()
-       KeyEvent.KEYCODE_MEDIA_NEXT -> p.seekToNextMediaItem()
-       KeyEvent.KEYCODE_MEDIA_PREVIOUS -> p.seekToPreviousMediaItem()
-       KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> if(p.currentPosition>0) p.seekTo(p.currentPosition+10_000L)
-       KeyEvent.KEYCODE_MEDIA_REWIND -> if(p.currentPosition>0) p.seekTo((p.currentPosition-10_000L).coerceAtLeast(0L))
-      }
-     }
+     it.mediaKey()?.let { event -> facade?.buttons?.handle(event) }
     }
     if(com.sonora.BuildConfig.DEBUG && it.action=="SONORA_LAB") {
      scope.launch {
@@ -376,6 +387,8 @@ class PlaybackService: MediaSessionService() {
   if (session?.player?.isPlaying != true) stopSelf()
  }
  override fun onDestroy() {
+  facade?.buttons?.reset()
+  if(HardwareVolumeRuntime.commands===hardwareVolume) HardwareVolumeRuntime.commands=null
   facade?.flushHistory()
   unregisterReceiver(noisy);unregisterReceiver(screenOn);audio.unregisterAudioDeviceCallback(routes)
   abandonFocus()
@@ -395,7 +408,15 @@ class PlaybackService: MediaSessionService() {
     writer?.join()
     serviceJob.cancel();serviceJob.join()
     coordinator.release()
-   } finally {cancel()}
+   } finally {
+    usbAudio.stop()
+    if(PlaybackRuntime.usbRouteManager===usbAudio) {
+     PlaybackRuntime.usbRouteManager=null
+     PlaybackRuntime.usbAudio.value=emptyList()
+    }
+    if(com.sonora.core.audio.usb.UsbAudioRuntime.manager===usbAudio) com.sonora.core.audio.usb.UsbAudioRuntime.manager=null
+    cancel()
+   }
   }
   super.onDestroy()
  }

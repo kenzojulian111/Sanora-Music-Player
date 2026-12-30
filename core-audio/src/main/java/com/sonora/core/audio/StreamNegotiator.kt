@@ -3,7 +3,11 @@ package com.sonora.core.audio
 import android.media.AudioFormat.*
 import com.sonora.audio.*
 
-internal data class StreamPlan(val tier:Int,val backend:OutputBackend,val rate:Int,val encoding:Int,val perfect:Boolean=false)
+internal data class StreamPlan(
+    val tier: Int, val backend: OutputBackend, val rate: Int, val encoding: Int, val perfect: Boolean = false,
+    /** A concrete usbfs transport, never an ordinary Android AudioTrack plan. */
+    val usbTarget: com.sonora.core.audio.usb.UsbPlaybackTarget? = null,
+)
 
 internal object StreamNegotiator {
     fun plans(source: SourceStreamInfo, profile: HardwareProfile, backend: OutputBackend, api: Int, lock: Boolean = true): List<StreamPlan> {

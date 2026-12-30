@@ -10,8 +10,6 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.sonora.core.audio.usb.UsbAudioRuntime
-import com.sonora.core.audio.usb.UsbPcmAudioOutput
-import com.sonora.core.audio.usb.selectUsbPlaybackTarget
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -211,26 +209,17 @@ class NativeFlacPlaybackEngine(
         val info=requireNotNull(source)
         val planKey = PlanKey(profile.deviceId, info.sampleRate, info.bitsPerSample ?: 32, info.channels,
             backend, settings.locked, settings.mixerFree, forceDirect, forceShared, android.os.Build.VERSION.SDK_INT)
-        val negotiated = StreamNegotiator.plans(info,profile,backend,android.os.Build.VERSION.SDK_INT,settings.locked)
+        val negotiated = pcmOutputPlans(info, profile, backend, android.os.Build.VERSION.SDK_INT,
+            settings.locked, settings.mixerFree, UsbAudioRuntime.manager?.devices?.value.orEmpty())
             .filter { !forceDirect || it.encoding == 22 }
-        val candidates = planCache[planKey]?.let { cached ->
+        val candidates = synchronized(planCache) { planCache[planKey] }?.takeIf { it in negotiated }?.let { cached ->
             listOf(cached) + negotiated.filter { it != cached }
         } ?: negotiated
         if (candidates.firstOrNull() != negotiated.firstOrNull()) {
             Log.i("SonoraNative", "trying cached output plan first: ${candidates.firstOrNull()}")
         }
-        // Raw USB isochronous output lives behind the DirectPcm branch
-        // (startDirect). On Auto, a permitted DAC advertising this exact
-        // rate must get its DirectPcm candidates tried first even when the
-        // platform profile did not classify the route as USB (which is
-        // what normally puts DirectPcm ahead of AAudio). An explicit
-        // user-selected backend is not overridden.
-        val usbTarget = if (backend == OutputBackend.Auto) {
-            UsbAudioRuntime.manager?.devices?.value?.let { selectUsbPlaybackTarget(it, info.sampleRate, info.channels) }
-        } else null
-        val orderedCandidates = if (usbTarget != null) {
-            candidates.sortedBy { if (it.backend == OutputBackend.DirectPcm) 0 else 1 }
-        } else candidates
+        // A newly eligible raw USB target precedes a cached Android output.
+        val orderedCandidates = candidates.sortedBy { if (it.usbTarget != null) 0 else 1 }
         val fast = lowLatency && profile.deviceClass == HardwareDeviceClass.STANDARD_INTERNAL
         plan = negotiateOutput(orderedCandidates, generation, forceShared, settings.mixerFree, { trace ->
             signal.value = signal.value.copy(negotiation = trace, fallbackReason = trace.fallbackReason)
@@ -258,7 +247,11 @@ class NativeFlacPlaybackEngine(
             }
         }
         requireNotNull(plan).let { chosen -> synchronized(planCache) { planCache[planKey] = chosen } }
-        signal.value = signal.value.copy(negotiation = signal.value.negotiation?.copy(phase = RoutePhase.ACTIVE))
+        signal.value = signal.value.copy(
+            negotiation = signal.value.negotiation?.copy(phase = RoutePhase.ACTIVE),
+            fallbackReason = platformUsbFallbackReason(info, requireNotNull(plan),
+                UsbAudioRuntime.manager?.devices?.value.orEmpty()) ?: signal.value.fallbackReason,
+        )
     }
     private fun startDirect(candidate:StreamPlan, record:(MixerRequest)->Unit) {
             val active = token
@@ -275,14 +268,7 @@ class NativeFlacPlaybackEngine(
                     }
                 }
             }
-            // A permitted USB DAC advertising this exact rate gets raw
-            // isochronous output; everything else keeps the platform path.
-            val usb = UsbAudioRuntime.manager?.devices?.value?.let { devices ->
-                selectUsbPlaybackTarget(devices, candidate.rate, NativeEngine.sourceChannels())
-            }
-            direct = if (usb != null)
-                UsbPcmAudioOutput(requireNotNull(UsbAudioRuntime.manager), usb, gain, settings.dither && !settings.locked)
-            else DirectPcmAudioOutput(audio, finished)
+            direct = createPcmOutput(candidate, audio, gain, settings.dither && !settings.locked, finished)
             direct!!.start(candidate,profile.deviceId,profile.framesPerBurst,record)
     }
     override fun play() {

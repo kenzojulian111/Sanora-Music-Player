@@ -365,7 +365,9 @@ private fun BitPerfectEvidenceCard(signal: AudioSignalPathDiagnostics) {
 private fun UsbAudioCard() {
     val devices by com.sonora.playback.PlaybackRuntime.usbAudio.collectAsState()
     val hardwareVolume by com.sonora.core.audio.usb.UsbAudioRuntime.hardwareVolumePercent.collectAsState()
-    val volumeDrag = remember { mutableStateOf(100f) }
+    val signal by com.sonora.playback.PlaybackRuntime.diagnostics.collectAsState()
+    val generation = com.sonora.core.audio.usb.UsbAudioRuntime.outputGeneration
+    val volumeDrag = remember(signal.clientStream.usbDeviceId, generation) { mutableStateOf(hardwareVolume ?: 0f) }
     androidx.compose.runtime.LaunchedEffect(hardwareVolume) { hardwareVolume?.let { volumeDrag.value = it } }
     if (devices.isEmpty()) return
     GlassSurface {
@@ -374,14 +376,14 @@ private fun UsbAudioCard() {
             devices.forEach { device ->
                 Text(device.displayName, style = paramStrong)
                 Text(device.capabilitySummary(), style = paramStyle)
-                if (device.hasPermission && device.descriptors.hasVolumeControl && hardwareVolume != null) {
+                if (device.deviceId == signal.clientStream.usbDeviceId && hardwareVolume != null) {
                     Text(stringResource(R.string.safe_gain), style = captionStyle, color = MaterialTheme.colorScheme.error)
                     Text("DAC hardware volume · ${volumeDrag.value.toInt()}%", style = captionStyle)
                     Slider(
                         value = volumeDrag.value,
                         onValueChange = { volumeDrag.value = it },
                         onValueChangeFinished = {
-                            com.sonora.core.audio.usb.UsbAudioRuntime.setHardwareVolumePercent(volumeDrag.value)
+                            com.sonora.playback.HardwareVolumeRuntime.commands?.setPercent(volumeDrag.value, generation)
                         },
                         valueRange = 0f..100f,
                     )

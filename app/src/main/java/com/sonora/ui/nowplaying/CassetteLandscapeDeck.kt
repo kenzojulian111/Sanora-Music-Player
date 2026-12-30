@@ -257,6 +257,8 @@ private fun CassetteStatus(visible: Boolean, modifier: Modifier) {
     var clock by remember { mutableStateOf(formatClockNow()) }
     var battery by remember { mutableIntStateOf(-1) }
     var charging by remember { mutableStateOf(false) }
+    val directUsb by com.sonora.core.audio.usb.UsbAudioRuntime.directActive.collectAsState()
+    val dacVolume by com.sonora.core.audio.usb.UsbAudioRuntime.hardwareVolumePercent.collectAsState()
     var volume by remember { mutableIntStateOf(-1) }
     DisposableEffect(context, visible) {
         if (!visible) return@DisposableEffect onDispose { }
@@ -299,7 +301,7 @@ private fun CassetteStatus(visible: Boolean, modifier: Modifier) {
         Row(Modifier.align(Alignment.CenterStart), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Glyph(Symbol.SpeakerHigh, Modifier.size(13.dp))
-            Text(if (volume >= 0) volume.toString() else "—", color = Color.White, fontSize = 11.sp)
+            Text(if (directUsb) dacVolume?.toInt()?.toString() ?: "Fixed" else if (volume >= 0) volume.toString() else "—", color = Color.White, fontSize = 11.sp)
         }
         Text(clock, Modifier.align(Alignment.Center), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         Text(if (battery >= 0) "$battery%${if (charging) " ⚡" else ""}" else "—", Modifier.align(Alignment.CenterEnd),

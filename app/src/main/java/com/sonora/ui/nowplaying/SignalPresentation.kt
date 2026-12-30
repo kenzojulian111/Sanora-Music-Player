@@ -15,13 +15,13 @@ enum class BitPerfectEvidence { SOFTWARE_VERIFIED, SYSTEM_REPORTED, UNVERIFIED }
 fun AudioSignalPathDiagnostics.bitPerfectEvidence(): BitPerfectEvidence {
     val sourceRate = source?.sampleRate?.takeIf { it > 0 } ?: return BitPerfectEvidence.UNVERIFIED
     val client = clientStream
-    if (openBackend() == null || client.actualRate != sourceRate || routeIsCandidate() || capabilityWarning() != null) {
+    if (fallbackReason != null || openBackend() == null || client.actualRate != sourceRate || routeIsCandidate() || capabilityWarning() != null) {
         return BitPerfectEvidence.UNVERIFIED
     }
     val route = platformRoute
     val hardware = route.reportedHardwareRate?.takeIf { it > 0 }
     val precision = source?.bitsPerSample?.takeIf { it > 0 } ?: return BitPerfectEvidence.UNVERIFIED
-    val width = client.actualEncoding.pcmWidth() ?: return BitPerfectEvidence.UNVERIFIED
+    val width = client.actualValidBits ?: client.actualEncoding.pcmWidth() ?: return BitPerfectEvidence.UNVERIFIED
     if (width < precision || (hardware != null && hardware != sourceRate) ||
         route.settings?.bitPerfectMode != true || route.gain != 1.0 || route.eqSlot != null || decoderLabel() != "Native FLAC") {
         return BitPerfectEvidence.UNVERIFIED
@@ -36,7 +36,7 @@ fun AudioSignalPathDiagnostics.bitPerfectEvidence(): BitPerfectEvidence {
 }
 
 internal fun OutputAttempt.description() = buildString {
-    append(if (backend == OutputBackend.AAudio) "AAudio (Oboe)" else "AudioTrack (PCM)")
+    append(if (sharing == "Exclusive (usbfs)") "USB isochronous" else if (backend == OutputBackend.AAudio) "AAudio (Oboe)" else "AudioTrack (PCM)")
     append(" · $rate Hz · ${pcmLabel(encoding)}")
     sharing?.let { append(" · $it") }
     mixer?.let {
@@ -56,7 +56,13 @@ internal fun OutputAttempt.description() = buildString {
 fun AudioSignalPathDiagnostics.routeId(): Int? = clientStream.routedDeviceId?.takeIf { it > 0 }
     ?: platformRoute.profile?.takeIf { it.connected }?.deviceId
 
-fun AudioSignalPathDiagnostics.routeIsCandidate(): Boolean =
+internal fun AudioSignalPathDiagnostics.observedUsb(): Boolean =
+    clientStream.backend == "USB isochronous" && openBackend() != null &&
+        clientStream.usbDeviceId != null && !clientStream.outputDeviceName.isNullOrBlank()
+
+internal fun AudioSignalPathDiagnostics.hasObservedOutput(): Boolean = openBackend() != null && (observedUsb() || activeDevice() != null)
+
+fun AudioSignalPathDiagnostics.routeIsCandidate(): Boolean = !observedUsb() &&
     (clientStream.routedDeviceId ?: 0) <= 0 && platformRoute.profile?.let {
         it.connected && it.confidence != RouteConfidence.ROUTED
     } == true
@@ -68,6 +74,7 @@ fun AudioSignalPathDiagnostics.activeDevice(): RouteDevice? {
 }
 
 fun AudioSignalPathDiagnostics.outputName(): String {
+    if (observedUsb()) return requireNotNull(clientStream.outputDeviceName)
     activeDevice()?.let { return com.sonora.audio.HardwareAudioProfiler.name(it) }
     val id = routeId()
     val profile = platformRoute.profile?.takeIf { it.connected && it.deviceId == id }
@@ -239,6 +246,9 @@ internal fun AudioSignalPathDiagnostics.fidelityScore(): FidelityEstimate {
         val label = if (c.backend == "AudioTrack") "AudioTrack: limited telemetry" else "Incomplete telemetry"
         return FidelityEstimate(null, label, "Unverified", sorted)
     }
+    if (fallbackReason != null) {
+        return FidelityEstimate(null, "Compatibility output", "Unverified", sorted)
+    }
     val score = (100 - sorted.sumOf { it.second }).coerceIn(0, 100)
     val label = when {
         score >= 100 -> "No reported deviations"
@@ -262,6 +272,7 @@ fun AudioSignalPathDiagnostics.fidelityLabel() = when {
     openBackend() == null -> "Stream inactive"
     capabilityWarning() != null -> "Format reports differ"
     conversion() != null -> "Rate mismatch"
+    fallbackReason != null -> "Compatibility output"
     platformRoute.bitPerfect && platformRoute.gain == 1.0 -> "Bit-perfect preference confirmed"
     clientStream.actualRate == source?.sampleRate -> "Source-rate stream"
     else -> "Hardware path unknown"

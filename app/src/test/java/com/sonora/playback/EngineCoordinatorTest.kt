@@ -445,7 +445,7 @@ class EngineCoordinatorTest {
         }
     }
 
-    @Test fun localLossyUsesAAudioForAutoButHonorsExplicitPcmWhilePaused() = runTest {
+    @Test fun localLossyPreservesAutoButHonorsExplicitPcmWhilePaused() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         mockStatic(Log::class.java).use {
             val bridges = mutableListOf<FakeEngine>()
@@ -460,7 +460,7 @@ class EngineCoordinatorTest {
                 `when`(uri.lastPathSegment).thenReturn("track.mp3")
                 coordinator.openTrack(uri, forceMedia3 = false).getOrThrow()
                 assertEquals(ActiveEngineType.PCM_BRIDGE, coordinator.activeEngineType.value)
-                assertEquals(OutputBackend.AAudio, bridges.single().openedBackend)
+                assertEquals(OutputBackend.Auto, bridges.single().openedBackend)
                 coordinator.seekToMs(3210L).getOrThrow()
                 coordinator.switchBackend(OutputBackend.DirectPcm)
                 runCurrent()
@@ -478,7 +478,7 @@ class EngineCoordinatorTest {
                 bridges[1].playbackState.value = EngineState.Error
                 runCurrent()
                 assertEquals(3, bridges.size)
-                assertEquals(OutputBackend.AAudio, bridges.last().openedBackend)
+                assertEquals(OutputBackend.Auto, bridges.last().openedBackend)
                 assertEquals(listOf(7888L), bridges.last().seeks)
                 assertEquals(1, bridges.last().plays)
                 assertFalse(coordinator.outputBackend.value.isSwitching)
@@ -487,6 +487,95 @@ class EngineCoordinatorTest {
             } finally {
                 coordinator.release()
                 Dispatchers.resetMain()
+            }
+        }
+    }
+
+    @Test fun alacInM4aUsesMedia3AndNeverConstructsThePcm16Bridge() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        mockStatic(Log::class.java).use {
+            val selected = mutableListOf<Boolean>()
+            val uri = mock(Uri::class.java)
+            `when`(uri.scheme).thenReturn("content")
+            `when`(uri.lastPathSegment).thenReturn("album.m4a")
+            val coordinator = EngineCoordinator(mock(Context::class.java), backgroundScope,
+                { native -> selected += native; FakeEngine({}) }, { false },
+                createBridgeEngine = { error("ALAC must not enter the PCM16 bridge") })
+            try {
+                coordinator.openTrack(uri, forceMedia3 = false, trackMime = "audio/mp4; codecs=alac").getOrThrow()
+                assertEquals(listOf(false), selected)
+                assertEquals(ActiveEngineType.MEDIA3_FALLBACK, coordinator.activeEngineType.value)
+            } finally { coordinator.release(); Dispatchers.resetMain() }
+        }
+    }
+
+    @Test fun strictModeAdmitsThePcmBridgeForExclusiveOutputNegotiation() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        mockStatic(Log::class.java).use {
+            val bridge = FakeEngine({})
+            val uri = mock(Uri::class.java)
+            `when`(uri.scheme).thenReturn("content")
+            `when`(uri.lastPathSegment).thenReturn("track.opus")
+            val coordinator = EngineCoordinator(mock(Context::class.java), backgroundScope,
+                { error("Expected native PCM bridge") }, { false }, createBridgeEngine = { bridge },
+                preferences = FakeBackendStore(mixerFree = true))
+            try {
+                coordinator.openTrack(uri, forceMedia3 = false).getOrThrow()
+                assertEquals(ActiveEngineType.PCM_BRIDGE, coordinator.activeEngineType.value)
+                assertEquals(OutputBackend.Auto, bridge.openedBackend)
+            } finally { coordinator.release(); Dispatchers.resetMain() }
+        }
+    }
+
+    @Test fun driveFlacMagicOpensItsOriginalIdentityOnNativeWithAutoIntact() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        mockStatic(Log::class.java).use {
+            val nativeEngine = FakeEngine({})
+            val uri = mock(Uri::class.java)
+            `when`(uri.scheme).thenReturn("drive")
+            `when`(uri.authority).thenReturn("public-file")
+            val choices = mutableListOf<Boolean>()
+            val coordinator = EngineCoordinator(mock(Context::class.java), backgroundScope,
+                { native -> choices += native; nativeEngine },
+                resolveDrive = { DriveStream.Resolved("https://drive.invalid/audio", isFlac = true) })
+            try {
+                coordinator.openTrack(uri, forceMedia3 = false, trackMime = "application/octet-stream").getOrThrow()
+                assertEquals(listOf(true), choices)
+                assertSame(uri, nativeEngine.openedUri)
+                assertEquals(OutputBackend.Auto, nativeEngine.openedBackend)
+                assertEquals(ActiveEngineType.NATIVE_FLAC, coordinator.activeEngineType.value)
+            } finally { coordinator.release(); Dispatchers.resetMain() }
+        }
+    }
+
+    @Test fun failedNativeDriveFlacFallsBackWithAnAccurateReasonAndResolvedHttpUri() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        mockStatic(Log::class.java).use {
+            mockStatic(Uri::class.java).use { uriApi ->
+                val uri = mock(Uri::class.java)
+                val httpUri = mock(Uri::class.java)
+                val url = "https://drive.invalid/audio"
+                `when`(uri.scheme).thenReturn("drive")
+                `when`(uri.authority).thenReturn("public-file")
+                uriApi.`when`<Uri> { Uri.parse(url) }.thenReturn(httpUri)
+                val fallback = FakeEngine({})
+                val choices = mutableListOf<Boolean>()
+                val coordinator = EngineCoordinator(mock(Context::class.java), backgroundScope, { native ->
+                    choices += native
+                    if (native) object : FakeEngine({}) {
+                        override suspend fun open(uri: Uri, backend: OutputBackend): Result<SourceStreamInfo> =
+                            Result.failure(java.io.IOException("Native FLAC unavailable"))
+                    } else fallback
+                }, resolveDrive = { DriveStream.Resolved(url, isFlac = true) })
+                try {
+                    coordinator.openTrack(uri, forceMedia3 = false, trackMime = "audio/flac").getOrThrow()
+                    assertEquals(listOf(true, false), choices)
+                    assertSame(httpUri, fallback.openedUri)
+                    val reason = coordinator.diagnostics.value.fallbackReason!!
+                    assertTrue(reason.contains("Google Drive FLAC"))
+                    assertTrue(reason.contains("native FLAC failed"))
+                    assertFalse(reason.contains("not identified"))
+                } finally { coordinator.release(); Dispatchers.resetMain() }
             }
         }
     }
@@ -502,7 +591,7 @@ class EngineCoordinatorTest {
                 val uri = mock(Uri::class.java)
                 coordinator.openTrack(uri, forceMedia3 = false).getOrThrow()
                 assertEquals(ActiveEngineType.MEDIA3_FALLBACK, coordinator.activeEngineType.value)
-                assertTrue(coordinator.diagnostics.value.fallbackReason!!.contains("not identified as FLAC"))
+                assertTrue(coordinator.diagnostics.value.fallbackReason!!.contains("outside the native FLAC"))
                 identified = true
                 coordinator.openTrack(uri, forceMedia3 = true).getOrThrow()
                 created.last().diagnostics.value = AudioSignalPathDiagnostics(detail = "buffering", fallbackReason = "generic")
@@ -607,8 +696,8 @@ class EngineCoordinatorTest {
         }
     }
 
-    private class FakeBackendStore(var mixerFree: Boolean = false) : BackendStore {
-        private var saved = OutputBackend.Auto
+    private class FakeBackendStore(var mixerFree: Boolean = false, initial: OutputBackend = OutputBackend.Auto) : BackendStore {
+        private var saved = initial
         override suspend fun policy() = OutputPolicy(saved, PlatformRouteInfo(
             settings = DeviceSettings("speaker", locked = true, backend = saved, mixerFree = mixerFree),
         ))
@@ -628,12 +717,12 @@ class EngineCoordinatorTest {
         playbackState.value = EngineState.Error
     }
 
-    @Test fun autoNegotiatesAAudioThenPcmAtSameHeadWithoutChangingSavedPolicy() {
+    @Test fun autoReachesTheNegotiatorAndRetriesPcmAtSameHeadWithoutChangingSavedPolicy() {
         val first = FrameEngine()
         val next = FrameEngine()
         val store = FakeBackendStore()
         handoffTest(first, next, preferences = store) { coordinator ->
-            assertEquals(OutputBackend.AAudio, first.openedBackend)
+            assertEquals(OutputBackend.Auto, first.openedBackend)
             first.progress.value = first.pausedHead
             first.rejectOutput()
             runCurrent()
@@ -675,6 +764,24 @@ class EngineCoordinatorTest {
             runCurrent()
             assertEquals(OutputBackendUiState(OutputBackend.DirectPcm, activeBackend = "USB isochronous"),
                 coordinator.outputBackend.value)
+        }
+    }
+
+    @Test fun switchingToAutoAcceptsCustomUsbInsteadOfRequiringAAudio() {
+        val first = FrameEngine()
+        val usb = FrameEngine()
+        handoffTest(first, usb, preferences = FakeBackendStore(initial = OutputBackend.AAudio)) { coordinator ->
+            first.reportOutput("AAudio")
+            first.playbackState.value = EngineState.Playing
+            runCurrent()
+            coordinator.switchBackend(OutputBackend.Auto)
+            runCurrent()
+            assertEquals(OutputBackend.Auto, usb.openedBackend)
+            usb.reportOutput("USB isochronous")
+            usb.playbackState.value = EngineState.Playing
+            runCurrent()
+            assertEquals(OutputBackendUiState(OutputBackend.Auto, activeBackend = "USB isochronous"), coordinator.outputBackend.value)
+            assertNull(coordinator.outputBackend.value.switchError)
         }
     }
 

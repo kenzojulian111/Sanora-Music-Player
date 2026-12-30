@@ -30,16 +30,19 @@ data class DriveMetadata(
  * not pay for it again.
  */
 object DriveStream {
+    internal data class Resolved(val url: String, val isFlac: Boolean)
     private const val TTL_MS = 20 * 60 * 1000L
     private const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"
-    private val cache = ConcurrentHashMap<String, Pair<Long, String>>()
+    private val cache = ConcurrentHashMap<String, Pair<Long, Resolved>>()
 
-    suspend fun resolve(id: String): String = withContext(Dispatchers.IO) {
+    suspend fun resolve(id: String): String = resolveAudio(id).url
+
+    internal suspend fun resolveAudio(id: String): Resolved = withContext(Dispatchers.IO) {
         cache[id]?.takeIf { it.first > System.currentTimeMillis() }?.let { return@withContext it.second }
-        val url = check(id)
-        cache[id] = System.currentTimeMillis() + TTL_MS to url
-        url
+        val resolved = checkAudioUrl(DriveLink.downloadUrl(id))
+        cache[id] = System.currentTimeMillis() + TTL_MS to resolved
+        resolved
     }
 
     /** The player reported [id]'s URL dead: the next play resolves again. */
@@ -78,27 +81,28 @@ object DriveStream {
         }
     }
 
-    private fun check(id: String): String {
-        val direct = DriveLink.downloadUrl(id)
+    internal fun checkAudioUrl(direct: String): Resolved {
         val first = peek(direct)
         if (first.code !in 200..299) throw IOException("Google Drive answered HTTP ${first.code}")
-        if (!first.isHtml) return direct
+        if (!first.isHtml) return Resolved(direct, first.isFlac)
         val retry = formAction(first.body) ?: throw IOException(
             "Google Drive returned a web page instead of audio. Share the file as anyone with the link.",
         )
         val second = peek(retry)
-        if (second.code in 200..299 && !second.isHtml) return retry
+        if (second.code !in 200..299) throw IOException("Google Drive answered HTTP ${second.code}")
+        if (!second.isHtml) return Resolved(retry, second.isFlac)
         throw IOException(
             "Google Drive did not return the audio. Check that the file is public and its download quota is not exceeded.",
         )
     }
 
-    private class Peek(val code: Int, val isHtml: Boolean, val body: String)
+    private class Peek(val code: Int, val isHtml: Boolean, val body: String, val isFlac: Boolean)
 
     private fun peek(url: String): Peek {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             setRequestProperty("User-Agent", USER_AGENT)
-            setRequestProperty("Range", "bytes=0-0")
+            setRequestProperty("Range", "bytes=0-3")
+            setRequestProperty("Accept-Encoding", "identity")
             connectTimeout = 15_000
             readTimeout = 20_000
             instanceFollowRedirects = true
@@ -106,14 +110,23 @@ object DriveStream {
         }
         try {
             val code = conn.responseCode
+            if (code !in 200..299) return Peek(code, false, "", false)
             val type = conn.contentType.orEmpty()
-            val isHtml = type.startsWith("text/html", ignoreCase = true)
-            val body = if (isHtml) {
-                runCatching { conn.inputStream.use { it.readCappedUtf8(256 * 1024) } }.getOrDefault("")
-            } else {
-                ""
+            return conn.inputStream.use { input ->
+                val prefix = ByteArray(4)
+                var count = 0
+                while (count < prefix.size) {
+                    val read = input.read(prefix, count, prefix.size - count)
+                    if (read <= 0) break
+                    count += read
+                }
+                val text = String(prefix, 0, count, Charsets.UTF_8)
+                val isHtml = type.contains("html", ignoreCase = true) || text.trimStart().startsWith("<")
+                // Even a server ignoring Range can only contribute four audio
+                // bytes here. Confirmation HTML has a separate bounded cap.
+                val body = if (isHtml) text + input.readCappedUtf8(256 * 1024 - count) else ""
+                Peek(code, isHtml, body, count == 4 && text == "fLaC")
             }
-            return Peek(code, isHtml, body)
         } finally {
             conn.disconnect()
         }

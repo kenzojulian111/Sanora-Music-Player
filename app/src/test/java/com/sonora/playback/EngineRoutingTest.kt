@@ -27,9 +27,19 @@ class EngineRoutingTest {
         assertTrue(EngineRouting.isLossy("audio/aac", "track.bin"))
         assertTrue(EngineRouting.isLossy(null, "TRACK.MP3"))
         assertTrue(EngineRouting.isLossy(null, "track.opus"))
-        assertTrue(EngineRouting.isLossy(null, "track.m4a"))
-        assertTrue(EngineRouting.isLossy("audio/mp4", "track.bin"))
+        assertFalse(EngineRouting.isLossy(null, "track.m4a"))
+        assertFalse(EngineRouting.isLossy("audio/mp4", "track.bin"))
         assertTrue(EngineRouting.isLossy(null, "track.webm"))
+    }
+    @Test fun alacAndAmbiguousMp4ContainersAlwaysStayOutsidePcm16Bridge() {
+        for (mime in listOf(null, "audio/alac", "audio/x-alac", "audio/mp4", "audio/mp4; codecs=alac", "audio/x-m4a")) {
+            for (name in listOf("track.m4a", "TRACK.MP4", "track.alac")) {
+                assertFalse("$mime / $name", EngineRouting.isLossy(mime, name))
+            }
+        }
+        assertFalse(EngineRouting.isLossy("audio/mp4; codecs=alac", "track.bin"))
+        assertFalse(EngineRouting.isLossy("audio/aiff", "track.aiff"))
+        assertFalse(EngineRouting.isLossy("audio/x-aiff", "track.bin"))
     }
     @Test fun losslessIsNeverLossyEvenWithContainerMime() {
         assertFalse(EngineRouting.isLossy("audio/ogg", "track.flac"))
@@ -48,7 +58,9 @@ class EngineRoutingTest {
         assertTrue(route(local = true))
         assertTrue(route(addon = true, mime = "audio/aac"))
         assertTrue(route(addon = true, mime = "audio/ogg; codecs=opus"))
-        assertTrue(route(addon = true, mime = "audio/mp4"))
+        assertFalse(route(addon = true, mime = "audio/mp4"))
+        assertFalse(route(addon = true, mime = "audio/mp4; codecs=alac"))
+        assertFalse(route(addon = true, mime = "audio/mp4; codecs=mp4a.40.2"))
         // Exclusions always win over the local/addon hints.
         assertFalse(route(ytm = true, local = true))
         assertFalse(route(ytm = true, addon = true, mime = "audio/opus"))

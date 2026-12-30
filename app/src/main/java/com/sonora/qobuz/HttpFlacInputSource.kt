@@ -11,6 +11,7 @@ internal class HttpFlacInputSource(
     private val client: Call.Factory,
     private val resolve: (Boolean) -> HttpUrl,
     private val capacity: Int = 4 shl 20,
+    private val validateResponse: (Response, Long) -> Unit = { _, _ -> },
     private val sleep: (Long) -> Unit = Thread::sleep,
 ) : Closeable {
     init { require(capacity >= 2) }
@@ -24,9 +25,9 @@ internal class HttpFlacInputSource(
     @Volatile private var reader: Thread? = null
     @Volatile var length = -1L
         private set
-    private val worker = thread(name="qobuz-http") {
-        try { produce() } catch (_: Exception) {
-            if (!closed) error = IOException("STREAM_ERROR")
+    private val worker = thread(name="sonora-http-flac") {
+        try { produce() } catch (failure: Exception) {
+            if (!closed) error = failure as? IOException ?: IOException("HTTP stream failed", failure)
         } finally { LockSupport.unpark(reader) }
     }
 
@@ -89,7 +90,9 @@ internal class HttpFlacInputSource(
         while (!closed) {
             if (published == length) { LockSupport.parkNanos(100_000_000); continue }
             val epoch = generation
-            val start = synchronized(this) { consumed }
+            // Bytes before published are already committed to the bounded
+            // ring. Resume there after a bounded response or a reconnect.
+            val start = synchronized(this) { published }
             var retryAfter = 0L
             try {
                 val url = resolve(refresh)
@@ -105,22 +108,24 @@ internal class HttpFlacInputSource(
                         renewed = true
                         return@use
                     }
+                    validateResponse(response, start)
                     if (response.code == 429 || response.code in 500..599) {
                         retryAfter = (response.header("Retry-After")?.toLongOrNull() ?: 0).coerceIn(0,60)*1000
-                        throw IOException("Temporary HTTP failure")
+                        throw IOException("HTTP ${response.code}; retry later")
                     }
                     val range = response.header("Content-Range")?.let { RANGE.matchEntire(it)?.groupValues }
                     val total = when {
-                        response.code == 206 && range != null && range[1].toLong() == start &&
-                            range[2].toLong() == range[3].toLong()-1 -> range[3].toLong()
+                        response.code == 206 && range != null && range[1].toLongOrNull() == start &&
+                            (range[2].toLongOrNull() ?: -1) in start until (range[3].toLongOrNull() ?: -1) -> range[3].toLong()
                         response.code == 200 && start == 0L -> response.body.contentLength()
-                        else -> error("Invalid byte range")
+                        else -> throw IOException("HTTP ${response.code}: server did not honor byte range at $start")
                     }
-                    check(total > 0 && (length < 0 || total == length))
+                    if (total <= 0 || (length >= 0 && total != length)) throw IOException("HTTP resource size changed or is unknown")
                     length = total
+                    val responseEnd = if (response.code == 206) requireNotNull(range)[2].toLong() + 1 else total
                     val input = response.body.byteStream()
                     var cursor = start
-                    while (!closed && generation == epoch && cursor < total) {
+                    while (!closed && generation == epoch && cursor < responseEnd) {
                         // A seek replaces both offsets. Never combine offsets from two generations.
                         val free = synchronized(this) {
                             if (closed || generation != epoch) return@use
@@ -131,11 +136,12 @@ internal class HttpFlacInputSource(
                                 LockSupport.parkNanos(100_000_000)
                             continue
                         }
-                        val n = input.read(scratch, 0, minOf(scratch.size, free, (total-cursor).coerceAtMost(32768).toInt()))
+                        val n = input.read(scratch, 0, minOf(scratch.size, free, (responseEnd-cursor).coerceAtMost(32768).toInt()))
                         if (n <= 0) throw IOException("Unexpected EOF")
                         synchronized(this) {
                             if (closed || generation != epoch) return@use
-                            // Re-fetch from the acknowledged cursor, skipping the still-buffered prefix.
+                            // A retired response must never overwrite a newer
+                            // generation's committed bytes.
                             val skip = minOf(n.toLong(),published-cursor).toInt()
                             val count = n-skip
                             val index = (published%capacity).toInt()

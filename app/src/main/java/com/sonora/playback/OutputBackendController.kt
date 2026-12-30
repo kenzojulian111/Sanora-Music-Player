@@ -34,10 +34,6 @@ internal fun String?.nativeBackend(): OutputBackend? = when {
     else -> null
 }
 
-/** Auto is a preference, never an assertion that this transport actually opened. */
-internal fun OutputBackend.firstNativeOutput(): OutputBackend =
-    if (this == OutputBackend.Auto) OutputBackend.AAudio else this
-
 internal data class OutputPolicy(val backend: OutputBackend, val route: PlatformRouteInfo = PlatformRouteInfo()) {
     val mixerFree get() = route.settings?.mixerFree == true
 }

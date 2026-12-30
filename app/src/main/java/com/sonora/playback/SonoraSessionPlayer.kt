@@ -31,6 +31,25 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
   get()=queueState.value.index
   set(value) { queue.select(value) }
  private var ready=false
+ private val usbDevice = DeviceInfo.Builder(DeviceInfo.PLAYBACK_TYPE_REMOTE).setMaxVolume(100).build()
+ internal val buttons = PhysicalMediaButtons(scope, { com.sonora.core.audio.usb.UsbAudioRuntime.directActive.value }) { action ->
+  when(action) {
+   ButtonAction.PLAY -> play()
+   ButtonAction.PAUSE -> pause()
+   ButtonAction.TOGGLE -> if(playWhenReady) pause() else play()
+   ButtonAction.STOP -> stop()
+   ButtonAction.NEXT -> skipQueue(1)
+   ButtonAction.PREVIOUS -> skipQueue(-1)
+   ButtonAction.FORWARD, ButtonAction.REWIND -> if(isCommandAvailable(COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) {
+    val offset=if(action==ButtonAction.FORWARD) 10_000L else -10_000L
+    seekTo((currentPosition+offset).coerceIn(0L,duration.takeIf {it>0} ?: Long.MAX_VALUE))
+   }
+   ButtonAction.LOUDER -> HardwareVolumeRuntime.commands?.adjust(1)
+   ButtonAction.QUIETER -> HardwareVolumeRuntime.commands?.adjust(-1)
+   // No software mute and no pretending DAC minimum volume is a hardware mute.
+   ButtonAction.TOGGLE_MUTE -> Unit
+  }
+ }
  private var prepared=false
  private var opening=false
  private var repeat=REPEAT_MODE_OFF
@@ -95,6 +114,8 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
  private var errorText: String? = null
  private var sessionError: PlaybackException? = null
  init {
+  scope.launch { com.sonora.core.audio.usb.UsbAudioRuntime.directActive.collect { invalidateState() } }
+  scope.launch { com.sonora.core.audio.usb.UsbAudioRuntime.hardwareVolumePercent.collect { invalidateState() } }
   scope.launch { coordinator.outputRevision.drop(1).collect { controls.withLock {
    // Reopening a renderer discards its decoder's lookahead, not the session queue.
    if(nextRevision!=coordinator.outputRevision.value) {
@@ -180,6 +201,12 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
    COMMAND_SEEK_TO_NEXT,COMMAND_SEEK_TO_PREVIOUS,COMMAND_SET_REPEAT_MODE,COMMAND_SET_SHUFFLE_MODE)
   val commandBuilder=Player.Commands.Builder()
   commandCodes.filter { canSeek || it !in listOf(COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,COMMAND_SEEK_TO_MEDIA_ITEM) }.forEach { commandBuilder.add(it) }
+  val directUsb=com.sonora.core.audio.usb.UsbAudioRuntime.directActive.value
+  val hardwareVolume=com.sonora.core.audio.usb.UsbAudioRuntime.hardwareVolumePercent.value
+  if(directUsb) {
+   commandBuilder.add(COMMAND_GET_DEVICE_VOLUME)
+   if(hardwareVolume!=null) commandBuilder.add(COMMAND_ADJUST_DEVICE_VOLUME_WITH_FLAGS)
+  }
   val commands=commandBuilder.build()
   val duration=duration()
   if(playlistItems!==items || playlistIndex!=index || playlistDuration!=duration || playlistSeekable!=canSeek) {
@@ -197,11 +224,20 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
    .setPlaybackState(playback).setRepeatMode(repeat).setShuffleModeEnabled(shuffle)
    .setContentPositionMs(positionSupplier)
    .setIsLoading(playback==STATE_BUFFERING)
+  if(directUsb) result.setDeviceInfo(usbDevice).setDeviceVolume(hardwareVolume?.toInt() ?: 0)
   if(items.isNotEmpty()) result.setCurrentMediaItemIndex(index)
   val message=coordinator.error.value.takeIf {playback==STATE_IDLE}
   if(message!=errorText) {errorText=message;sessionError=message?.let {PlaybackException(it,null,PlaybackException.ERROR_CODE_UNSPECIFIED)}}
   result.setPlayerError(sessionError)
   return result.build()
+ }
+ override fun handleIncreaseDeviceVolume(flags: Int): ListenableFuture<*> {
+  if(com.sonora.core.audio.usb.UsbAudioRuntime.directActive.value) HardwareVolumeRuntime.commands?.adjust(1)
+  return Futures.immediateVoidFuture()
+ }
+ override fun handleDecreaseDeviceVolume(flags: Int): ListenableFuture<*> {
+  if(com.sonora.core.audio.usb.UsbAudioRuntime.directActive.value) HardwareVolumeRuntime.commands?.adjust(-1)
+  return Futures.immediateVoidFuture()
  }
  private fun action(block: suspend ()->Unit): ListenableFuture<*> {
   val future=SettableFuture.create<Void>()
@@ -231,6 +267,7 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
   if(requestFocus()) coordinator.play() else ready=false
  }
  private fun pauseSession() {
+  buttons.reset()
   flushHistory()
   playVersion++
   ready=false
@@ -243,6 +280,7 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
   if(media.isNotEmpty()) replaceQueue(media,0,0,startShuffled=true)
  }
  private fun replaceQueue(mediaItems: List<MediaItem>,startIndex: Int,startPositionMs: Long,startShuffled: Boolean): ListenableFuture<*> {
+  buttons.reset()
   val version=++sourceVersion
   val requestedPlay=playVersion
   seekVersion++
@@ -326,12 +364,14 @@ class SonoraSessionPlayer(private val coordinator: EngineCoordinator,private val
   } else pauseSession()
  }
  override fun handleStop(): ListenableFuture<*> {
+  buttons.reset()
   finishHistory()
   sourceVersion++;seekVersion++
   playVersion++;ready=false;coordinator.stop();abandonFocus()
   return action {prepared=false;queuedIndex=null;nextAttempted=false}
  }
  override fun handleRelease(): ListenableFuture<*> {
+  buttons.reset()
   sourceVersion++;seekVersion++
   coordinator.cancelPendingOpen()
   pauseSession()

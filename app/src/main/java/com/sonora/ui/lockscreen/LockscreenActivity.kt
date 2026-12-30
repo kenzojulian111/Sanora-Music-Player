@@ -67,6 +67,10 @@ class LockscreenActivity : ComponentActivity() {
         }
     }
 
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean =
+        com.sonora.playback.dispatchUsbVolumeKey(event) || super.onKeyDown(keyCode, event)
+    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean =
+        com.sonora.playback.dispatchUsbVolumeKey(event) || super.onKeyUp(keyCode, event)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         keyguard = getSystemService(KeyguardManager::class.java)

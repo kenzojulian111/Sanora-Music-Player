@@ -7,6 +7,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OutputBackendControllerTest {
+    @Test fun autoKeepsItsPolicyWhenTheNegotiatorOpensCustomUsb() {
+        val controller = OutputBackendController()
+        controller.restore(OutputBackend.AAudio)
+        controller.report("AAudio")
+        val request = checkNotNull(controller.begin(OutputBackend.Auto))
+        controller.report("USB isochronous")
+        controller.finish(request)
+        assertEquals(OutputBackend.Auto, controller.state.value.selectedBackend)
+        assertEquals("USB isochronous", controller.state.value.activeBackend)
+        assertEquals(OutputBackend.DirectPcm, controller.state.value.activeBackend.nativeBackend())
+    }
     @Test fun selectorHighlightsPendingRequestAndIgnoresStaleCompletions() {
         val controller = OutputBackendController()
         val ui = controller.state

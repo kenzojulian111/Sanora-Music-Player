@@ -117,9 +117,12 @@ internal fun HardwareVolume(compact: Boolean = false) {
     val stream = AudioManager.STREAM_MUSIC
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val fixed = remember(manager) { manager.isVolumeFixed }
+    val direct by com.sonora.core.audio.usb.UsbAudioRuntime.directActive.collectAsState()
+    val hardware by com.sonora.core.audio.usb.UsbAudioRuntime.hardwareVolumePercent.collectAsState()
     var max by remember { mutableIntStateOf(manager.getStreamMaxVolume(stream).coerceAtLeast(1)) }
     var current by remember { mutableIntStateOf(manager.getStreamVolume(stream)) }
-    var preview by remember { mutableStateOf<Float?>(null) }
+    val generation = com.sonora.core.audio.usb.UsbAudioRuntime.outputGeneration
+    var preview by remember(direct, generation) { mutableStateOf<Float?>(null) }
     LaunchedEffect(manager, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
@@ -129,24 +132,36 @@ internal fun HardwareVolume(compact: Boolean = false) {
             }
         }
     }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Glyph(Symbol.SpeakerLow, Modifier.size(18.dp))
-        ElasticSlider("Media volume", preview ?: (current.toFloat() / max).coerceIn(0f, 1f), !fixed,
-            modifier = Modifier.weight(1f).then(if (compact) Modifier.height(32.dp) else Modifier),
-            idleThickness = 6.dp, activeThickness = 6.dp, onChange = { value ->
-                preview = value
-                // Live volume: the level follows the thumb while dragging,
-                // not only when the finger lifts.
-                manager.setStreamVolume(stream, (value * max).roundToInt(), 0)
-                current = manager.getStreamVolume(stream)
-            }, onFinish = {
-                preview?.let {
-                    manager.setStreamVolume(stream, (it * max).roundToInt(), 0)
-                    current = manager.getStreamVolume(stream)
-                }
-                preview = null
-            })
-        Glyph(Symbol.SpeakerHigh, Modifier.size(18.dp))
+    val value = if (direct) (hardware ?: 0f) / 100f else current.toFloat() / max
+    Column {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Glyph(Symbol.SpeakerLow, Modifier.size(18.dp))
+            ElasticSlider(if (direct) "DAC hardware volume" else "Media volume", preview ?: value.coerceIn(0f, 1f),
+                if (direct) hardware != null else !fixed,
+                modifier = Modifier.weight(1f).then(if (compact) Modifier.height(32.dp) else Modifier),
+                idleThickness = 6.dp, activeThickness = 6.dp, onChange = { next ->
+                    preview = next
+                    if (!direct) {
+                        manager.setStreamVolume(stream, (next * max).roundToInt(), 0)
+                        current = manager.getStreamVolume(stream)
+                    }
+                }, onFinish = {
+                    preview?.let { next ->
+                        if (direct) com.sonora.playback.HardwareVolumeRuntime.commands?.setPercent(next * 100f, generation)
+                        else {
+                            manager.setStreamVolume(stream, (next * max).roundToInt(), 0)
+                            current = manager.getStreamVolume(stream)
+                        }
+                    }
+                    preview = null
+                })
+            Glyph(Symbol.SpeakerHigh, Modifier.size(18.dp))
+        }
+        if (direct) {
+            Text(if (hardware == null) "USB direct ? Fixed volume" else "DAC hardware volume", style = MaterialTheme.typography.labelSmall)
+            if (hardware == null) Text(androidx.compose.ui.res.stringResource(com.sonora.R.string.safe_gain),
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+        }
     }
 }
 

@@ -74,6 +74,8 @@ data class UsbAudioStream(
     val feedbackEndpointAddress: Int = 0,
     val feedbackMaxPacketSize: Int = 0,
     val feedbackInterval: Int = 0,
+    /** AS General bTerminalLink identifies the playback signal path for control-plane volume. */
+    val terminalLink: Int = 0,
 )
 
 data class UsbAudioControl(
@@ -230,6 +232,7 @@ object UsbAudioDescriptorParser {
                 feedbackEndpointAddress = feedback?.let { it[2].toInt() and 0xff } ?: 0,
                 feedbackMaxPacketSize = feedback?.let { le16(it, 4) and 0x7ff } ?: 0,
                 feedbackInterval = feedback?.let { if (it.size >= 7) it[6].toInt() and 0xff else 0 } ?: 0,
+                terminalLink = streamTerminalLink,
             )
         }
 

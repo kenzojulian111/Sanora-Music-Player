@@ -832,7 +832,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
      PlayPauseButton(p.playing, onToggle, Modifier.size(72.dp), 48.dp)
      SkipButton(Symbol.Next, onNext, 34.dp, Modifier.size(58.dp))
     }
-     if (layout != PlayerTheme.Vinyl && layout != PlayerTheme.Cassette) Box { HardwareVolume(compact=widePoster) }
+     if ((layout != PlayerTheme.Vinyl && layout != PlayerTheme.Cassette) || (signal.observedUsb() && !wideVinyl)) Box { HardwareVolume(compact=widePoster) }
     Column(Modifier.fillMaxWidth().padding(bottom=if (widePoster) 0.dp else 12.dp),
      verticalArrangement=Arrangement.spacedBy(if (widePoster) 0.dp else 10.dp)) {
      Row(Modifier.fillMaxWidth().padding(top=if (wide) 0.dp else 4.dp),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically) {
@@ -842,7 +842,7 @@ private data class LyricsRequest(val source: LyricsSource?, val title: String, v
       }
       Box(Modifier.weight(1f), contentAlignment=Alignment.Center) { SymbolButton(Symbol.Queue,"Up Next queue",{section=3}) }
      }
-     val outputLabel = if (signal.activeDevice() != null) signal.outputName() else "• Output unverified"
+     val outputLabel = if (signal.hasObservedOutput()) signal.outputName() else "• Output unverified"
      Text(if (videoEngine != null) "$outputLabel · Media3 (not Direct USB)" else outputLabel, Modifier.align(Alignment.CenterHorizontally).clickable { section=4 }.padding(horizontal=8.dp),
       style=MaterialTheme.typography.labelSmall, color=muted, maxLines=1, overflow=TextOverflow.Ellipsis)
     }

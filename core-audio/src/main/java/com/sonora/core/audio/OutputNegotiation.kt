@@ -62,11 +62,12 @@ internal fun negotiateOutput(
         // Mixer-free mode: ordinary DirectPcm streams still pass through the
         // Android mixer, so only confirmed bit-perfect DirectPcm plans qualify;
         // AAudio plans must be requested Exclusive.
-        if (mixerFree && !oboe && !plan.perfect) continue
+        if (mixerFree && !oboe && !plan.perfect && plan.usbTarget == null) continue
         if (mixerFree && oboe && forceShared) continue
         var exclusive = oboe && !forceShared
         do {
-            val sharing = if (!oboe) null else if (exclusive) "Exclusive" else "Shared"
+            val sharing = if (plan.usbTarget != null) "Exclusive (usbfs)"
+                else if (!oboe) null else if (exclusive) "Exclusive" else "Shared"
             val request = OutputAttempt(plan.backend, plan.rate, requireNotNull(encodingName(plan.encoding)), sharing)
             attempts.add(request)
             emit(RoutePhase.CONFIG_REQUESTED)
@@ -74,6 +75,10 @@ internal fun negotiateOutput(
             try {
                 emit(RoutePhase.STREAM_OPENING)
                 val result = open(plan, oboe && !exclusive) { mixer = it }
+                if (plan.usbTarget != null &&
+                    (result.backend != "USB isochronous" || result.sharingMode != "Exclusive (usbfs)")) {
+                    throw OutputRejected(OpenFailure.EXCLUSIVE_UNAVAILABLE, "Raw USB output did not open exclusively")
+                }
                 val downgraded = exclusive && result.sharingMode.equals("Shared", true)
                 attempts[attempts.lastIndex] = request.copy(mixer = mixer,
                     failure = if (downgraded) OpenFailure.EXCLUSIVE_UNAVAILABLE else null,
@@ -97,6 +102,12 @@ internal fun negotiateOutput(
                     else -> OpenFailure.UNKNOWN_OPEN_FAILURE
                 }
                 attempts[attempts.lastIndex] = request.copy(mixer = mixer, failure = failure, detail = e.message)
+                // Once raw UAC was selected, strict playback must not evade a failed
+                // DAC clock/format check by opening a platform stream at a guessed rate.
+                if (mixerFree && plan.usbTarget != null) {
+                    emit(RoutePhase.FAILED)
+                    throw OutputRejected(failure, "USB direct cannot open the original ${plan.rate} Hz with No Android mixer enabled. ${e.message}")
+                }
                 if (failure == OpenFailure.DEVICE_DISCONNECTED) {
                     emit(RoutePhase.FAILED)
                     throw e
@@ -109,7 +120,7 @@ internal fun negotiateOutput(
     emit(RoutePhase.FAILED)
     val reason = attempts.lastOrNull()?.detail ?: "No compatible PCM output"
     error(when {
-        mixerFree -> "No mixer-free output available at the source rate: neither Exclusive AAudio nor a bit-perfect mixer opened. Turn off \"No Android mixer\" to play through the Android mixer. $reason"
+        mixerFree -> "No mixer-free output available at the source rate: no verified USB direct, Exclusive AAudio or bit-perfect mixer opened. Turn off \"No Android mixer\" to play through the Android mixer. $reason"
         expectedRate > 0 ->
             "No output available at the source rate ($expectedRate Hz); refusing to upsample or downsample. $reason"
         else -> reason

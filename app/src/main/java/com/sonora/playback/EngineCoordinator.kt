@@ -59,13 +59,14 @@ class EngineCoordinator internal constructor(
         if (native) NativeFlacPlaybackEngine(
             context,
             lowLatency = PlaybackRuntime.nativeLowLatency.value,
-            descriptorOpener = { uri -> openQobuzDescriptor(context, uri) },
+            descriptorOpener = { uri -> openDriveDescriptor(context, uri) ?: openQobuzDescriptor(context, uri) },
         ) else Media3FallbackEngine(context)
     },
     private val flacProbe: (suspend (Uri) -> Boolean)? = null,
     private val createBridgeEngine: () -> SonoraPlaybackEngine = { MediaCodecPcmEngine(context) },
     private val backend: OutputBackendController = OutputBackendController(),
     private val preferences: BackendStore? = null,
+    private val resolveDrive: suspend (String) -> DriveStream.Resolved = DriveStream::resolveAudio,
 ) {
     private val mutex = Mutex()
     private var engine: SonoraPlaybackEngine? = null
@@ -146,6 +147,10 @@ class EngineCoordinator internal constructor(
         // Local mime/name checks are instant: keep them outside the bounded
         // provider read so a slow/hanging provider cannot time them out.
         if (EngineRouting.prefersNative(trackMime, uri.lastPathSegment) { false }) return true
+        if (uri.scheme == "drive") {
+            val id = uri.authority?.takeIf { it.isNotBlank() } ?: throw IOException("Invalid Google Drive track")
+            return resolveDrive(id).isFlac
+        }
         return boundedProviderRead {
             val resolver = context.contentResolver
             val displayName = runCatching { resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
@@ -269,6 +274,7 @@ class EngineCoordinator internal constructor(
             var videoAudio: YtmStreamResolver.Extracted? = null
             var streamHeaders: Map<String, String> = emptyMap()
             var streamMime: String? = null
+            var driveSource: DriveStream.Resolved? = null
             val isYtm = uri.scheme == "ytm"
             val isAddon = uri.scheme == "addon"
             val isDrive = uri.scheme == "drive"
@@ -304,13 +310,18 @@ class EngineCoordinator internal constructor(
             } else if (isDrive) {
                 // Shared Google Drive file: resolve a URL that actually serves
                 // the audio (Drive sometimes answers with a confirm page),
-                // then stream it through Media3.
+                // then select libFLAC for FLAC or Media3 for other formats.
                 val id = uri.authority?.takeIf { it.isNotBlank() }
                     ?: throw IOException("Invalid Google Drive track")
-                playbackUri = Uri.parse(DriveStream.resolve(id))
+                driveSource = resolveDrive(id)
             }
             mark("extract")
-            val native = !isYtm && !isAddon && !isDrive && (uri.scheme == "qobuz" || (!useMedia3 && (flacProbe?.invoke(uri) ?: isFlac(uri, trackMime))))
+            val native = !isYtm && !isAddon && (uri.scheme == "qobuz" || (!useMedia3 &&
+                (if (isDrive) EngineRouting.prefersNative(trackMime, uri.lastPathSegment) { driveSource?.isFlac == true }
+                 else flacProbe?.invoke(uri) ?: isFlac(uri, trackMime))))
+            // Native opens the original Drive identity through the ranged
+            // descriptor provider; Media3 receives the resolved HTTP URL.
+            if (isDrive) playbackUri = if (native) uri else Uri.parse(requireNotNull(driveSource).url)
             // Non-FLAC addons decode through MediaCodec into the native output
             // engine, so they are governed by the same source-rate-only
             // StreamNegotiator as local FLAC instead of bypassing it through
@@ -325,7 +336,7 @@ class EngineCoordinator internal constructor(
             // engine. YTM deliberately stays on Media3: ExoPlayer seeks
             // WebM/Opus with the container's cues, while the PCM bridge has
             // to decode from the start on every seek (a 3-minute jump took
-            // ~50 s on device). Drive links likewise stay on Media3. The
+            // ~50 s on device). Non-FLAC Drive links stay on Media3. The
             // extractor is fed by a Media3-style ranged DataSource
             // (RangeHttpMediaDataSource) for remote sources.
             val localLossy = !useMedia3 && !native && !isYtm && !isAddon && !isDrive &&
@@ -340,10 +351,10 @@ class EngineCoordinator internal constructor(
             )
             val policy = preferences?.policy()
             if (policy != null && !outputBackend.value.isSwitching) backend.restore(policy.backend)
-            // Only native FLAC can require exclusive Oboe or a verified bit-perfect mixer.
+            // FLAC and the PCM bridge both negotiate exclusive native output.
             // Keep the route settings visible so the user can turn strict mode off after failure.
-            if (!native && policy?.mixerFree == true) {
-                val reason = "No Android mixer requires native FLAC. This source needs shared audio."
+            if (!native && !useBridge && policy?.mixerFree == true) {
+                val reason = "No Android mixer requires native FLAC or a supported PCM bridge source. This source needs Android audio."
                 publishDiagnostics(AudioSignalPathDiagnostics(platformRoute = policy.route, detail = reason))
                 throw IOException(reason)
             }
@@ -375,7 +386,7 @@ class EngineCoordinator internal constructor(
             val openBackend = when {
                 !native && !useBridge -> backend.selected
                 retry == Recovery.PCM && backend.selected == OutputBackend.Auto -> OutputBackend.DirectPcm
-                else -> backend.selected.firstNativeOutput()
+                else -> backend.selected
             }
             val result = selected.open(playbackUri, openBackend)
             currentCoroutineContext().ensureActive()
@@ -424,7 +435,8 @@ class EngineCoordinator internal constructor(
                         val retryUri = current
                         val next = when {
                             !playbackRequested.value || retryUri == null -> null
-                            (native || useBridge) && failedOutput && openBackend == OutputBackend.AAudio &&
+                            (native || useBridge) && failedOutput && retry != Recovery.PCM &&
+                                openBackend in listOf(OutputBackend.Auto, OutputBackend.AAudio) &&
                                 backend.selected == OutputBackend.Auto -> Recovery.PCM
                             !allowMedia3 || signal.platformRoute.settings?.mixerFree == true -> null
                             native && (failedOutput || selected is NativeFlacPlaybackEngine) -> Recovery.NATIVE_MEDIA3
@@ -487,14 +499,17 @@ class EngineCoordinator internal constructor(
         PlaybackRuntime.diagnostics.value = if (engineType.value == ActiveEngineType.MEDIA3_FALLBACK) {
             value.copy(fallbackReason = when {
                 engine is YtmVideoEngine -> "YouTube Music video · Standard Media3 audio · Not Direct USB UAC"
+                recovery == Recovery.NATIVE_MEDIA3 && current?.scheme == "drive" -> "Google Drive FLAC: Media3 compatibility playback after native FLAC failed"
                 recovery == Recovery.NATIVE_MEDIA3 && currentMime == "audio/flac" -> "Media3 compatibility playback after native FLAC failed"
                 recovery == Recovery.NATIVE_MEDIA3 -> "Media3 compatibility playback after native lossless decoder failed"
                 recovery == Recovery.BRIDGE_MEDIA3 -> "Media3 compatibility playback after PCM bridge failed"
                 forceFallback -> "Media3 compatibility playback requested"
-                else -> "Media3 selected because the source was not identified as FLAC"
+                current?.scheme == "drive" -> "Google Drive: Media3 playback for this source"
+                current?.scheme == "ytm" -> "YouTube Music: Standard Media3 audio; not Direct USB UAC"
+                else -> "Media3 playback for a format outside the native FLAC and PCM16 bridge"
             })
         } else if (recovery == Recovery.PCM && value.fallbackReason == null) {
-            value.copy(fallbackReason = "AAudio unavailable; using the PCM compatibility path")
+            value.copy(fallbackReason = "Automatic native output unavailable; retrying the PCM compatibility path")
         } else value
     }
     private suspend fun transitionLocked(event: TrackTransitionEvent) {
@@ -733,7 +748,7 @@ class EngineCoordinator internal constructor(
         testingOutput = true
         val success = try {
             val ready = preparedAlready || openLocked(restore.uri, forceFallback, restore = restore, resetRetryFlags = false).isSuccess
-            var verified = ready && confirmOutput(request.target.firstNativeOutput(), version)
+            var verified = ready && confirmOutput(request.target, version)
             if (!verified && ready && request.target == OutputBackend.Auto && version == generation && canPlay) {
                 verified = openLocked(restore.uri, forceFallback, restore = restore,
                     resetRetryFlags = false, retry = Recovery.PCM).isSuccess &&

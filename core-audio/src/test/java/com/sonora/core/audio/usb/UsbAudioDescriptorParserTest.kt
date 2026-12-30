@@ -35,6 +35,7 @@ class UsbAudioDescriptorParserTest {
         assertTrue(feature.hasMute)
 
         val stream = d.playbackStreams.single()
+        assertEquals(1, stream.terminalLink)
         assertEquals(0x01, stream.endpointAddress)
         assertEquals(192, stream.maxPacketSize)
         assertEquals(1, stream.formatTag)
